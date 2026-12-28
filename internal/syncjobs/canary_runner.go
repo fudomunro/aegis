@@ -3,6 +3,8 @@ package syncjobs
 import (
 	"context"
 	"fmt"
+
+	"github.com/fudomunro/aegis/internal/shared"
 )
 
 // Canary runner (issue #86): the scheduled-test job type that turns upstream
@@ -46,12 +48,25 @@ func (r *canaryRunner) Run(ctx context.Context, job SyncJob) (SyncStep, error) {
 		return SyncStep{}, fmt.Errorf(
 			"%w: canary got total=%d but no items — response shape drift?", ErrSyncTerminal, page.Total)
 	}
+	var extra map[string]int
+	if page.Total > 0 {
+		extra = map[string]int{"total": page.Total}
+	}
+	counts := shared.SyncOperationCounts{
+		Examined: len(page.Tracks),
+		Extra:    extra,
+	}
 	return SyncStep{
-		Done: true,
+		Done:          true,
+		Effect:        shared.SyncEffectRead,
+		TargetService: job.Service,
+		Counts:        &counts,
 		Progress: map[string]any{
-			"service": job.Service,
-			"listed":  len(page.Tracks),
-			"total":   page.Total,
+			"service":  job.Service,
+			"effect":   shared.SyncEffectRead,
+			"listed":   len(page.Tracks),
+			"total":    page.Total,
+			"examined": len(page.Tracks),
 		},
 	}, nil
 }

@@ -397,6 +397,8 @@ driving a client-side batch loop. The same surface is available as JSON:
 
 ```
 GET  /v1/admin/sync                            # queue rollup, recent jobs, copy freshness, schedules, paused scopes
+GET  /v1/admin/sync/operations                 # durable sync operation history (?service=&kind=&job_type=&effect=&outcome=&window=&since=&until=&limit=&offset=&cursor=)
+GET  /v1/admin/sync/summary                    # rolled-up sync activity summary (?window=24h|7d|30d|all&service=&kind=)
 POST /v1/admin/sync                            # enqueue: {kind, job_type, service, payload}
 POST /v1/admin/sync/{id}/cancel                # park a queued or running job
 POST /v1/admin/sync/pause                      # hold work {"service":"spotify"}; empty service = whole queue
@@ -514,6 +516,11 @@ error is not evidence about the copy, so the row is skipped.
 `GET /v1/admin/sync` returns the per-kind rollup under `freshness`:
 `in_sync`, `stale`, `missing`, `unknown`, `unchecked`, `total`,
 `last_checked_at`. That is the data to show a user where their copies stand.
+
+The **Sync** admin tab (`/sync`) surfaces durable sync operation history
+(`GET /v1/admin/sync/operations`), time-windowed activity summaries separating
+read-only runs from external writes and deletes (`GET /v1/admin/sync/summary`),
+live queue jobs, recurring schedules, and copy freshness in one place.
 
 ### Data ownership
 

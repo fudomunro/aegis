@@ -115,6 +115,28 @@ func (r *RunnerRegistry) Kinds() []string {
 	return out
 }
 
+// JobTypes lists every distinct job type registered across runners (sorted).
+func (r *RunnerRegistry) JobTypes() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	seen := make(map[string]bool, len(r.runners)+len(r.byJobType))
+	for k := range r.runners {
+		seen[strings.SplitN(k, "\x00", 2)[1]] = true
+	}
+	for jt := range r.byJobType {
+		seen[jt] = true
+	}
+	out := make([]string, 0, len(seen))
+	for jt := range seen {
+		out = append(out, jt)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // SyncWorker drains the job queue. Zero value is not usable; build with
 // NewSyncWorker and drive with Start/Stop.
 type SyncWorker struct {
@@ -316,7 +338,8 @@ func (w *SyncWorker) loop(ctx context.Context, slot int) {
 const syncHousekeepInterval = 30 * time.Second
 
 // housekeep reclaims leases a wedged step never gave back, drops finished
-// jobs past retention, and feeds the queue from due schedules.
+// jobs past retention, prunes expired sync operations, and feeds the queue
+// from due schedules.
 func (w *SyncWorker) housekeep() {
 	now := w.now()
 	if w.store != nil && w.store.Enabled() {
@@ -325,6 +348,9 @@ func (w *SyncWorker) housekeep() {
 		}
 		if n, err := w.store.Prune(syncJobRetention); err == nil && n > 0 {
 			w.logger.Info("pruned finished sync jobs", "count", n)
+		}
+		if n, err := w.store.PruneOperations(w.store.OperationRetention()); err == nil && n > 0 {
+			w.logger.Info("pruned expired sync operations", "count", n)
 		}
 	}
 	w.enqueueDueSchedules(now)
@@ -352,6 +378,7 @@ func (w *SyncWorker) enqueueDueSchedules(now time.Time) {
 			Kind:      sc.Kind,
 			JobType:   sc.JobType,
 			Service:   sc.Service,
+			Trigger:   shared.SyncTriggerSchedule,
 			EntityKey: sc.EntityKey,
 			Payload:   payload,
 			RunAt:     now,
@@ -416,16 +443,23 @@ func (w *SyncWorker) runJob(ctx context.Context, job SyncJob) {
 	release := w.acquireService(job.Service)
 	defer release()
 
+	startedAt := w.now()
+	if !job.StartedAt.IsZero() {
+		startedAt = job.StartedAt
+	}
+
 	runner, ok := w.runners.For(job.Kind, job.JobType)
 	if !ok {
 		// A runner can disappear across a config change; park the job as
 		// terminal rather than spinning on it.
-		next, ferr := w.store.Fail(job, SyncStep{}, fmt.Errorf("%w: no runner for %s/%s", ErrSyncTerminal, job.Kind, job.JobType))
+		runErr := fmt.Errorf("%w: no runner for %s/%s", ErrSyncTerminal, job.Kind, job.JobType)
+		next, ferr := w.store.Fail(job, SyncStep{}, runErr)
 		if ferr != nil {
 			w.logger.Warn("sync fail recorded", "job_id", job.ID, "error", ferr)
 		}
-		w.observe(job, SyncStep{}, ErrSyncTerminal, next.State, time.Duration(0))
+		w.observe(job, SyncStep{}, runErr, next.State, time.Duration(0))
 		if next.State == SyncJobFailed {
+			w.recordOperation(buildJobOperation(next, nil, SyncStep{}, runErr, shared.SyncOutcomeFailed, startedAt, w.now()))
 			w.callOnDone(next, false)
 		}
 		return
@@ -451,6 +485,13 @@ func (w *SyncWorker) runJob(ctx context.Context, job SyncJob) {
 	start := time.Now()
 	step, err := w.safeRun(stepCtx, runner, job)
 	elapsed := time.Since(start)
+	finishedAt := w.now()
+
+	// Emit any runner-produced per-target fan-out operations (e.g. converge)
+	// before evaluating the job outcome so completed targets are never lost.
+	for _, extraOp := range step.ExtraOperations {
+		w.recordOperation(extraOp)
+	}
 
 	if err != nil && ctx.Err() != nil && w.store != nil && w.store.Enabled() {
 		// Worker pool is shutting down (Stop): return the job cleanly to
@@ -464,11 +505,25 @@ func (w *SyncWorker) runJob(ctx context.Context, job SyncJob) {
 		return
 	}
 
+	// Admin canceled this in-flight step via CancelJob (worker ctx still alive).
+	if err != nil && stepCtx.Err() != nil && ctx.Err() == nil {
+		if cur, gerr := w.store.GetByID(job.ID); gerr == nil && cur.State == SyncJobCanceled {
+			w.store.RecordCanceledOperation(cur)
+		} else {
+			w.store.RecordCanceledOperation(job)
+		}
+		w.observe(job, step, err, SyncJobCanceled, elapsed)
+		return
+	}
+
 	if err == nil {
 		next, cerr := w.store.Complete(job, step)
 		switch {
 		case errors.Is(cerr, ErrSyncJobLost):
 			// Canceled or reclaimed mid-flight: the step's outcome is void.
+			if cur, gerr := w.store.GetByID(job.ID); gerr == nil && cur.State == SyncJobCanceled {
+				w.store.RecordCanceledOperation(cur)
+			}
 			w.observe(job, step, nil, SyncJobCanceled, elapsed)
 			w.logger.Info("sync step discarded (job no longer owned)",
 				"job_id", job.ID, "kind", job.Kind, "job_type", job.JobType)
@@ -480,6 +535,9 @@ func (w *SyncWorker) runJob(ctx context.Context, job SyncJob) {
 		}
 		w.observe(job, step, nil, next.State, elapsed)
 		if step.Done {
+			if !step.SuppressJobOp {
+				w.recordOperation(buildJobOperation(next, runner, step, nil, "", startedAt, finishedAt))
+			}
 			w.noteSuccess(next)
 			w.callOnDone(next, true)
 			w.logger.Info("sync job done",
@@ -492,6 +550,9 @@ func (w *SyncWorker) runJob(ctx context.Context, job SyncJob) {
 	next, ferr := w.store.Fail(job, step, err)
 	switch {
 	case errors.Is(ferr, ErrSyncJobLost):
+		if cur, gerr := w.store.GetByID(job.ID); gerr == nil && cur.State == SyncJobCanceled {
+			w.store.RecordCanceledOperation(cur)
+		}
 		w.observe(job, step, err, SyncJobCanceled, elapsed)
 		w.logger.Info("sync failure discarded (job no longer owned)",
 			"job_id", job.ID, "kind", job.Kind, "job_type", job.JobType, "error", err)
@@ -503,6 +564,7 @@ func (w *SyncWorker) runJob(ctx context.Context, job SyncJob) {
 	}
 	w.observe(job, step, err, next.State, elapsed)
 	if next.State == SyncJobFailed {
+		w.recordOperation(buildJobOperation(next, runner, step, err, shared.SyncOutcomeFailed, startedAt, finishedAt))
 		w.callOnDone(next, false)
 		w.logger.Error("sync job failed",
 			"job_id", job.ID, "kind", job.Kind, "job_type", job.JobType,
@@ -513,6 +575,18 @@ func (w *SyncWorker) runJob(ctx context.Context, job SyncJob) {
 		"job_id", job.ID, "kind", job.Kind, "job_type", job.JobType,
 		"service", job.Service, "attempts", next.Attempts,
 		"next_run_at", next.NextRunAt, "error", err)
+}
+
+// recordOperation persists one sync operation record fail-open: a log write
+// failure never breaks sync execution.
+func (w *SyncWorker) recordOperation(op SyncOperation) {
+	if w == nil || w.store == nil || !w.store.Enabled() {
+		return
+	}
+	if _, err := w.store.RecordOperation(op); err != nil {
+		w.logger.Warn("sync operation record failed",
+			"job_id", op.JobID, "job_type", op.JobType, "service", op.Service, "error", err)
+	}
 }
 
 // keepLeaseAlive renews a running job's lease until stop is closed or the

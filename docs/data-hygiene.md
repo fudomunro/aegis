@@ -235,6 +235,17 @@ long multi-step operations never tie up HTTP request lifetimes:
   (`InvalidateLibraryKind(kind)` and `InvalidateService(service)`) so
   `/me/{kind}` and admin library views immediately reflect the cleaned-up
   upstream data while unrelated services and resolution caches stay intact.
+- **Sync operation log.** Completed and failed `hygiene_check` and
+  `hygiene_apply` runs are recorded durably in the append-only `sync_operations`
+  table (30-day default retention, surviving queue re-enqueues and 7-day job
+  pruning). `hygiene_check` runs are always classified as `effect: "read"`;
+  `hygiene_apply` dry runs (`dry_run: true`) are also always classified as
+  `effect: "read"`; idempotent `already_applied` runs with zero upstream
+  mutations are recorded as `effect: "read"`; and live applies record `delete`,
+  `write`, or `write_delete` according to the connector's declared effect and
+  standardized mutation counters (`deleted`, `merged`, `updated`, `renamed`).
+  Operators can inspect them via `GET /v1/admin/sync/operations?job_type=hygiene_check,hygiene_apply`,
+  `GET /v1/admin/sync/summary`, and the `/sync` admin surface.
 - **Disabled sync queue.** Triggering `/run` or `/approve` (single or batch)
   when the sync queue is disabled answers `503 Service Unavailable` rather
   than blocking the HTTP request. Dismissing a cleanup opportunity works even
@@ -328,6 +339,11 @@ and excluded from the published API listener allowlist):
   button. Multi-select checkboxes with **Approve selected** and **Dismiss
   selected** support working through duplicate groups in batch while echoing
   reviewed revisions on every approval.
+- **Recent hygiene operations feed.** Below the cleanup opportunities queue, a
+  **Recent hygiene operations** section shows the latest `hygiene_check` and
+  `hygiene_apply` operations (including dry runs, upstream effects, mutation
+  summaries, and outcomes) loaded from `GET /v1/admin/sync/operations?job_type=hygiene_check,hygiene_apply&limit=5`,
+  with a direct link into `/sync?job_type=hygiene_check,hygiene_apply`.
 - **Declare, don't render.** `admin.html` contains no provider-specific hygiene
   check copy, provider names in the hygiene panel, or built-in library kind
   branches. `TestAdminHTML_RestatesNoHygieneCopy` enforces this contract.

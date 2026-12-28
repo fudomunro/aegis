@@ -41,15 +41,17 @@ const (
 // Job types. Open strings on purpose — user-defined kinds can register their
 // own ingest without core changes (issue #15).
 const (
-	SyncJobTypeIngest       = "ingest"
-	SyncJobTypeImport       = "import_snapshot"
-	SyncJobTypeMirror       = "mirror"
-	SyncJobTypeFreshness    = "freshness_check"
-	SyncJobTypeRepair       = "repair"
-	SyncJobTypeCanary       = "canary"
-	SyncJobTypeConverge     = "converge"
-	SyncJobTypeHygieneCheck = "hygiene_check"
-	SyncJobTypeHygieneApply = "hygiene_apply"
+	SyncJobTypeIngest         = "ingest"
+	SyncJobTypeImport         = "import_snapshot"
+	SyncJobTypeMirror         = "mirror"
+	SyncJobTypeFreshness      = "freshness_check"
+	SyncJobTypeRepair         = "repair"
+	SyncJobTypeCanary         = "canary"
+	SyncJobTypeConverge       = "converge"
+	SyncJobTypeHygieneCheck   = "hygiene_check"
+	SyncJobTypeHygieneApply   = "hygiene_apply"
+	SyncJobTypeConflictAccept = "conflict_accept"
+	SyncJobTypeConflictReject = "conflict_reject"
 )
 
 // Error classes recorded on a failed step (last_error_class).
@@ -106,6 +108,7 @@ CREATE TABLE IF NOT EXISTS sync_jobs (
   kind TEXT NOT NULL,
   job_type TEXT NOT NULL,
   service TEXT NOT NULL DEFAULT '',
+  trigger TEXT NOT NULL DEFAULT '',
   idempotency_key TEXT NOT NULL,
   payload TEXT NOT NULL DEFAULT '{}',
   state TEXT NOT NULL DEFAULT 'queued',
@@ -140,6 +143,7 @@ type SyncJob struct {
 	Kind           string          `json:"kind"`
 	JobType        string          `json:"job_type"`
 	Service        string          `json:"service,omitempty"`
+	Trigger        string          `json:"trigger,omitempty"`
 	IdempotencyKey string          `json:"idempotency_key"`
 	Payload        json.RawMessage `json:"payload,omitempty"`
 	State          string          `json:"state"`
@@ -166,6 +170,21 @@ type SyncStep struct {
 	Progress map[string]any
 	// RetryAfter suggests a backoff when used with a retryable error.
 	RetryAfter time.Duration
+	// Optional structured operation metadata for the durable sync operation log.
+	Effect          string
+	DryRun          bool
+	Summary         string
+	Outcome         string
+	SourceService   string
+	TargetService   string
+	CheckID         string
+	Counts          *shared.SyncOperationCounts
+	Partial         bool
+	ExtraOperations []SyncOperation
+	// SuppressJobOp tells SyncWorker not to emit a duplicate job-level
+	// operation when the runner already emitted concrete per-target records
+	// (e.g. fan-out converge).
+	SuppressJobOp bool
 }
 
 // MergeProgress folds one step's counts onto the job's running totals so an
@@ -211,6 +230,7 @@ type SyncEnqueue struct {
 	Kind        string
 	JobType     string
 	Service     string
+	Trigger     string
 	EntityKey   string
 	Payload     map[string]any
 	Priority    int
@@ -254,6 +274,8 @@ type JobStore struct {
 	// now is the clock for timestamps and backoff. Tests replace it so retry
 	// windows can be walked without sleeping.
 	now func() time.Time
+	// opRetention is how long recorded sync_operations stay before pruning.
+	opRetention time.Duration
 }
 
 // OpenJobStore opens the sync job table. When shared is non-nil the table is
@@ -267,11 +289,11 @@ func OpenJobStore(shared *sql.DB, path string) (*JobStore, error) {
 		if err := initSyncJobsSchema(shared); err != nil {
 			return nil, err
 		}
-		return &JobStore{db: shared, path: path, now: clock}, nil
+		return &JobStore{db: shared, path: path, now: clock, opRetention: DefaultSyncOpRetention}, nil
 	}
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return &JobStore{now: clock}, nil
+		return &JobStore{now: clock, opRetention: DefaultSyncOpRetention}, nil
 	}
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil && !os.IsExist(err) {
@@ -295,7 +317,7 @@ func OpenJobStore(shared *sql.DB, path string) (*JobStore, error) {
 		db.Close()
 		return nil, err
 	}
-	return &JobStore{db: db, path: path, own: true, now: clock}, nil
+	return &JobStore{db: db, path: path, own: true, now: clock, opRetention: DefaultSyncOpRetention}, nil
 }
 
 // clock returns the store's time source (never nil).
@@ -309,6 +331,43 @@ func (s *JobStore) clock() time.Time {
 func initSyncJobsSchema(db *sql.DB) error {
 	if _, err := db.Exec(syncJobsSchema); err != nil {
 		return fmt.Errorf("sync jobs schema: %w", err)
+	}
+	if err := ensureSyncJobTriggerColumn(db); err != nil {
+		return err
+	}
+	if err := initSyncOperationsSchema(db); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ensureSyncJobTriggerColumn adds the trigger column to pre-existing
+// sync_jobs databases created before sync operation tracking landed.
+func ensureSyncJobTriggerColumn(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(sync_jobs)`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	hasTrigger := false
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return nil
+		}
+		if strings.EqualFold(name, "trigger") {
+			hasTrigger = true
+			break
+		}
+	}
+	if !hasTrigger {
+		if _, err := db.Exec(`ALTER TABLE sync_jobs ADD COLUMN trigger TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("sync jobs trigger migration: %w", err)
+		}
 	}
 	return nil
 }
@@ -360,6 +419,7 @@ func normalizeSyncEnqueue(req SyncEnqueue) (SyncEnqueue, error) {
 	req.Kind = strings.TrimSpace(req.Kind)
 	req.JobType = strings.TrimSpace(req.JobType)
 	req.Service = strings.TrimSpace(req.Service)
+	req.Trigger = strings.TrimSpace(req.Trigger)
 	req.EntityKey = strings.TrimSpace(req.EntityKey)
 	if req.Kind == "" || req.JobType == "" {
 		return req, fmt.Errorf("sync job requires kind and job_type")
@@ -401,7 +461,7 @@ func (s *JobStore) Enqueue(req SyncEnqueue) (SyncJob, error) {
 			payload = string(b)
 		}
 		key := syncJobIdempotencyKey(req.Kind, req.JobType, req.Service, req.EntityKey)
-		return SyncJob{Kind: req.Kind, JobType: req.JobType, Service: req.Service,
+		return SyncJob{Kind: req.Kind, JobType: req.JobType, Service: req.Service, Trigger: req.Trigger,
 			IdempotencyKey: key, State: SyncJobQueued, Payload: json.RawMessage(payload)}, nil
 	}
 	return s.enqueueOn(s.db, req)
@@ -451,14 +511,18 @@ func (s *JobStore) enqueueOn(q syncSQLQuerier, req SyncEnqueue) (SyncJob, error)
 	var id int64
 	err := q.QueryRow(`
 INSERT INTO sync_jobs (
-  kind, job_type, service, idempotency_key, payload, state,
+  kind, job_type, service, trigger, idempotency_key, payload, state,
   attempts, max_attempts, priority, next_run_at,
   progress, started_at, created_at, updated_at
-) VALUES (?,?,?,?,?, ?, 0, ?, ?, ?, '{}', '', ?, ?)
+) VALUES (?,?,?,?,?,?, ?, 0, ?, ?, ?, '{}', '', ?, ?)
 ON CONFLICT(idempotency_key) DO UPDATE SET
   state=CASE
     WHEN sync_jobs.state IN ('succeeded','failed','canceled') THEN ?
     ELSE sync_jobs.state
+  END,
+  trigger=CASE
+    WHEN excluded.trigger <> '' THEN excluded.trigger
+    ELSE sync_jobs.trigger
   END,
   payload=CASE
     WHEN sync_jobs.state IN ('succeeded','failed','canceled') THEN excluded.payload
@@ -504,7 +568,7 @@ ON CONFLICT(idempotency_key) DO UPDATE SET
   updated_at=excluded.updated_at
 RETURNING id
 `,
-		req.Kind, req.JobType, req.Service, key, payload,
+		req.Kind, req.JobType, req.Service, req.Trigger, key, payload,
 		initialState, req.MaxAttempts, req.Priority, runAtS, nowS, nowS, initialState,
 	).Scan(&id)
 	if err != nil {
@@ -547,7 +611,7 @@ func (s *JobStore) GetByKey(kind, jobType, service, entityKey string) (SyncJob, 
 	return job, true
 }
 
-const syncJobColumns = `id, kind, job_type, service, idempotency_key, payload, state,
+const syncJobColumns = `id, kind, job_type, service, trigger, idempotency_key, payload, state,
   attempts, max_attempts, priority, next_run_at, lease_owner, lease_until,
   progress, last_error, last_error_class,
   created_at, updated_at, started_at, finished_at`
@@ -562,7 +626,7 @@ func scanSyncJob(row shared.RowScanner) (SyncJob, error) {
 		createdAt, updated string
 		startedAt, finAt   string
 	)
-	err := row.Scan(&id, &j.Kind, &j.JobType, &j.Service, &j.IdempotencyKey,
+	err := row.Scan(&id, &j.Kind, &j.JobType, &j.Service, &j.Trigger, &j.IdempotencyKey,
 		&payload, &j.State, &j.Attempts, &j.MaxAttempts, &j.Priority, &nextRun,
 		&j.LeaseOwner, &leaseUntil, &progress, &j.LastError, &j.LastErrorClass,
 		&createdAt, &updated, &startedAt, &finAt)
@@ -903,18 +967,100 @@ func syncBackoff(attempt int) time.Duration {
 // Cancel parks a job that should not run again. Returns ErrSyncJobNotFound
 // when no such job exists.
 func (s *JobStore) Cancel(id string) (SyncJob, error) {
+	job, _, err := s.cancelJob(id)
+	return job, err
+}
+
+// cancelJob parks an active job and reports whether a canceled sync operation
+// was already recorded (true for queued/paused jobs; false when a running job
+// was canceled so the active worker or caller records it once).
+func (s *JobStore) cancelJob(id string) (SyncJob, bool, error) {
 	if !s.Enabled() {
-		return SyncJob{}, fmt.Errorf("sync job store disabled")
+		return SyncJob{}, false, fmt.Errorf("sync job store disabled")
 	}
+	prev, prevErr := s.GetByID(id)
 	now := formatSyncTime(s.clock())
-	_, err := s.db.Exec(`
+	res, err := s.db.Exec(`
 UPDATE sync_jobs SET state=?, lease_owner='', lease_until='', finished_at=?, updated_at=?
 WHERE id=? AND state IN ('queued','running','paused')
 `, SyncJobCanceled, now, now, id)
 	if err != nil {
-		return SyncJob{}, err
+		return SyncJob{}, false, err
 	}
-	return s.GetByID(id)
+	n, _ := res.RowsAffected()
+	job, err := s.GetByID(id)
+	if err != nil {
+		return SyncJob{}, false, err
+	}
+	recorded := false
+	if n > 0 && prevErr == nil && (prev.State == SyncJobQueued || prev.State == SyncJobPaused) {
+		s.RecordCanceledOperation(job)
+		recorded = true
+	}
+	return job, recorded, nil
+}
+
+// CancelJobWithOpInfo parks a job like Cancel and reports whether a canceled
+// sync operation was already recorded. Used by the admin cancel handler so a
+// canceled job is recorded exactly once whether it was queued, paused, running,
+// or stale.
+func (s *JobStore) CancelJobWithOpInfo(id string) (SyncJob, bool, error) {
+	return s.cancelJob(id)
+}
+
+// RecordCanceledOperation appends a canceled sync operation for job (fail-open).
+func (s *JobStore) RecordCanceledOperation(job SyncJob) {
+	if !s.Enabled() {
+		return
+	}
+	now := s.clock()
+	started := job.StartedAt
+	if started.IsZero() {
+		started = now
+	}
+	eff, dryRun, checkID, srcSvc, tgtSvc := classifyJobCancelMeta(job)
+	svc := tgtSvc
+	if svc == "" {
+		svc = strings.TrimSpace(job.Service)
+	}
+	_, _ = s.RecordOperation(SyncOperation{
+		JobID:         job.ID,
+		Trigger:       normalizeJobTrigger(job.Trigger, job.JobType, false),
+		Service:       svc,
+		SourceService: srcSvc,
+		Kind:          effectiveJobKind(job, nil),
+		JobType:       job.JobType,
+		CheckID:       checkID,
+		Effect:        eff,
+		Outcome:       shared.SyncOutcomeCanceled,
+		DryRun:        dryRun,
+		Summary:       "Canceled",
+		StartedAt:     started,
+		FinishedAt:    now,
+	})
+}
+
+func classifyJobCancelMeta(job SyncJob) (effect string, dryRun bool, checkID, sourceService, targetService string) {
+	prog := decodeProgressMap(job.Progress)
+	dryRun = progressBool(prog, shared.SyncProgressDryRun) || payloadBool(job.Payload, "dry_run")
+	checkID = progressString(prog, shared.SyncProgressCheckID)
+	if checkID == "" {
+		checkID = payloadString(job.Payload, "check_id")
+	}
+	sourceService = progressString(prog, shared.SyncProgressSourceService)
+	if sourceService == "" {
+		sourceService = payloadString(job.Payload, "source_service")
+	}
+	targetService = progressString(prog, shared.SyncProgressTargetService)
+	if targetService == "" {
+		targetService = progressString(prog, shared.SyncProgressTarget)
+	}
+	if targetService == "" {
+		targetService = payloadString(job.Payload, "target_service")
+	}
+	declared := progressString(prog, shared.SyncProgressEffect)
+	effect = shared.DeriveSyncEffect(declared, dryRun, shared.SyncOperationCounts{}, defaultJobTypeEffect(job.JobType))
+	return effect, dryRun, checkID, sourceService, targetService
 }
 
 // SyncPauseScopeGlobal is the pause key that stops the whole queue.

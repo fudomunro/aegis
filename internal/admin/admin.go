@@ -128,6 +128,8 @@ var adminShellPaths = map[string]bool{
 	"/services/": true,
 	"/hygiene":   true,
 	"/hygiene/":  true,
+	"/sync":      true,
+	"/sync/":     true,
 	"/advanced":  true,
 	"/advanced/": true,
 	"/v1/admin":  true,

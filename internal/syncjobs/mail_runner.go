@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/core/mail"
@@ -65,19 +66,40 @@ func (r *mailIngestRunner) Run(ctx context.Context, job SyncJob) (SyncStep, erro
 		return SyncStep{}, err
 	}
 	result, err := r.run.DoMailIngest(ctx, p.Service, p.options())
+	counts := shared.SyncOperationCounts{
+		Examined: result.Listed,
+		Skipped:  result.Skipped,
+		Failed:   result.Failed,
+	}
+	if result.Stored > 0 || result.Listed > 0 {
+		counts.Extra = map[string]int{}
+		if result.Stored > 0 {
+			counts.Extra["stored"] = result.Stored
+		}
+		if result.Listed > 0 {
+			counts.Extra["listed"] = result.Listed
+		}
+	}
+	prog := MergeProgress(job.Progress, map[string]any{
+		"service":     result.Service,
+		"effect":      shared.SyncEffectRead,
+		"listed":      result.Listed,
+		"stored":      result.Stored,
+		"skipped":     result.Skipped,
+		"failed":      result.Failed,
+		"examined":    result.Listed,
+		"truncated":   result.Truncated,
+		"done":        result.Done,
+		"query":       result.Query,
+		"last_stored": result.LastStored,
+	}, mailProgressCounters)
 	step := SyncStep{
-		Done: result.Done,
-		Progress: MergeProgress(job.Progress, map[string]any{
-			"service":     result.Service,
-			"listed":      result.Listed,
-			"stored":      result.Stored,
-			"skipped":     result.Skipped,
-			"failed":      result.Failed,
-			"truncated":   result.Truncated,
-			"done":        result.Done,
-			"query":       result.Query,
-			"last_stored": result.LastStored,
-		}, mailProgressCounters),
+		Done:          result.Done,
+		Effect:        shared.SyncEffectRead,
+		TargetService: result.Service,
+		Counts:        &counts,
+		Partial:       err == nil && result.Failed > 0 && result.Stored > 0,
+		Progress:      prog,
 	}
 	if err != nil {
 		// Leave step.Payload empty so a retry keeps the job's payload as-is,
@@ -181,6 +203,73 @@ func (r *Runners) DoMailIngest(ctx context.Context, service string, opts shared.
 // mailProgressCounters are the per-step fields that accumulate across a chain
 // so an operator sees the running total, not the last page's counts.
 var mailProgressCounters = []string{"listed", "stored", "skipped", "failed"}
+
+// RecordMailIngestOperation appends a durable sync operation record for a
+// synchronous admin mail ingest/import call (POST /v1/admin/mail/sync|import).
+// Fail-open when the job store is disabled.
+func (r *Runners) RecordMailIngestOperation(service, jobType string, result shared.MailIngestResult, runErr error, startedAt, finishedAt time.Time) {
+	if r == nil || r.Jobs == nil || !r.Jobs.Enabled() {
+		return
+	}
+	r.Jobs.RecordMailIngestOperation(service, jobType, result, runErr, startedAt, finishedAt)
+}
+
+// RecordMailIngestOperation appends a durable read-only sync operation record
+// for a synchronous admin mail ingest/import execution (fail-open).
+func (s *JobStore) RecordMailIngestOperation(service, jobType string, result shared.MailIngestResult, runErr error, startedAt, finishedAt time.Time) {
+	if s == nil || !s.Enabled() {
+		return
+	}
+	if strings.TrimSpace(service) == "" {
+		service = strings.TrimSpace(result.Service)
+	}
+	if strings.TrimSpace(jobType) == "" {
+		jobType = SyncJobTypeIngest
+	}
+	outcome := shared.SyncOutcomeSucceeded
+	if runErr != nil {
+		outcome = shared.SyncOutcomeFailed
+	} else if result.Failed > 0 && result.Stored > 0 {
+		outcome = shared.SyncOutcomePartial
+	}
+	extra := map[string]int{}
+	if result.Stored > 0 {
+		extra["stored"] = result.Stored
+	}
+	if result.Listed > 0 {
+		extra["listed"] = result.Listed
+	}
+	var errText, errClass string
+	if runErr != nil {
+		errText = runErr.Error()
+		errClass, _ = ClassifyError(runErr, 1, 0)
+	}
+	prog := map[string]any{
+		"listed":  result.Listed,
+		"stored":  result.Stored,
+		"skipped": result.Skipped,
+		"failed":  result.Failed,
+	}
+	var durMS int64
+	if finishedAt.After(startedAt) {
+		durMS = finishedAt.Sub(startedAt).Milliseconds()
+	}
+	_, _ = s.RecordOperation(SyncOperation{
+		Trigger:    shared.SyncTriggerSyncNow,
+		Service:    service,
+		Kind:       mailIngestKind,
+		JobType:    jobType,
+		Effect:     shared.SyncEffectRead,
+		Outcome:    outcome,
+		Counts:     shared.SyncOperationCounts{Examined: result.Listed, Skipped: result.Skipped, Failed: result.Failed, Extra: extra},
+		Summary:    formatOperationSummary(jobType, shared.SyncEffectRead, false, outcome, shared.SyncOperationCounts{Examined: result.Listed, Skipped: result.Skipped, Failed: result.Failed}, prog),
+		Error:      errText,
+		ErrorClass: errClass,
+		StartedAt:  startedAt,
+		FinishedAt: finishedAt,
+		DurationMS: durMS,
+	})
+}
 
 // recordTakeoutSnapshot stores/refreshes the optimistic snapshot row for a
 // Google Takeout import into the mail archive (issue #76).

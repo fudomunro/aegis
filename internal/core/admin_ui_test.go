@@ -397,3 +397,64 @@ func TestAdminHTML_HygienePanel(t *testing.T) {
 		t.Fatal("admin HTML must not reference agent-facing /me/hygiene paths")
 	}
 }
+
+// TestAdminHTML_SyncActivityPanel pins the Sync activity admin surface: durable
+// /sync SPA route, summary strip & breakdowns, multi-axis filters, Home strip,
+// Hygiene cross-link, and admin-only API paths.
+func TestAdminHTML_SyncActivityPanel(t *testing.T) {
+	srv := testServerWithBase(&Config{}, "https://aegis.example.com")
+	req := httptest.NewRequest("GET", "/v1/admin", nil)
+	w := httptest.NewRecorder()
+	srv.admin().HandleAdmin(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	body := w.Body.String()
+
+	for _, want := range []string{
+		`id="tab-sync"`,
+		`id="sync-tab-badge"`,
+		`id="panel-sync"`,
+		`sync: "/sync"`,
+		`id="home-sync-strip"`,
+		`id="home-sync-mutating-link"`,
+		`id="home-sync-view-link"`,
+		`id="sync-window-filter"`,
+		`data-sync-window="24h"`,
+		`data-sync-window="7d"`,
+		`data-sync-window="30d"`,
+		`id="sync-summary-cards"`,
+		`id="sync-breakdowns"`,
+		`id="sync-recent-mutations"`,
+		`id="sync-effect-filter"`,
+		`data-sync-effect="mutating"`,
+		`data-sync-effect="delete"`,
+		`data-sync-effect="write"`,
+		`data-sync-effect="read"`,
+		`id="sync-filter-service"`,
+		`id="sync-filter-kind"`,
+		`id="sync-filter-job-type"`,
+		`id="sync-filter-outcome"`,
+		`id="sync-ops-body"`,
+		`id="sync-ops-pager"`,
+		`/v1/admin/sync/operations`,
+		`/v1/admin/sync/summary`,
+		`id="hygiene-recent-ops"`,
+		`id="hygiene-view-sync-ops"`,
+		`/sync?job_type=hygiene_check,hygiene_apply`,
+		`id="advanced-open-sync"`,
+		`loadSyncPage`,
+		`loadSyncBadgeAndHomeStrip`,
+		`loadHygieneRecentOperations`,
+		`applySyncQueryParams`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("admin HTML missing sync activity marker %q", want)
+		}
+	}
+	for _, forbidden := range []string{"/me/sync/operations", "/me/sync/summary"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("admin HTML must not reference agent-facing %q", forbidden)
+		}
+	}
+}

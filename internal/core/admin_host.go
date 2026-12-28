@@ -384,6 +384,9 @@ func (s *Server) runners() *syncjobs.Runners {
 	if s.syncDomain != nil && s.syncDomain.Hygiene == nil && s.hygiene != nil {
 		s.syncDomain.Hygiene = s.hygiene
 	}
+	if s.syncDomain != nil && s.syncDomain.Jobs == nil && s.syncJobs != nil {
+		s.syncDomain.Jobs = s.syncJobs
+	}
 	return s.syncDomain
 }
 

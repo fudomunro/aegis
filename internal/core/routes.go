@@ -113,6 +113,8 @@ func registerAdminRoutes(mux *http.ServeMux, srv *Server) {
 		"/services/{$}",
 		"/hygiene",
 		"/hygiene/{$}",
+		"/sync",
+		"/sync/{$}",
 		"/advanced",
 		"/advanced/{$}",
 	} {
@@ -139,6 +141,8 @@ func registerAdminRoutes(mux *http.ServeMux, srv *Server) {
 	mux.HandleFunc("/v1/admin/mail/sync", adminOnly(srv.admin().HandleAdminMailSync))
 	mux.HandleFunc("/v1/admin/mail/import", adminOnly(srv.admin().HandleAdminMailImport))
 	mux.HandleFunc("/v1/admin/sync", adminOnly(srv.admin().HandleAdminSync))
+	mux.HandleFunc("/v1/admin/sync/operations", adminOnly(srv.admin().HandleAdminSyncOperations))
+	mux.HandleFunc("/v1/admin/sync/summary", adminOnly(srv.admin().HandleAdminSyncSummary))
 	mux.HandleFunc("/v1/admin/sync/pause", adminOnly(srv.admin().HandleAdminSyncPause))
 	mux.HandleFunc("/v1/admin/sync/resume", adminOnly(srv.admin().HandleAdminSyncResume))
 	mux.HandleFunc("/v1/admin/sync/schedules/{id}/enable", adminOnly(srv.admin().HandleAdminSyncSchedule))

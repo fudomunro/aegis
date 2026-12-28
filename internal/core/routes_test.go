@@ -75,6 +75,8 @@ func TestAPIAllowlist_MatchesRoutes(t *testing.T) {
 		{"GET", "/v1/admin/library/playlists"},
 		{"GET", "/v1/admin/permissions"},
 		{"GET", "/v1/admin/sync"},
+		{"GET", "/v1/admin/sync/operations"},
+		{"GET", "/v1/admin/sync/summary"},
 		{"POST", "/v1/admin/sync/pause"},
 		{"GET", "/v1/admin/mail/status"},
 		{"POST", "/v1/admin/mail/sync"},
@@ -98,6 +100,7 @@ func TestAPIAllowlist_MatchesRoutes(t *testing.T) {
 		{"GET", "/library"},
 		{"GET", "/services"},
 		{"GET", "/hygiene"},
+		{"GET", "/sync"},
 		{"GET", "/advanced"},
 		{"GET", "/v1/auth/spotify/login"},
 		{"GET", "/v1/auth/spotify/callback"},
@@ -196,7 +199,10 @@ func TestRegisterRoutes_FullMuxNoPanic(t *testing.T) {
 		"/me/widgets",
 		"/v1/admin/hygiene/checks",
 		"/v1/admin/hygiene/opportunities",
+		"/v1/admin/sync/operations",
+		"/v1/admin/sync/summary",
 		"/hygiene",
+		"/sync",
 	} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		if _, pattern := mux.Handler(req); pattern == "" {

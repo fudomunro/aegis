@@ -799,7 +799,9 @@ GET /v1/admin/maintenance/signals — sync-maintenance signal bundle: build stam
 POST /v1/admin/maintenance/signals — capture the bundle as <data-dir>/maintenance/signals-<UTC>.json (0600) and return its path
 GET /v1/admin/cache — in-memory cache inventory (response cache and MusicBrainz lookups)
 POST /v1/admin/cache/clear — clear the response cache and MusicBrainz lookups
-GET /v1/admin/sync — sync job queue rollup + recent jobs (state, attempts, progress, next run), copy freshness per kind, and recurring schedules
+GET /v1/admin/sync — sync job queue rollup + recent jobs (state, attempts, progress, next run), copy freshness per kind, and recurring schedules (optional ?service=&kind=&job_type=&state=&limit=)
+GET /v1/admin/sync/operations — paginated, filterable recent sync operations newest-first (?service=&kind=&job_type=&effect=all|read|write|delete|write_delete|mutating&outcome=succeeded|partial|failed|canceled&window=24h|7d|30d|all&since=&until=&limit=&offset=&cursor=); returns operations[], total, limit, offset, has_more, next_cursor, and generic facets (services, library kinds, job types)
+GET /v1/admin/sync/summary — rolled-up sync activity summary over ?window=24h (default), 7d, 30d, or all, with optional ?service=&kind=; returns totals (read_only, mutating, writes, deletes, created, updated, deleted, merged, renamed, failed, partial, canceled), queue brief, by_service, by_kind, by_job_type, and recent_mutations
 POST /v1/admin/sync — enqueue a sync job {"kind":"messages","job_type":"ingest","service":"google-gmail"}
 POST /v1/admin/sync/{id}/cancel — park a queued or running sync job
 POST /v1/admin/sync/pause — hold sync work {"service":"spotify","reason":"quota"}; empty service pauses the queue
@@ -863,18 +865,24 @@ GET /logo.svg
 `/` loads in the browser and fetches the JSON APIs. On a tailnet with
 Serve identity the page works with no extra setup. In API-key mode, enter the
 key when prompted (kept only in that tab’s `sessionStorage`). Friendly SPA
-paths are durable: `https://your-aegis/`, `/library`, `/services`, `/hygiene`,
+paths are durable: `https://your-aegis/`, `/library`, `/services`, `/hygiene`, `/sync`,
 and `/advanced` each open that section and survive a refresh. Legacy
 `/v1/admin` still serves the same shell.
 
 Tabs: **Home** (default, `/`), **Services** (`/services`), **Library**
-(`/library`), **Data hygiene** (`/hygiene`), and **Advanced** (`/advanced`).
-Connection management lives on **Services** — Connect/Reconnect, permissions,
-and empty-state help when nothing is authorized yet. There is no separate
-setup wizard. Data hygiene check configuration and cleanup opportunity review
-live on **Data hygiene** (`/hygiene`), reachable from the top tab bar, a subtle
-pending-count badge and review hint on **Library** (shown only when pending
-cleanup opportunities exist), and the **Advanced** table of contents. Aperture
+(`/library`), **Data hygiene** (`/hygiene`), **Sync** (`/sync`), and
+**Advanced** (`/advanced`). Connection management lives on **Services** —
+Connect/Reconnect, permissions, and empty-state help when nothing is authorized
+yet. There is no separate setup wizard. Data hygiene check configuration and
+cleanup opportunity review live on **Data hygiene** (`/hygiene`), reachable from
+the top tab bar, a subtle pending-count badge and review hint on **Library**
+(shown only when pending cleanup opportunities exist), and the **Advanced**
+table of contents. Durable sync operation history, external writes and deletes,
+time-windowed summaries (`24h` / `7d` / `30d`), multi-axis filters, live queue
+jobs, recurring schedules, and copy freshness live on **Sync** (`/sync`),
+reachable from the top tab bar (with a failure badge when recent operations
+fail), a **Sync & external changes** strip on **Home**, a **Recent hygiene
+operations** feed on **Data hygiene**, and `/advanced#section-sync`. Aperture
 setup and hook health live under **Advanced**.
 
 The **Library** tab loads datasets via `/v1/admin/library/{kind}` so browsing
@@ -887,9 +895,11 @@ response cache and lists every kind available on this instance (unified
 library kinds plus proxy-only kinds). Agents connect via the hook and
 proxy/library APIs; edges show OAuth reads, library fan-in, and blocked
 services. Service nodes are colored by status (connected, needs OAuth, expired,
-blocked). Photo services note that bytes stay upstream. Use it as a quick
-“what is this thing doing?” picture; the Services tab remains the place to
-edit permissions.
+blocked). Photo services note that bytes stay upstream. Above the map, a compact
+**Sync & external changes** strip summarizes the last 24 hours (reads, writes,
+deletes, and failures) with direct links to `/sync` and `/sync?effect=mutating`.
+Use it as a quick “what is this thing doing?” picture; the Services tab remains
+the place to edit permissions.
 
 The **Advanced** tab consolidates operational detail: Aperture setup and
 hook health, unified library dataset cards, recent access

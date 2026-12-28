@@ -180,6 +180,10 @@ type HygieneCheckSpec struct {
 	Label                  string             `json:"label"`
 	Description            string             `json:"description,omitempty"`
 	CanApply               bool               `json:"can_apply"`
+	// Effect declares the upstream effect of applying this check ("write",
+	// "delete", or "write_delete"). Empty defaults to "delete" when CanApply
+	// is true and "read" when CanApply is false.
+	Effect                 string             `json:"effect,omitempty"`
 	SupportsCanonicalRename bool              `json:"supports_canonical_rename,omitempty"`
 	Rules                  []HygieneRuleField `json:"rules,omitempty"`
 	DefaultEverySeconds    int                `json:"default_every_seconds,omitempty"`
@@ -240,6 +244,18 @@ type HygieneApplyResult struct {
 	Message     string         `json:"message,omitempty"`
 	ModifiedIDs []string       `json:"modified_ids,omitempty"`
 	Extra       map[string]any `json:"extra,omitempty"`
+	// Effect reports the actual upstream mutation effect performed ("read",
+	// "write", "delete", or "write_delete"). Empty lets the sync runner infer it
+	// from mutation counters or the check's declared effect.
+	Effect string `json:"effect,omitempty"`
+	// Standardized bounded mutation counters (no raw payloads).
+	Created int `json:"created,omitempty"`
+	Updated int `json:"updated,omitempty"`
+	Deleted int `json:"deleted,omitempty"`
+	Skipped int `json:"skipped,omitempty"`
+	Failed  int `json:"failed,omitempty"`
+	Merged  int `json:"merged,omitempty"`
+	Renamed int `json:"renamed,omitempty"`
 	// Done reports whether a multi-step apply completed. When false and
 	// NextCursor is non-empty, the sync runner chains another leased step.
 	// Zero value with empty NextCursor is treated as done for single-shot
@@ -255,6 +271,18 @@ type HygieneApplyResult struct {
 	// AlreadyApplied marks an idempotent success where the target upstream
 	// items were already deleted or merged before this step ran.
 	AlreadyApplied bool `json:"already_applied,omitempty"`
+}
+
+// DefaultHygieneEffect returns the declared upstream apply effect for spec,
+// defaulting to "delete" for apply-capable checks and "read" otherwise.
+func DefaultHygieneEffect(spec HygieneCheckSpec) string {
+	if !spec.CanApply {
+		return SyncEffectRead
+	}
+	if eff := strings.ToLower(strings.TrimSpace(spec.Effect)); IsValidSyncEffect(eff) && eff != SyncEffectRead {
+		return eff
+	}
+	return SyncEffectDelete
 }
 
 // IsValidHygieneRuleType reports whether t is a supported rule field type.
@@ -389,6 +417,17 @@ func ValidateHygieneCheckSpec(spec HygieneCheckSpec) error {
 	}
 	if spec.DefaultEverySeconds < 0 {
 		return fmt.Errorf("hygiene check %q has negative default cadence", spec.ID)
+	}
+	if eff := strings.TrimSpace(spec.Effect); eff != "" {
+		if !IsValidSyncEffect(eff) {
+			return fmt.Errorf("hygiene check %q has unsupported effect %q", spec.ID, eff)
+		}
+		if spec.CanApply && NormalizeSyncEffect(eff) == SyncEffectRead {
+			return fmt.Errorf("hygiene check %q cannot apply with read effect", spec.ID)
+		}
+		if !spec.CanApply && NormalizeSyncEffect(eff) != SyncEffectRead {
+			return fmt.Errorf("hygiene check %q is read-only and cannot declare %q effect", spec.ID, eff)
+		}
 	}
 	seen := make(map[string]bool, len(spec.Rules))
 	for _, f := range spec.Rules {

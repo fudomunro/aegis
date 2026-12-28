@@ -170,11 +170,15 @@ func TestHygieneCoreAndAdmin_ProviderAndKindFree(t *testing.T) {
 	// stay both provider-free and built-in-kind-free.
 	for _, rel := range []string{
 		"internal/shared/hygiene.go",
+		"internal/shared/sync.go",
 		"internal/connectors/hygiene.go",
 		"internal/kinds/hygiene_dedupe.go",
 		"internal/core/hygiene/store.go",
 		"internal/admin/hygiene_admin.go",
+		"internal/admin/sync_activity_admin.go",
 		"internal/syncjobs/hygiene_runner.go",
+		"internal/syncjobs/operations.go",
+		"internal/syncjobs/op_record.go",
 	} {
 		scanFile(rel, true)
 	}

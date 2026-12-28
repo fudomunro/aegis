@@ -354,12 +354,36 @@ func (c *GoogleContactsConnector) ApplyHygiene(ctx context.Context, opp shared.C
 		msgParts = append(msgParts, fmt.Sprintf("No remaining duplicate Google Contacts for %q", canonDisplayName))
 	}
 
+	updatedCount := 0
+	renamedCount := 0
+	if updatedCanonical {
+		updatedCount = 1
+		if customName != "" && customName != strings.TrimSpace(liveCanon.Name) {
+			renamedCount = 1
+		}
+	}
+	effect := shared.DeriveSyncEffect("", false, shared.SyncOperationCounts{
+		Updated: updatedCount,
+		Deleted: deletedCount,
+		Merged:  deletedCount,
+		Renamed: renamedCount,
+	}, shared.SyncEffectWriteDelete)
+	if alreadyApplied && updatedCount == 0 && deletedCount == 0 {
+		effect = shared.SyncEffectRead
+	}
+
 	return shared.HygieneApplyResult{
 		Applied:        true,
 		AlreadyApplied: alreadyApplied,
 		Done:           true,
 		ModifiedIDs:    modifiedIDs,
 		Message:        strings.Join(msgParts, "; "),
+		Effect:         effect,
+		Updated:        updatedCount,
+		Deleted:        deletedCount,
+		Merged:         deletedCount,
+		Renamed:        renamedCount,
+		Skipped:        alreadyDeletedThisRun,
 		Extra: map[string]any{
 			"canonical_id":          plan.canonicalID,
 			"canonical_name":        canonDisplayName,
