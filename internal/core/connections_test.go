@@ -238,3 +238,46 @@ func TestGetValidToken_SharedConnectionScopeGate(t *testing.T) {
 		}
 	}
 }
+
+func TestScopesSatisfy_WriteImpliesReadOnlyAndTokenScopes(t *testing.T) {
+	// Google: contacts write scope implies contacts.readonly, never the reverse.
+	if !scopesSatisfy([]string{"https://www.googleapis.com/auth/contacts"}, []string{"https://www.googleapis.com/auth/contacts.readonly"}) {
+		t.Fatal("expected Google contacts write scope to satisfy contacts.readonly")
+	}
+	if scopesSatisfy([]string{"https://www.googleapis.com/auth/contacts.readonly"}, []string{"https://www.googleapis.com/auth/contacts"}) {
+		t.Fatal("expected Google contacts.readonly NOT to satisfy contacts write scope")
+	}
+
+	// Microsoft Graph: Contacts.ReadWrite implies Contacts.Read, never the reverse.
+	if !scopesSatisfy([]string{"Contacts.ReadWrite"}, []string{"Contacts.Read"}) {
+		t.Fatal("expected Contacts.ReadWrite to satisfy Contacts.Read")
+	}
+	if !scopesSatisfy([]string{"https://graph.microsoft.com/Contacts.ReadWrite"}, []string{"Contacts.Read"}) {
+		t.Fatal("expected fully-qualified Contacts.ReadWrite to satisfy Contacts.Read")
+	}
+	if scopesSatisfy([]string{"Contacts.Read"}, []string{"Contacts.ReadWrite"}) {
+		t.Fatal("expected Contacts.Read NOT to satisfy Contacts.ReadWrite")
+	}
+
+	// Server.TokenScopes exposes a copy of granted scopes for the connection.
+	cfg := googleSharedConfig()
+	srv := testServerWithBase(cfg, "https://aegis.example.com")
+	_ = srv.tokens.Save("google", &tokens.OAuthToken{
+		AccessToken:  "tok",
+		RefreshToken: "rt",
+		Expiry:       time.Now().Add(time.Hour),
+		Scopes:       []string{"https://www.googleapis.com/auth/contacts.readonly"},
+	})
+	got := srv.TokenScopes("google", slog.Default())
+	if len(got) != 1 || got[0] != "https://www.googleapis.com/auth/contacts.readonly" {
+		t.Fatalf("TokenScopes(google) = %v", got)
+	}
+	// Mutating returned slice must not alias stored token scopes.
+	got[0] = "mutated"
+	if again := srv.TokenScopes("google", slog.Default()); len(again) != 1 || again[0] != "https://www.googleapis.com/auth/contacts.readonly" {
+		t.Fatalf("TokenScopes aliased internal slice: %v", again)
+	}
+	if srv.TokenScopes("unknown-service", slog.Default()) != nil {
+		t.Fatal("expected nil TokenScopes for unknown service")
+	}
+}

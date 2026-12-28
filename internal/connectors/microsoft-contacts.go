@@ -3,11 +3,13 @@ package connectors
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/kinds"
 	"github.com/fudomunro/aegis/internal/shared"
@@ -35,7 +37,7 @@ const MicrosoftContactsServiceID = "microsoft-contacts"
 const MicrosoftContactsServiceName = "Microsoft Contacts"
 
 // microsoftContactsSelect is the Graph projection needed for neutral contacts.
-const microsoftContactsSelect = "id,displayName,givenName,surname,emailAddresses,businessPhones,homePhones,mobilePhone,companyName"
+const microsoftContactsSelect = "id,displayName,givenName,surname,emailAddresses,businessPhones,homePhones,mobilePhone,companyName,lastModifiedDateTime"
 
 // MicrosoftContactsUpstreamBase returns the configured Graph API base.
 func (c *MicrosoftContactsConnector) MicrosoftContactsUpstreamBase() string {
@@ -200,19 +202,58 @@ func (c *MicrosoftContactsConnector) HandleGetContact(w http.ResponseWriter, r *
 
 // microsoftContact is the subset of a Graph contact record we use.
 type microsoftContact struct {
-	ID             string `json:"id"`
-	ETag           string `json:"@odata.etag"`
-	DisplayName    string `json:"displayName"`
-	GivenName      string `json:"givenName"`
-	Surname        string `json:"surname"`
-	EmailAddresses []struct {
+	ID                   string `json:"id"`
+	ETag                 string `json:"@odata.etag"`
+	DisplayName          string `json:"displayName"`
+	GivenName            string `json:"givenName"`
+	Surname              string `json:"surname"`
+	EmailAddresses       []struct {
 		Name    string `json:"name"`
 		Address string `json:"address"`
 	} `json:"emailAddresses"`
-	BusinessPhones []string `json:"businessPhones"`
-	HomePhones     []string `json:"homePhones"`
-	MobilePhone    string   `json:"mobilePhone"`
-	CompanyName    string   `json:"companyName"`
+	BusinessPhones       []string `json:"businessPhones"`
+	HomePhones           []string `json:"homePhones"`
+	MobilePhone          string   `json:"mobilePhone"`
+	CompanyName          string   `json:"companyName"`
+	LastModifiedDateTime string   `json:"lastModifiedDateTime"`
+}
+
+// microsoftHTTPError captures structured upstream HTTP status and rate-limit
+// hints from Microsoft Graph responses.
+type microsoftHTTPError struct {
+	op         string
+	statusCode int
+	retryAfter time.Duration
+	detail     string
+}
+
+func (e *microsoftHTTPError) Error() string {
+	if e == nil {
+		return "microsoft graph error"
+	}
+	op := e.op
+	if op == "" {
+		op = "request"
+	}
+	if e.detail != "" {
+		return fmt.Sprintf("microsoft graph %s returned %d: %s", op, e.statusCode, e.detail)
+	}
+	return fmt.Sprintf("microsoft graph %s returned %d", op, e.statusCode)
+}
+
+func parseMicrosoftRetryAfter(h http.Header) time.Duration {
+	if secs, ok := parseRetryAfterSeconds(h); ok {
+		return time.Duration(secs) * time.Second
+	}
+	return 0
+}
+
+func asMicrosoftHTTPError(err error) (*microsoftHTTPError, bool) {
+	var he *microsoftHTTPError
+	if errors.As(err, &he) {
+		return he, true
+	}
+	return nil, false
 }
 
 // ListUserContacts implements ContactProvider. Fetches /me/contacts and maps
@@ -228,8 +269,24 @@ func (c *MicrosoftContactsConnector) ListUserContacts(ctx context.Context) ([]ki
 	var all []kinds.Contact
 	truncated := false
 	for page := 0; page < shared.LibraryPageCap && next != ""; page++ {
-		raw, err := graphPage[microsoftContact](ctx, token, next)
+		data, hdr, status, err := microsoftGraphDo(ctx, token, http.MethodGet, next, "", nil, 4<<20)
 		if err != nil {
+			return stopGraphWalk(all, err)
+		}
+		if status != http.StatusOK {
+			if len(all) == 0 && status == http.StatusUnauthorized {
+				return nil, false, kinds.ErrUnauthorized
+			}
+			gErr := &microsoftHTTPError{
+				op:         "list contacts",
+				statusCode: status,
+				retryAfter: parseMicrosoftRetryAfter(hdr),
+				detail:     truncateBytes(data, 200),
+			}
+			return stopGraphWalk(all, gErr)
+		}
+		var raw graphList[microsoftContact]
+		if err := json.Unmarshal(data, &raw); err != nil {
 			return stopGraphWalk(all, err)
 		}
 		for _, person := range raw.Value {
@@ -329,11 +386,16 @@ func MapMicrosoftContact(raw microsoftContact) kinds.Contact {
 	}
 	// The etag rides along as the freshness probe's watermark token
 	// (issue #377) and the placement update path's If-Match value.
-	if len(contact.Sources) > 0 && raw.ETag != "" {
+	if len(contact.Sources) > 0 && (raw.ETag != "" || strings.TrimSpace(raw.LastModifiedDateTime) != "") {
 		if contact.Sources[0].Extra == nil {
 			contact.Sources[0].Extra = map[string]any{}
 		}
-		contact.Sources[0].Extra["etag"] = raw.ETag
+		if raw.ETag != "" {
+			contact.Sources[0].Extra["etag"] = raw.ETag
+		}
+		if upd := strings.TrimSpace(raw.LastModifiedDateTime); upd != "" {
+			contact.Sources[0].Extra["updated_at"] = upd
+		}
 	}
 	return contact
 }

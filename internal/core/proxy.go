@@ -52,3 +52,19 @@ func (s *Server) GetValidToken(serviceID string, logger *slog.Logger) string {
 
 	return refreshed.AccessToken
 }
+
+// TokenScopes returns a copy of the granted OAuth scopes on the connection
+// backing serviceID, or nil when no OAuth token or scopes are recorded.
+// Implements connectors.TokenScopeHost so connectors can give actionable scope
+// guidance before attempting writes when a connected token is read-only.
+func (s *Server) TokenScopes(serviceID string, logger *slog.Logger) []string {
+	if s == nil || s.tokens == nil {
+		return nil
+	}
+	connectionID := s.config.connectionIDForService(serviceID)
+	tok := s.tokens.Get(connectionID)
+	if tok == nil || len(tok.Scopes) == 0 {
+		return nil
+	}
+	return append([]string(nil), tok.Scopes...)
+}

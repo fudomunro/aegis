@@ -1,15 +1,18 @@
 # Data hygiene
 
-Status: **Phase 4 landed** — shared seam vocabulary (`internal/shared/hygiene.go`),
+Status: **Phase 5 landed** — shared seam vocabulary (`internal/shared/hygiene.go`),
 the connector-declared `HygieneProvider` and optional `HygieneDryRunner`
 seams (`internal/connectors/hygiene.go`), shared deduplication primitives
-(`internal/kinds`), the durable SQLite store (`internal/core/hygiene`),
+(`internal/kinds`, including within-service contact duplicate grouping and
+merged contact previews), the durable SQLite store (`internal/core/hygiene`),
 durable queued execution and recurring scheduling through `internal/syncjobs`
 (`internal/syncjobs/hygiene_runner.go`), the admin-only `/v1/admin/hygiene/*`
 HTTP API (`internal/admin/hygiene_admin.go`), the declaration-driven admin
-UI (`internal/admin/web/admin.html`, served at `/hygiene`), and the first
-concrete upstream connector check — the **YNAB duplicate-payee hygiene check**
-(`duplicate-payees` on `ynab`, documented in [`connect/ynab.md`](connect/ynab.md)).
+UI (`internal/admin/web/admin.html`, served at `/hygiene`), and concrete
+upstream connector checks:
+
+- **YNAB duplicate-payee hygiene check** (`duplicate-payees` on `ynab`, documented in [`connect/ynab.md`](connect/ynab.md)).
+- **Contacts duplicate hygiene check** (`duplicate-contacts` on `google`, `microsoft-contacts`, and `dav-contacts`, documented in [`connect/google-contacts.md`](connect/google-contacts.md), [`connect/microsoft-contacts.md`](connect/microsoft-contacts.md), and [`connect/caldav-carddav.md`](connect/caldav-carddav.md)).
 
 Related product rules: named-service connectors; admin listener stays in-tailnet
 and never published; Aegis does not store media (canonical content stays on the
@@ -95,9 +98,10 @@ type HygieneDryRunner interface {
 
 Every hygiene check belongs to a single connected service and must work well
 even when only one connected service provides that library kind (for example,
-finding duplicate payees within a single budgeting service or duplicate cards
-within a single address book). Cross-service awareness is welcome where
-helpful, but cross-service-first deduplication is explicitly not required.
+finding duplicate payees within a single budgeting service or duplicate contact
+cards within a single connected Google Contacts, Microsoft Contacts, or CardDAV
+address book). Cross-service awareness is welcome where helpful, but
+cross-service-first deduplication is explicitly not required.
 
 ---
 
@@ -244,14 +248,23 @@ long multi-step operations never tie up HTTP request lifetimes:
   targeted upstream connector only. Read-only connectors and sync-group members
   without delete propagation may drift out of sync relative to the cleaned-up
   source; that drift is already visible through existing copy freshness and
-  convergence status and is accepted for now rather than blocking hygiene.
-- **Read-only posture.** Some upstream services only expose read APIs (or a
-  connector may declare `CanApply: false` for a detection-only check). In that
-  posture:
+  convergence status and is accepted for now rather than blocking hygiene. In
+  particular, merging or deleting a duplicate contact card on one connected
+  address book may leave read-only or non-delete-propagating contact sync
+  members out of sync until delete propagation lands — visible through existing
+  freshness and convergence status.
+- **Read-only posture and write scopes.** Some upstream services only expose
+  read APIs (or a connector may declare `CanApply: false` for a detection-only
+  check), and OAuth connections may be authorized with read-only scopes (for
+  example, Google `contacts.readonly` or Microsoft `Contacts.Read`, or read-only
+  CardDAV credentials). In that posture:
   - Aegis still detects and surfaces **cleanup opportunities** with clear
-    human-readable guidance (`action_label`, `reason`, and item references), but
-    rejects `approve` requests cleanly (`400 Bad Request`) rather than
-    enqueuing doomed work.
+    human-readable guidance (`action_label`, `reason`, merged contact preview,
+    and item references), while `/me/{kind}` agent reads stay unaffected.
+  - When an admin attempts to apply a cleanup without write scopes or write
+    credentials, Aegis fails the apply cleanly as a terminal error with
+    actionable scope guidance (never retrying doomed writes) rather than
+    overwriting data or looping.
   - Aegis **does not** invent a local normalization overlay for read-only
     connectors. Canonical data stays on the source service (see
     [`glossary.md`](glossary.md) and [`data-ownership.md`](data-ownership.md)).

@@ -201,7 +201,7 @@ func (c *CalDAVConnector) listViaPropfind(ctx context.Context, collection string
 		if !ok {
 			continue
 		}
-		if prop.ResourceType.Collection || prop.ResourceType.Addressbook || prop.ResourceType.Calendar {
+		if prop.ResourceType.Collection || prop.ResourceType.DavCollection || prop.ResourceType.Addressbook || prop.ResourceType.CardBook || prop.ResourceType.Calendar || prop.ResourceType.CalBook {
 			continue
 		}
 		href := davAbsolute(collection, r.Href)

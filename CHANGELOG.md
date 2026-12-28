@@ -7,6 +7,40 @@ issue numbers; this file is where that context lives.
 
 ### Added
 
+- **Contacts deduplication hygiene checks for Google Contacts, Microsoft Contacts, and CardDAV (issue #437).**
+  Hygiene Phase 5 adds shared within-service contact duplicate grouping,
+  confidence tiering (`high` for email/phone/handle/durable vCard UID vs `review`
+  for opt-in guarded display name), canonical card selection (preferring
+  populated fields, durable vCard `UID`, newest update timestamp, and cleanest
+  display name), and merged contact previews (`FindDuplicateContacts`,
+  `SelectCanonicalContact`, `MergeContactPreview`, `HasDurableContactUID`,
+  `ContactUpdatedAt`) in `internal/kinds/contact_dedupe.go`. Added optional
+  `connectors.TokenScopeHost` (`Server.TokenScopes` in `internal/core/proxy.go`)
+  and strictly one-way write-implies-read scope satisfaction in
+  `internal/core/connections.go`. `GoogleContactsConnector` (`google`),
+  `CardDAVConnector` (`dav-contacts`), and `MicrosoftContactsConnector`
+  (`microsoft-contacts`) each implement `connectors.HygieneProvider` and
+  `connectors.HygieneDryRunner` declaring the `duplicate-contacts` check for
+  kind `contacts` (`CanApply: true`, `SupportsCanonicalRename: true`) with the
+  shared rule fields `match_emails` (default `true`), `match_phones` (default
+  `true`), `match_handles` (default `true`), `match_names` (default `false`),
+  and `require_organization_on_name` (default `true`). All three checks operate
+  strictly on their own single-service `ListUserContacts` list, compute a
+  merged contact preview before approval, protect writes with etags
+  (`UpdateGoogleContact` etag-guarded `PATCH` + `DeleteGoogleContact` /
+  `BatchDeleteGoogleContacts` in `google_write.go`; `PutContact` + `DeleteContact`
+  with `If-Match` etag in `dav.go`/`carddav.go`; `UpdateMicrosoftContact` +
+  `DeleteMicrosoftContact` with `@odata.etag` in `microsoft-mirror.go`), handle
+  upstream 404 idempotently, abort cleanly on remote etag conflicts, and fail
+  apply terminally with actionable scope/credential guidance on read-only
+  Google (`contacts.readonly`), Microsoft (`Contacts.Read`), or CardDAV
+  credentials while keeping detection and `/me/contacts` reads unaffected and
+  read-only. Added connector `httptest` mock tests, `syncjobs` runner cache
+  invalidation tests, and hub end-to-end tests verifying `contacts` cache
+  invalidation and redacted audit logging. Updated `docs/data-hygiene.md`,
+  `docs/connect/google-contacts.md`, `docs/connect/microsoft-contacts.md`,
+  `docs/connect/caldav-carddav.md`, and `docs/glossary.md`.
+
 - **Custom canonical display name controls in the data-hygiene admin UI.** When a
   hygiene check declares `supports_canonical_rename: true` on apply-capable
   cleanup opportunities, the admin UI (`internal/admin/web/admin.html`) lets

@@ -8,28 +8,30 @@ import (
 
 // testHost is a Host fake for connector unit tests.
 type testHost struct {
-	tokens    map[string]string
-	endpoints map[string]string
-	services  map[string]*ServiceInfo
-	cache     map[string]string
-	baseURL   string
-	canonical map[string]string
-	libraryOK map[string]bool
-	secrets   map[string]string
-	settings  map[string]map[string]string
+	tokens      map[string]string
+	tokenScopes map[string][]string
+	endpoints   map[string]string
+	services    map[string]*ServiceInfo
+	cache       map[string]string
+	baseURL     string
+	canonical   map[string]string
+	libraryOK   map[string]bool
+	secrets     map[string]string
+	settings    map[string]map[string]string
 }
 
 func newTestHost(baseURL string) *testHost {
 	return &testHost{
-		tokens:    map[string]string{},
-		endpoints: map[string]string{},
-		services:  map[string]*ServiceInfo{},
-		cache:     map[string]string{},
-		baseURL:   baseURL,
-		canonical: map[string]string{},
-		libraryOK: map[string]bool{},
-		secrets:   map[string]string{},
-		settings:  map[string]map[string]string{},
+		tokens:      map[string]string{},
+		tokenScopes: map[string][]string{},
+		endpoints:   map[string]string{},
+		services:    map[string]*ServiceInfo{},
+		cache:       map[string]string{},
+		baseURL:     baseURL,
+		canonical:   map[string]string{},
+		libraryOK:   map[string]bool{},
+		secrets:     map[string]string{},
+		settings:    map[string]map[string]string{},
 	}
 }
 
@@ -48,11 +50,22 @@ func (h *testHost) setCredentials(id string, creds map[string]string) {
 
 func (h *testHost) setToken(id, token string) { h.tokens[id] = token }
 
+func (h *testHost) setTokenScopes(id string, scopes []string) {
+	h.tokenScopes[id] = append([]string(nil), scopes...)
+}
+
 func (h *testHost) GetValidToken(serviceID string, logger *slog.Logger) string {
 	// Touch the logger as the production GetValidToken does, so a nil logger
 	// passed by a connector write path panics in tests.
 	logger.Debug("testHost token lookup", "service", serviceID)
 	return h.tokens[serviceID]
+}
+
+func (h *testHost) TokenScopes(serviceID string, logger *slog.Logger) []string {
+	if logger != nil {
+		logger.Debug("testHost token scopes lookup", "service", serviceID)
+	}
+	return append([]string(nil), h.tokenScopes[serviceID]...)
 }
 
 func (h *testHost) UpstreamBaseFor(serviceID, fallback string) string {

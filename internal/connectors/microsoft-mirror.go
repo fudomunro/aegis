@@ -3,11 +3,14 @@ package connectors
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/fudomunro/aegis/internal/kinds"
+	"github.com/fudomunro/aegis/internal/shared"
 )
 
 // Microsoft entity placement operations (issue #145): create-or-update with
@@ -103,6 +106,92 @@ func (c *MicrosoftContactsConnector) PlaceContacts(ctx context.Context, contacts
 		result.Placed = append(result.Placed, kinds.PlaceRecord{Name: name, ExternalID: ref.ID, ETag: ref.ETag, EntityName: kinds.ContactItemKey(ct)})
 	}
 	return result, nil
+}
+
+// UpdateMicrosoftContact updates one Microsoft Graph contact via PATCH with
+// optional If-Match @odata.etag optimistic concurrency. Returns the updated
+// @odata.etag.
+func (c *MicrosoftContactsConnector) UpdateMicrosoftContact(ctx context.Context, id, etag string, ct kinds.Contact) (string, error) {
+	logger := slog.With("service", MicrosoftContactsServiceID)
+	token := c.host.GetValidToken(MicrosoftContactsServiceID, logger)
+	if token == "" {
+		return "", kinds.ErrUnauthorized
+	}
+	id = strings.Trim(strings.TrimSpace(id), "/")
+	if id == "" {
+		return "", fmt.Errorf("microsoft contact update requires an id")
+	}
+	u := microsoftGraphURL(c.MicrosoftContactsUpstreamBase(), "/me/contacts/"+url.PathEscape(id))
+	data, hdr, status, err := microsoftGraphDo(ctx, token, http.MethodPatch, u, etag, microsoftContactFromBody(ct), 1<<20)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case status == http.StatusOK || status == http.StatusNoContent:
+		var ref microsoftEntityRef
+		if len(strings.TrimSpace(string(data))) > 0 {
+			if uerr := json.Unmarshal(data, &ref); uerr == nil && ref.ETag != "" {
+				return ref.ETag, nil
+			}
+		}
+		return strings.TrimSpace(hdr.Get("ETag")), nil
+	case status == http.StatusUnauthorized:
+		return "", kinds.ErrUnauthorized
+	case status == http.StatusForbidden:
+		return "", fmt.Errorf("%w: %w", shared.ErrHygieneConfig, ErrMicrosoftContactsWriteForbidden)
+	case status == http.StatusNotFound:
+		return "", &microsoftHTTPError{op: "update contact", statusCode: status, detail: truncateBytes(data, 200)}
+	case status == http.StatusConflict || status == http.StatusPreconditionFailed:
+		return "", ErrConflict
+	case status == http.StatusBadRequest && isMicrosoftETagConflictBody(data):
+		return "", ErrConflict
+	default:
+		return "", &microsoftHTTPError{
+			op:         "update contact",
+			statusCode: status,
+			retryAfter: parseMicrosoftRetryAfter(hdr),
+			detail:     truncateBytes(data, 200),
+		}
+	}
+}
+
+// DeleteMicrosoftContact deletes one Microsoft Graph contact via DELETE with
+// optional If-Match @odata.etag optimistic concurrency. Upstream 404/410 is
+// returned wrapped with shared.ErrHygieneAlreadyApplied.
+func (c *MicrosoftContactsConnector) DeleteMicrosoftContact(ctx context.Context, id, etag string) error {
+	logger := slog.With("service", MicrosoftContactsServiceID)
+	token := c.host.GetValidToken(MicrosoftContactsServiceID, logger)
+	if token == "" {
+		return kinds.ErrUnauthorized
+	}
+	id = strings.Trim(strings.TrimSpace(id), "/")
+	if id == "" {
+		return fmt.Errorf("microsoft contact delete requires an id")
+	}
+	u := microsoftGraphURL(c.MicrosoftContactsUpstreamBase(), "/me/contacts/"+url.PathEscape(id))
+	data, hdr, status, err := microsoftGraphDo(ctx, token, http.MethodDelete, u, etag, nil, 1<<20)
+	if err != nil {
+		return err
+	}
+	switch {
+	case status >= 200 && status < 300:
+		return nil
+	case status == http.StatusUnauthorized:
+		return kinds.ErrUnauthorized
+	case status == http.StatusForbidden:
+		return fmt.Errorf("%w: %w", shared.ErrHygieneConfig, ErrMicrosoftContactsWriteForbidden)
+	case status == http.StatusNotFound || status == http.StatusGone:
+		return fmt.Errorf("%w: %s", shared.ErrHygieneAlreadyApplied, id)
+	case status == http.StatusConflict || status == http.StatusPreconditionFailed:
+		return ErrConflict
+	default:
+		return &microsoftHTTPError{
+			op:         "delete contact",
+			statusCode: status,
+			retryAfter: parseMicrosoftRetryAfter(hdr),
+			detail:     truncateBytes(data, 200),
+		}
+	}
 }
 
 // PlaceEvents implements kinds.CalendarEventWriteProvider over Microsoft
@@ -245,4 +334,9 @@ func microsoftEventFromBody(ev kinds.CalendarEvent) microsoftEventWrite {
 		}{DisplayName: ev.Location}
 	}
 	return body
+}
+
+func isMicrosoftETagConflictBody(data []byte) bool {
+	lower := strings.ToLower(string(data))
+	return strings.Contains(lower, "errorirresolvableconflict") || strings.Contains(lower, "precondition")
 }
