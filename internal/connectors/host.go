@@ -70,6 +70,14 @@ type Host interface {
 	SetupSettings(name string) map[string]string
 }
 
+// TokenScopeHost is an optional Host extension implemented by hosts that can
+// report the OAuth scopes granted on the connection backing serviceID (without
+// exposing the access token itself). Connectors use it to fail apply paths
+// early with actionable guidance when a connected OAuth token is read-only.
+type TokenScopeHost interface {
+	TokenScopes(serviceID string, logger *slog.Logger) []string
+}
+
 // ServiceConnector is an optional interface for services that provide
 // intelligent proxying beyond simple request forwarding.
 type ServiceConnector interface {

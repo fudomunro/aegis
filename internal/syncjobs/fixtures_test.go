@@ -41,6 +41,7 @@ type fixtureHost struct {
 	baseURL             string
 	services            map[string]fixtureService
 	tokens              map[string]string
+	tokenScopes         map[string][]string
 	grants              shared.GrantMap
 	connectors          map[string]connectors.ServiceConnector
 	mailIngests         map[string]connectors.MailIngest
@@ -69,6 +70,7 @@ func newFixtureHost(baseURL string) *fixtureHost {
 		baseURL:     baseURL,
 		services:    map[string]fixtureService{},
 		tokens:      map[string]string{},
+		tokenScopes: map[string][]string{},
 		grants:      shared.GrantMap{},
 		connectors:  map[string]connectors.ServiceConnector{},
 		mailIngests: map[string]connectors.MailIngest{},
@@ -80,6 +82,10 @@ func newFixtureHost(baseURL string) *fixtureHost {
 
 func (h *fixtureHost) GetValidToken(serviceID string, _ *slog.Logger) string {
 	return h.tokens[serviceID]
+}
+
+func (h *fixtureHost) TokenScopes(serviceID string, _ *slog.Logger) []string {
+	return append([]string(nil), h.tokenScopes[serviceID]...)
 }
 
 func (h *fixtureHost) UpstreamBaseFor(serviceID, fallback string) string {

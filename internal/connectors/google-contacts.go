@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/kinds"
 	"github.com/fudomunro/aegis/internal/shared"
@@ -33,8 +34,9 @@ const GoogleContactsServiceID = "google"
 
 const GoogleContactsServiceName = "Google Contacts"
 
-// personFields is the People API projection needed for neutral contacts.
-const googleContactsPersonFields = "names,emailAddresses,phoneNumbers,organizations"
+// personFields is the People API projection needed for neutral contacts and
+// duplicate-hygiene matching (nicknames + update metadata).
+const googleContactsPersonFields = "names,emailAddresses,phoneNumbers,organizations,nicknames,metadata"
 
 // GoogleContactsUpstreamBase returns the configured People API base.
 func (c *GoogleContactsConnector) GoogleContactsUpstreamBase() string {
@@ -244,7 +246,8 @@ func NormalizeGooglePeopleResourceName(id string) string {
 // and maps them into neutral Contact values for the unified library and for
 // photo.people[] cross-type matching.
 func (c *GoogleContactsConnector) ListUserContacts(ctx context.Context) ([]kinds.Contact, bool, error) {
-	token := c.host.GetValidToken(GoogleContactsServiceID, slog.Default())
+	logger := slog.With("service", GoogleContactsServiceID)
+	token := c.host.GetValidToken(GoogleContactsServiceID, logger)
 	if token == "" {
 		return nil, false, kinds.ErrUnauthorized
 	}
@@ -267,13 +270,21 @@ func (c *GoogleContactsConnector) ListUserContacts(ctx context.Context) ([]kinds
 		if err != nil {
 			return nil, false, err
 		}
-		data, err := io.ReadAll(resp.Body)
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		resp.Body.Close()
 		if err != nil {
 			return nil, false, err
 		}
 		if resp.StatusCode != http.StatusOK {
-			return nil, false, fmt.Errorf("google people connections returned %d", resp.StatusCode)
+			if resp.StatusCode == http.StatusUnauthorized {
+				return nil, false, kinds.ErrUnauthorized
+			}
+			return nil, false, &googleHTTPError{
+				statusCode: resp.StatusCode,
+				retryAfter: parseGoogleRetryAfter(resp.Header),
+				detail:     truncateBytes(data, 200),
+				op:         "list connections",
+			}
 		}
 		var raw googlePeopleConnectionsList
 		if err := json.Unmarshal(data, &raw); err != nil {
@@ -296,6 +307,36 @@ func (c *GoogleContactsConnector) ListUserContacts(ctx context.Context) ([]kinds
 	return all, truncated, nil
 }
 
+// googleHTTPError captures structured upstream HTTP status and rate-limit hints
+// from Google People API responses.
+type googleHTTPError struct {
+	op         string
+	statusCode int
+	retryAfter time.Duration
+	detail     string
+}
+
+func (e *googleHTTPError) Error() string {
+	if e == nil {
+		return "google people error"
+	}
+	op := e.op
+	if op == "" {
+		op = "request"
+	}
+	if e.detail != "" {
+		return fmt.Sprintf("google people %s returned %d: %s", op, e.statusCode, e.detail)
+	}
+	return fmt.Sprintf("google people %s returned %d", op, e.statusCode)
+}
+
+func parseGoogleRetryAfter(h http.Header) time.Duration {
+	if secs, ok := parseRetryAfterSeconds(h); ok {
+		return time.Duration(secs) * time.Second
+	}
+	return 0
+}
+
 // googlePeoplePerson is the subset of a People API person we use.
 type googlePeoplePerson struct {
 	ResourceName string `json:"resourceName"`
@@ -315,6 +356,15 @@ type googlePeoplePerson struct {
 		Name  string `json:"name"`
 		Title string `json:"title"`
 	} `json:"organizations"`
+	Nicknames []struct {
+		Value string `json:"value"`
+	} `json:"nicknames"`
+	Metadata struct {
+		Sources []struct {
+			Type       string `json:"type"`
+			UpdateTime string `json:"updateTime"`
+		} `json:"sources"`
+	} `json:"metadata"`
 }
 
 type googlePeopleConnectionsList struct {
@@ -331,12 +381,17 @@ func MapGooglePerson(person googlePeoplePerson) kinds.Contact {
 			name = strings.TrimSpace(person.Names[0].GivenName + " " + person.Names[0].FamilyName)
 		}
 	}
-	var emails, phones []string
+	var emails, phones, handles []string
 	for _, e := range person.EmailAddresses {
 		emails = append(emails, e.Value)
 	}
 	for _, p := range person.PhoneNumbers {
 		phones = append(phones, p.Value)
+	}
+	for _, n := range person.Nicknames {
+		if strings.TrimSpace(n.Value) != "" {
+			handles = append(handles, n.Value)
+		}
 	}
 	contact := kinds.NewContact(
 		GoogleContactsServiceID,
@@ -346,13 +401,17 @@ func MapGooglePerson(person googlePeoplePerson) kinds.Contact {
 		emails,
 		phones,
 	)
+	if len(handles) > 0 {
+		contact.Handles = kinds.NormalizeHandleList(handles)
+	}
 	if len(person.Organizations) > 0 && person.Organizations[0].Name != "" {
 		contact.Organization = person.Organizations[0].Name
 	}
 	// Keep the People resource name on every source so photo.people[] and
 	// other cross-type links can resolve back to this Google contact. The
-	// etag rides along as the freshness probe's watermark token (issue #377).
-	if len(contact.Sources) > 0 && (person.ResourceName != "" || person.ETag != "") {
+	// etag and updateTime ride along as freshness watermarks and canonical
+	// tie-breakers.
+	if len(contact.Sources) > 0 && (person.ResourceName != "" || person.ETag != "" || len(person.Metadata.Sources) > 0) {
 		if contact.Sources[0].Extra == nil {
 			contact.Sources[0].Extra = map[string]any{}
 		}
@@ -362,6 +421,23 @@ func MapGooglePerson(person googlePeoplePerson) kinds.Contact {
 		if person.ETag != "" {
 			contact.Sources[0].Extra["etag"] = person.ETag
 		}
+		if upd := latestGooglePersonUpdateTime(person); upd != "" {
+			contact.Sources[0].Extra["updated_at"] = upd
+		}
 	}
 	return contact
+}
+
+func latestGooglePersonUpdateTime(person googlePeoplePerson) string {
+	latest := ""
+	for _, src := range person.Metadata.Sources {
+		u := strings.TrimSpace(src.UpdateTime)
+		if u == "" {
+			continue
+		}
+		if latest == "" || u > latest {
+			latest = u
+		}
+	}
+	return latest
 }

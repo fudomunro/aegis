@@ -21,6 +21,23 @@ import (
 // picking a winner silently (issue #146).
 var ErrConflict = errors.New("dav conflict: remote resource changed")
 
+// davHTTPError captures a non-2xx DAV response status and optional detail.
+type davHTTPError struct {
+	op         string
+	statusCode int
+	detail     string
+}
+
+func (e *davHTTPError) Error() string {
+	if e == nil {
+		return "dav error"
+	}
+	if e.detail != "" {
+		return fmt.Sprintf("dav %s returned %d: %s", e.op, e.statusCode, e.detail)
+	}
+	return fmt.Sprintf("dav %s returned %d", e.op, e.statusCode)
+}
+
 // Shared WebDAV client for CardDAV/CalDAV (issue #146). Covers discovery via
 // .well-known, PROPFIND/REPORT multistatus parsing, GET/PUT with If-Match
 // etags, and Basic auth from static service headers (Immich-style credentials).
@@ -94,15 +111,28 @@ type davPropstat struct {
 	Status string  `xml:"status"`
 }
 
+// davEmptyBool unmarshals presence-based WebDAV empty XML tags (such as
+// <d:collection/> or <c:addressbook/>) where Go's encoding/xml leaves plain
+// bool fields false on empty chardata.
+type davEmptyBool bool
+
+func (b *davEmptyBool) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	*b = true
+	return d.Skip()
+}
+
 type davProp struct {
 	DisplayName     string  `xml:"displayname"`
 	CurrentUser     davHref `xml:"current-user-principal>href"`
 	AddressbookHome davHref `xml:"addressbook-home-set>href"`
 	CalendarHome    davHref `xml:"calendar-home-set>href"`
 	ResourceType    struct {
-		Collection  bool `xml:"collection"`
-		Addressbook bool `xml:"addressbook"`
-		Calendar    bool `xml:"calendar"`
+		Collection    davEmptyBool `xml:"collection"`
+		Addressbook   davEmptyBool `xml:"addressbook"`
+		Calendar      davEmptyBool `xml:"calendar"`
+		DavCollection davEmptyBool `xml:"DAV: collection"`
+		CardBook      davEmptyBool `xml:"urn:ietf:params:xml:ns:carddav addressbook"`
+		CalBook       davEmptyBool `xml:"urn:ietf:params:xml:ns:caldav calendar"`
 	} `xml:"resourcetype"`
 	GetETag         string `xml:"getetag"`
 	GetCTag         string `xml:"getctag"`
@@ -361,7 +391,9 @@ func davFirstCollection(ctx context.Context, home, kind string, auth davAuth) (s
 		if !ok {
 			continue
 		}
-		isCol := prop.ResourceType.Collection || prop.ResourceType.Addressbook || prop.ResourceType.Calendar
+		isCol := prop.ResourceType.Collection || prop.ResourceType.DavCollection ||
+			prop.ResourceType.Addressbook || prop.ResourceType.CardBook ||
+			prop.ResourceType.Calendar || prop.ResourceType.CalBook
 		if !isCol {
 			continue
 		}
@@ -375,10 +407,10 @@ func davFirstCollection(ctx context.Context, home, kind string, auth davAuth) (s
 			u += "/"
 		}
 		// Prefer an addressbook/calendar type match; otherwise first collection.
-		if kind == "carddav" && prop.ResourceType.Addressbook {
+		if kind == "carddav" && (prop.ResourceType.Addressbook || prop.ResourceType.CardBook) {
 			return u, true
 		}
-		if kind == "caldav" && prop.ResourceType.Calendar {
+		if kind == "caldav" && (prop.ResourceType.Calendar || prop.ResourceType.CalBook) {
 			return u, true
 		}
 	}
@@ -388,7 +420,7 @@ func davFirstCollection(ctx context.Context, home, kind string, auth davAuth) (s
 		if !ok {
 			continue
 		}
-		if !(prop.ResourceType.Collection || prop.ResourceType.Addressbook || prop.ResourceType.Calendar) {
+		if !(prop.ResourceType.Collection || prop.ResourceType.DavCollection || prop.ResourceType.Addressbook || prop.ResourceType.CardBook || prop.ResourceType.Calendar || prop.ResourceType.CalBook) {
 			continue
 		}
 		u := davAbsolute(home, r.Href)
@@ -423,7 +455,13 @@ func davProbeCollection(ctx context.Context, href, kind string, auth davAuth) (s
 		if !ok {
 			continue
 		}
-		if prop.ResourceType.Addressbook || prop.ResourceType.Calendar || prop.ResourceType.Collection {
+		matched := false
+		if kind == "carddav" {
+			matched = bool(prop.ResourceType.Addressbook || prop.ResourceType.CardBook)
+		} else {
+			matched = bool(prop.ResourceType.Calendar || prop.ResourceType.CalBook)
+		}
+		if matched {
 			u := href
 			if !strings.HasSuffix(u, "/") {
 				u += "/"
@@ -476,7 +514,7 @@ func davGetETag(ctx context.Context, href string, auth davAuth) (body []byte, et
 
 // davPutIfMatch writes a resource. When etag is non-empty it sets If-Match so
 // a newer remote edit is never overwritten (RFC 7232). Returns the new ETag.
-// On 412 it returns ErrConflict.
+// On 412/409 it returns ErrConflict.
 func davPutIfMatch(ctx context.Context, href, etag, contentType, body string, auth davAuth) (newETag string, err error) {
 	headers := map[string]string{"Content-Type": contentType}
 	if strings.TrimSpace(etag) != "" {
@@ -489,16 +527,48 @@ func davPutIfMatch(ctx context.Context, href, etag, contentType, body string, au
 		return "", err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized:
 		return "", kinds.ErrUnauthorized
-	case resp.StatusCode == http.StatusPreconditionFailed:
+	case resp.StatusCode == http.StatusForbidden:
+		return "", fmt.Errorf("%w: %w", shared.ErrHygieneConfig, ErrCardDAVWriteForbidden)
+	case resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusConflict:
 		return "", ErrConflict
 	case resp.StatusCode >= 400:
-		return "", fmt.Errorf("dav PUT %s returned %d", href, resp.StatusCode)
+		return "", &davHTTPError{op: "PUT " + href, statusCode: resp.StatusCode, detail: truncateBytes(respBody, 200)}
 	}
 	return strings.TrimSpace(resp.Header.Get("ETag")), nil
+}
+
+// davDeleteIfMatch removes a resource with optional If-Match etag guard so a
+// newer remote edit aborts cleanly instead of losing data. Upstream 404/410 is
+// returned wrapped with shared.ErrHygieneAlreadyApplied.
+func davDeleteIfMatch(ctx context.Context, href, etag string, auth davAuth) error {
+	headers := map[string]string{}
+	if strings.TrimSpace(etag) != "" {
+		headers["If-Match"] = etag
+	}
+	resp, err := davRequest(ctx, http.MethodDelete, href, auth, headers, "")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		return nil
+	case resp.StatusCode == http.StatusUnauthorized:
+		return kinds.ErrUnauthorized
+	case resp.StatusCode == http.StatusForbidden:
+		return fmt.Errorf("%w: %w", shared.ErrHygieneConfig, ErrCardDAVWriteForbidden)
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
+		return fmt.Errorf("%w: %s", shared.ErrHygieneAlreadyApplied, href)
+	case resp.StatusCode == http.StatusPreconditionFailed || resp.StatusCode == http.StatusConflict:
+		return ErrConflict
+	default:
+		return &davHTTPError{op: "DELETE " + href, statusCode: resp.StatusCode, detail: truncateBytes(respBody, 200)}
+	}
 }
 
 // davCollectionURL normalizes a collection href to end with "/".

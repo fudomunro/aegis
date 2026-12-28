@@ -45,5 +45,65 @@ exist only on a member survive untouched. A dry run
 conflicting without writing.
 
 Contact content stays on Microsoft Graph (non-Aegis canonical). To sync
-**to** Microsoft (place contacts on it), add `Contacts.ReadWrite` to the
-connection's scope union and re-authorize.
+**to** Microsoft (place contacts on it) or apply duplicate-contact merges via
+data hygiene, add `Contacts.ReadWrite` to the connection's scope union and
+re-authorize.
+
+---
+
+## Data hygiene: Contacts duplicate hygiene check
+
+The `microsoft-contacts` connector declares the **Microsoft Contacts duplicate
+hygiene check** (`duplicate-contacts` on service `microsoft-contacts`, kind
+`contacts`) through Aegis's connector-declared data-hygiene seam (see
+[`../data-hygiene.md`](../data-hygiene.md)). It operates strictly on Microsoft
+Graph's `/me/contacts` list, so single-service deduplication works on its own
+even when Microsoft Contacts is the only connected contact service. Hygiene
+configuration, check runs, and approvals live strictly on the in-tailnet admin
+surface (`/hygiene` and `/v1/admin/hygiene/*`) and are never exposed to LLM
+agents; `/me/contacts` remains read-only.
+
+### Detection, rules, and merged preview
+
+Detection reads `/me/contacts` and clusters duplicate cards within Microsoft
+Contacts using deterministic union-find over normalized identity keys, tagging
+strong email/phone/handle matches as `high` confidence and opt-in guarded
+display-name matches as `review`. Each cleanup opportunity proposes a default
+canonical card (preferring populated fields, newest `lastModifiedDateTime`, and
+cleanest display name) and displays a **merged contact preview** (union of
+name, emails, phones, handles, and organization) before approval.
+
+Configurable rules (shared across contact connectors):
+
+| Rule | Type | Default | Description |
+|------|------|---------|-------------|
+| `match_emails` | `bool` | `true` | Match cards sharing an exact normalized email address |
+| `match_phones` | `bool` | `true` | Match cards sharing an exact normalized phone number |
+| `match_handles` | `bool` | `true` | Match cards sharing an exact normalized handle |
+| `match_names` | `bool` | `false` | Opt in to guarded display-name matching for cards without a shared email, phone, or handle (marked for review) |
+| `require_organization_on_name` | `bool` | `true` | When `match_names` is enabled, require both cards to share a non-empty organization so distinct people with the same name stay separate |
+
+### Applying merges, etag protection, and drift
+
+Approved opportunities update the surviving canonical contact via Graph
+`PATCH /me/contacts/{id}` (`If-Match: <@odata.etag>`) and delete superseded
+duplicates via `DELETE /me/contacts/{id}` (`If-Match: <@odata.etag>`). Remote
+`@odata.etag` drift or `412` conflicts abort cleanly without overwriting
+concurrent edits, and upstream `404` deletions are handled idempotently.
+Successful applies invalidate cached `contacts` library and
+`microsoft-contacts` service views.
+
+Merging or deleting a contact in Microsoft Graph mutates Microsoft Contacts
+only; read-only or non-delete-propagating sync members may drift out of sync
+until delete propagation lands — visible through existing copy freshness and
+convergence status.
+
+### Write scopes
+
+- **Detection** and `GET /me/contacts` work with `Contacts.Read`.
+- **Apply** requires `Contacts.ReadWrite` (or
+  `https://graph.microsoft.com/Contacts.ReadWrite`) on the `microsoft`
+  connection (re-authorize at `/v1/auth/microsoft-contacts/login`). If the
+  connected token only carries `Contacts.Read`, apply and dry-run fail cleanly
+  as a terminal error with actionable scope guidance while detection and
+  `/me/contacts` reads remain unaffected.

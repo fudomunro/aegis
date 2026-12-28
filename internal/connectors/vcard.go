@@ -17,10 +17,11 @@ import (
 // etag is stored in source Extra for If-Match writes.
 func ParseVCard(service, serviceName, id, body, etag string) kinds.Contact {
 	lines := unfoldVCard(body)
-	var fn, nick, org string
+	var fn, nick, org, rev string
 	var given, family string
 	var emails, phones []string
 	uid := id
+	explicitUID := false
 
 	for _, line := range lines {
 		if line == "" {
@@ -66,6 +67,11 @@ func ParseVCard(service, serviceName, id, body, etag string) kinds.Contact {
 		case "UID":
 			if v := unescapeVCard(value); v != "" {
 				uid = v
+				explicitUID = true
+			}
+		case "REV":
+			if rev == "" {
+				rev = unescapeVCard(value)
 			}
 		}
 		_ = params
@@ -96,22 +102,33 @@ func ParseVCard(service, serviceName, id, body, etag string) kinds.Contact {
 			contact.Handles = []string{nick}
 		}
 	}
-	if uid != "" {
-		contact.Extra = map[string]any{"uid": uid}
-	}
-	if etag != "" {
-		if contact.Sources[0].Extra == nil {
-			contact.Sources[0].Extra = map[string]any{}
-		}
-		contact.Sources[0].Extra["etag"] = etag
+	if uid != "" || explicitUID {
+		contact.Extra = map[string]any{}
 		if uid != "" {
-			contact.Sources[0].Extra["uid"] = uid
+			contact.Extra["uid"] = uid
 		}
-	} else if uid != "" && len(contact.Sources) > 0 {
-		if contact.Sources[0].Extra == nil {
-			contact.Sources[0].Extra = map[string]any{}
+		if explicitUID {
+			contact.Extra["explicit_uid"] = true
 		}
-		contact.Sources[0].Extra["uid"] = uid
+	}
+	if etag != "" || uid != "" || explicitUID || rev != "" {
+		if len(contact.Sources) > 0 {
+			if contact.Sources[0].Extra == nil {
+				contact.Sources[0].Extra = map[string]any{}
+			}
+			if etag != "" {
+				contact.Sources[0].Extra["etag"] = etag
+			}
+			if uid != "" {
+				contact.Sources[0].Extra["uid"] = uid
+			}
+			if explicitUID {
+				contact.Sources[0].Extra["explicit_uid"] = true
+			}
+			if rev != "" {
+				contact.Sources[0].Extra["updated_at"] = rev
+			}
+		}
 	}
 	// Prefer a stable resource id: href name wins over empty id.
 	if id == "" && len(contact.Sources) > 0 {
@@ -150,6 +167,17 @@ func EncodeVCard(c kinds.Contact) string {
 	}
 	if c.Organization != "" {
 		b.WriteString("ORG:" + escapeVCard(c.Organization) + "\r\n")
+	}
+	if len(c.Handles) > 0 {
+		var nicknames []string
+		for _, h := range c.Handles {
+			if strings.TrimSpace(h) != "" {
+				nicknames = append(nicknames, escapeVCard(strings.TrimSpace(h)))
+			}
+		}
+		if len(nicknames) > 0 {
+			b.WriteString("NICKNAME:" + strings.Join(nicknames, ",") + "\r\n")
+		}
 	}
 	if uid := contactUID(c); uid != "" {
 		b.WriteString("UID:" + escapeVCard(uid) + "\r\n")

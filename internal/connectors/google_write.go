@@ -3,6 +3,7 @@ package connectors
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -14,12 +15,14 @@ import (
 )
 
 // Google People / Calendar write helpers used by the contacts and events
-// mirror (issue #146). Optimistic concurrency uses the People etag and the
-// Calendar event etag; callers surface conflicts instead of overwriting.
+// mirror (issue #146) and contact hygiene (issue #437). Optimistic concurrency
+// uses the People etag and the Calendar event etag; callers surface conflicts
+// instead of overwriting.
 
 // googlePeopleCreate is the People API createContact body subset.
 type googlePeopleCreate struct {
-	Names []struct {
+	ETag   string `json:"etag,omitempty"`
+	Names  []struct {
 		GivenName   string `json:"givenName,omitempty"`
 		FamilyName  string `json:"familyName,omitempty"`
 		DisplayName string `json:"displayName"`
@@ -33,11 +36,13 @@ type googlePeopleCreate struct {
 	Organizations []struct {
 		Name string `json:"name"`
 	} `json:"organizations,omitempty"`
+	Nicknames []struct {
+		Value string `json:"value"`
+	} `json:"nicknames,omitempty"`
 }
 
-type googlePeopleUpdate struct {
-	Person             googlePeopleCreate `json:"person"`
-	UpdatePersonFields string             `json:"updatePersonFields"`
+type googlePeopleBatchDelete struct {
+	ResourceNames []string `json:"resourceNames"`
 }
 
 // googleCalendarEventWrite is the Calendar events.insert/update body subset.
@@ -98,6 +103,13 @@ func (c *GoogleContactsConnector) CreateGoogleContact(ctx context.Context, conta
 			Name string `json:"name"`
 		}{{Name: contact.Organization}}
 	}
+	for _, h := range contact.Handles {
+		if strings.TrimSpace(h) != "" {
+			body.Nicknames = append(body.Nicknames, struct {
+				Value string `json:"value"`
+			}{Value: h})
+		}
+	}
 
 	u := c.GoogleContactsUpstreamBase() + "/people:createContact"
 	var out googlePeoplePerson
@@ -107,26 +119,28 @@ func (c *GoogleContactsConnector) CreateGoogleContact(ctx context.Context, conta
 	return out.ResourceName, out.ETag, nil
 }
 
-// UpdateGoogleContact updates a person. When etag is non-empty it is sent for
-// optimistic concurrency; a 409 returns ErrConflict.
+// UpdateGoogleContact updates a person via etag-guarded PATCH. When etag is
+// non-empty it is sent in both the If-Match header and request body for
+// optimistic concurrency; a 409/412 returns ErrConflict.
 func (c *GoogleContactsConnector) UpdateGoogleContact(ctx context.Context, resourceName, etag string, contact kinds.Contact) (newETag string, err error) {
-	token := c.host.GetValidToken(GoogleContactsServiceID, slog.Default())
+	logger := slog.With("service", GoogleContactsServiceID)
+	token := c.host.GetValidToken(GoogleContactsServiceID, logger)
 	if token == "" {
 		return "", kinds.ErrUnauthorized
 	}
+	resourceName = NormalizeGooglePeopleResourceName(resourceName)
 	if resourceName == "" {
 		return "", fmt.Errorf("google contact update requires a resource name")
 	}
-	payload := googlePeopleUpdate{
-		UpdatePersonFields: "names,emailAddresses,phoneNumbers,organizations",
+
+	patchFields := []string{"names", "emailAddresses", "phoneNumbers", "organizations"}
+	payload := googlePeopleCreate{
+		ETag: strings.TrimSpace(etag),
 	}
 	name := strings.TrimSpace(contact.Name)
 	if name != "" {
-		given, family := "", name
-		if i := strings.LastIndex(name, " "); i >= 0 {
-			given, family = name[:i], name[i+1:]
-		}
-		payload.Person.Names = []struct {
+		given, family := splitContactName(name)
+		payload.Names = []struct {
 			GivenName   string `json:"givenName,omitempty"`
 			FamilyName  string `json:"familyName,omitempty"`
 			DisplayName string `json:"displayName"`
@@ -137,23 +151,33 @@ func (c *GoogleContactsConnector) UpdateGoogleContact(ctx context.Context, resou
 		}}
 	}
 	for _, e := range contact.Emails {
-		payload.Person.EmailAddresses = append(payload.Person.EmailAddresses, struct {
+		payload.EmailAddresses = append(payload.EmailAddresses, struct {
 			Value string `json:"value"`
 		}{Value: e})
 	}
 	for _, p := range contact.Phones {
-		payload.Person.PhoneNumbers = append(payload.Person.PhoneNumbers, struct {
+		payload.PhoneNumbers = append(payload.PhoneNumbers, struct {
 			Value string `json:"value"`
 		}{Value: p})
 	}
 	if contact.Organization != "" {
-		payload.Person.Organizations = []struct {
+		payload.Organizations = []struct {
 			Name string `json:"name"`
 		}{{Name: contact.Organization}}
 	}
+	if len(contact.Handles) > 0 {
+		patchFields = append(patchFields, "nicknames")
+		for _, h := range contact.Handles {
+			if strings.TrimSpace(h) != "" {
+				payload.Nicknames = append(payload.Nicknames, struct {
+					Value string `json:"value"`
+				}{Value: h})
+			}
+		}
+	}
 
-	u := c.GoogleContactsUpstreamBase() + "/" + strings.TrimPrefix(resourceName, "/") + ":updateContact"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(mustJSON(payload)))
+	u := c.GoogleContactsUpstreamBase() + "/" + escapeGoogleResourceName(resourceName) + ":updateContact?updatePersonFields=" + url.QueryEscape(strings.Join(patchFields, ","))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, u, strings.NewReader(mustJSON(payload)))
 	if err != nil {
 		return "", err
 	}
@@ -171,16 +195,158 @@ func (c *GoogleContactsConnector) UpdateGoogleContact(ctx context.Context, resou
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized:
 		return "", kinds.ErrUnauthorized
+	case resp.StatusCode == http.StatusForbidden:
+		return "", fmt.Errorf("%w: %w", shared.ErrHygieneConfig, ErrGoogleContactsWriteForbidden)
+	case resp.StatusCode == http.StatusNotFound:
+		return "", &googleHTTPError{op: "update contact", statusCode: resp.StatusCode, detail: truncateBytes(body, 200)}
 	case resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusPreconditionFailed:
 		return "", ErrConflict
+	case resp.StatusCode == http.StatusBadRequest && isGoogleETagConflictBody(body):
+		return "", ErrConflict
 	case resp.StatusCode >= 400:
-		return "", fmt.Errorf("google contact update returned %d: %s", resp.StatusCode, truncateBytes(body, 200))
+		return "", &googleHTTPError{
+			op:         "update contact",
+			statusCode: resp.StatusCode,
+			retryAfter: parseGoogleRetryAfter(resp.Header),
+			detail:     truncateBytes(body, 200),
+		}
+	}
+	if len(strings.TrimSpace(string(body))) == 0 {
+		return resp.Header.Get("ETag"), nil
 	}
 	var out googlePeoplePerson
 	if err := json.Unmarshal(body, &out); err != nil {
-		return "", err
+		return resp.Header.Get("ETag"), nil
 	}
-	return out.ETag, nil
+	if out.ETag != "" {
+		return out.ETag, nil
+	}
+	return resp.Header.Get("ETag"), nil
+}
+
+// DeleteGoogleContact deletes one Google People contact resource via DELETE.
+// Upstream 404 is returned wrapped with shared.ErrHygieneAlreadyApplied so
+// callers can treat already-deleted contacts idempotently.
+func (c *GoogleContactsConnector) DeleteGoogleContact(ctx context.Context, resourceName string) error {
+	logger := slog.With("service", GoogleContactsServiceID)
+	token := c.host.GetValidToken(GoogleContactsServiceID, logger)
+	if token == "" {
+		return kinds.ErrUnauthorized
+	}
+	resourceName = NormalizeGooglePeopleResourceName(resourceName)
+	if resourceName == "" {
+		return fmt.Errorf("google contact delete requires a resource name")
+	}
+
+	u := c.GoogleContactsUpstreamBase() + "/" + escapeGoogleResourceName(resourceName)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := shared.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := readAllLimit(resp.Body, 1<<20)
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		return nil
+	case resp.StatusCode == http.StatusUnauthorized:
+		return kinds.ErrUnauthorized
+	case resp.StatusCode == http.StatusForbidden:
+		return fmt.Errorf("%w: %w", shared.ErrHygieneConfig, ErrGoogleContactsWriteForbidden)
+	case resp.StatusCode == http.StatusNotFound:
+		return fmt.Errorf("%w: %s", shared.ErrHygieneAlreadyApplied, resourceName)
+	case resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusPreconditionFailed:
+		return ErrConflict
+	default:
+		return &googleHTTPError{
+			op:         "delete contact",
+			statusCode: resp.StatusCode,
+			retryAfter: parseGoogleRetryAfter(resp.Header),
+			detail:     truncateBytes(body, 200),
+		}
+	}
+}
+
+// BatchDeleteGoogleContacts deletes multiple Google People contact resources in
+// one POST /people:batchDelete request. Upstream 404 is returned wrapped with
+// shared.ErrHygieneAlreadyApplied.
+func (c *GoogleContactsConnector) BatchDeleteGoogleContacts(ctx context.Context, resourceNames []string) error {
+	logger := slog.With("service", GoogleContactsServiceID)
+	token := c.host.GetValidToken(GoogleContactsServiceID, logger)
+	if token == "" {
+		return kinds.ErrUnauthorized
+	}
+	cleaned := make([]string, 0, len(resourceNames))
+	for _, rn := range resourceNames {
+		if norm := NormalizeGooglePeopleResourceName(rn); norm != "" {
+			cleaned = append(cleaned, norm)
+		}
+	}
+	if len(cleaned) == 0 {
+		return fmt.Errorf("google contact batchDelete requires at least one resource name")
+	}
+
+	u := c.GoogleContactsUpstreamBase() + "/people:batchDelete"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(mustJSON(googlePeopleBatchDelete{
+		ResourceNames: cleaned,
+	})))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := shared.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := readAllLimit(resp.Body, 1<<20)
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		return nil
+	case resp.StatusCode == http.StatusUnauthorized:
+		return kinds.ErrUnauthorized
+	case resp.StatusCode == http.StatusForbidden:
+		return fmt.Errorf("%w: %w", shared.ErrHygieneConfig, ErrGoogleContactsWriteForbidden)
+	case resp.StatusCode == http.StatusNotFound:
+		return fmt.Errorf("%w: google batchDelete not found", shared.ErrHygieneAlreadyApplied)
+	case resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusPreconditionFailed:
+		return ErrConflict
+	default:
+		return &googleHTTPError{
+			op:         "batchDelete contacts",
+			statusCode: resp.StatusCode,
+			retryAfter: parseGoogleRetryAfter(resp.Header),
+			detail:     truncateBytes(body, 200),
+		}
+	}
+}
+
+func escapeGoogleResourceName(resourceName string) string {
+	// Resource names have the form "people/<id>"; escape the ID segment while
+	// preserving the slash separator.
+	rest := strings.TrimPrefix(resourceName, "people/")
+	if rest == resourceName {
+		return strings.TrimLeft(resourceName, "/")
+	}
+	return "people/" + url.PathEscape(rest)
+}
+
+func asGoogleHTTPError(err error) (*googleHTTPError, bool) {
+	var he *googleHTTPError
+	if errors.As(err, &he) {
+		return he, true
+	}
+	return nil, false
+}
+
+func isGoogleETagConflictBody(body []byte) bool {
+	lower := strings.ToLower(string(body))
+	return strings.Contains(lower, "failed_precondition") || strings.Contains(lower, "etag")
 }
 
 // CreateGoogleEvent inserts an event on the given calendar (or "primary").

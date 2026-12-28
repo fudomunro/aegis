@@ -139,6 +139,12 @@ func (c *CardDAVConnector) ListUserContacts(ctx context.Context) ([]kinds.Contac
 		if contact.Name == "" && len(contact.Emails) == 0 && len(contact.Phones) == 0 {
 			continue
 		}
+		if len(contact.Sources) > 0 && href != "" {
+			if contact.Sources[0].Extra == nil {
+				contact.Sources[0].Extra = map[string]any{}
+			}
+			contact.Sources[0].Extra["href"] = href
+		}
 		contacts = append(contacts, contact)
 	}
 	_ = logger
@@ -176,7 +182,7 @@ func (c *CardDAVConnector) listViaPropfind(ctx context.Context, collection strin
 		if !ok {
 			continue
 		}
-		if prop.ResourceType.Collection || prop.ResourceType.Addressbook || prop.ResourceType.Calendar {
+		if prop.ResourceType.Collection || prop.ResourceType.DavCollection || prop.ResourceType.Addressbook || prop.ResourceType.CardBook || prop.ResourceType.Calendar || prop.ResourceType.CalBook {
 			continue
 		}
 		ct := strings.ToLower(prop.GetContentType)
@@ -198,6 +204,12 @@ func (c *CardDAVConnector) listViaPropfind(ctx context.Context, collection strin
 		contact := ParseVCard(CardDAVServiceID, CardDAVServiceName, davHrefName(href), string(raw), etag)
 		if contact.Name == "" && len(contact.Emails) == 0 && len(contact.Phones) == 0 {
 			continue
+		}
+		if len(contact.Sources) > 0 && href != "" {
+			if contact.Sources[0].Extra == nil {
+				contact.Sources[0].Extra = map[string]any{}
+			}
+			contact.Sources[0].Extra["href"] = href
 		}
 		contacts = append(contacts, contact)
 	}
@@ -224,7 +236,8 @@ func (c *CardDAVConnector) PutContact(ctx context.Context, href, etag string, co
 	if !auth.configured() {
 		return "", kinds.ErrUnauthorized
 	}
-	if strings.TrimSpace(href) == "" {
+	href = strings.TrimSpace(href)
+	if href == "" {
 		col, err := c.resolveCollection(ctx, auth)
 		if err != nil {
 			return "", err
@@ -234,37 +247,53 @@ func (c *CardDAVConnector) PutContact(ctx context.Context, href, etag string, co
 			name = contactCardName(contact)
 		}
 		href = davResourceURL(col, name)
+	} else if !strings.HasPrefix(href, "http://") && !strings.HasPrefix(href, "https://") {
+		resolved, err := c.resolveCardDAVHref(ctx, href, auth)
+		if err != nil {
+			return "", err
+		}
+		href = resolved
 	}
 	body := EncodeVCard(contact)
 	return davPutIfMatch(ctx, href, etag, "text/vcard; charset=utf-8", body, auth)
 }
 
-// DeleteContact removes a vCard. Unused by the mirror path but kept for
-// symmetry with write adapters.
+// DeleteContact removes a vCard with optional If-Match etag guard so a newer
+// remote edit aborts cleanly instead of losing data. Upstream 404/410 returns
+// shared.ErrHygieneAlreadyApplied idempotently.
 func (c *CardDAVConnector) DeleteContact(ctx context.Context, href, etag string) error {
 	auth := c.auth()
 	if !auth.configured() {
 		return kinds.ErrUnauthorized
 	}
-	headers := map[string]string{}
-	if strings.TrimSpace(etag) != "" {
-		headers["If-Match"] = etag
-	}
-	resp, err := davRequest(ctx, http.MethodDelete, href, auth, headers, "")
+	resolved, err := c.resolveCardDAVHref(ctx, href, auth)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized {
-		return kinds.ErrUnauthorized
+	return davDeleteIfMatch(ctx, resolved, etag, auth)
+}
+
+func (c *CardDAVConnector) resolveCardDAVHref(ctx context.Context, href string, auth davAuth) (string, error) {
+	href = strings.TrimSpace(href)
+	if href == "" {
+		return "", fmt.Errorf("carddav resource href is empty")
 	}
-	if resp.StatusCode == http.StatusPreconditionFailed {
-		return ErrConflict
+	if strings.HasPrefix(href, "http://") || strings.HasPrefix(href, "https://") {
+		return href, nil
 	}
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("carddav DELETE returned %d", resp.StatusCode)
+	col, err := c.resolveCollection(ctx, auth)
+	if err != nil {
+		return "", err
 	}
-	return nil
+	if strings.Contains(href, "/") {
+		return davAbsolute(col, href), nil
+	}
+	// Bare filename (e.g. "ada.vcf" from ListUserContacts): append to collection
+	// preserving already-encoded percent escapes when present.
+	if strings.Contains(href, "%") {
+		return davResourceURL(col, href), nil
+	}
+	return davResourceURL(col, url.PathEscape(href)), nil
 }
 
 func contactCardName(c kinds.Contact) string {

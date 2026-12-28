@@ -105,21 +105,60 @@ func (c *Config) loginScopes(connectionID string) []string {
 	return out
 }
 
-// scopesSatisfy reports whether every required scope appears in granted.
+// scopesSatisfy reports whether every required scope appears in granted
+// (including strictly one-way read implication from write-capable contact
+// scopes, so authorizing Google contacts or Microsoft Contacts.ReadWrite also
+// satisfies the corresponding read scope without ever letting a read-only
+// scope satisfy a write requirement).
 func scopesSatisfy(granted, required []string) bool {
 	if len(required) == 0 {
 		return true
 	}
 	have := make(map[string]bool, len(granted))
 	for _, s := range granted {
-		have[s] = true
+		have[strings.TrimSpace(s)] = true
 	}
 	for _, r := range required {
-		if !have[r] {
-			return false
+		if scopeSatisfiedByGranted(r, have) {
+			continue
 		}
+		return false
 	}
 	return true
+}
+
+func scopeSatisfiedByGranted(required string, have map[string]bool) bool {
+	req := strings.TrimSpace(required)
+	if have[req] {
+		return true
+	}
+	if req == "https://www.googleapis.com/auth/contacts.readonly" {
+		return have["https://www.googleapis.com/auth/contacts"]
+	}
+	if req == "https://www.googleapis.com/auth/contacts" {
+		return false
+	}
+	reqLower := strings.ToLower(strings.TrimSpace(required))
+	if reqLower == "contacts.read" || reqLower == "https://graph.microsoft.com/contacts.read" {
+		for g := range have {
+			switch strings.ToLower(strings.TrimSpace(g)) {
+			case "contacts.readwrite",
+				"contacts.readwrite.shared",
+				"https://graph.microsoft.com/contacts.readwrite",
+				"https://graph.microsoft.com/contacts.readwrite.shared":
+				return true
+			}
+		}
+	}
+	if reqLower == "contacts.readwrite" || reqLower == "https://graph.microsoft.com/contacts.readwrite" {
+		return false
+	}
+	for g := range have {
+		if strings.EqualFold(strings.TrimSpace(g), strings.TrimSpace(required)) {
+			return true
+		}
+	}
+	return false
 }
 
 func unionScopes(a, b []string) []string {
