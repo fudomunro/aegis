@@ -35,14 +35,23 @@ const (
 var merchantPrefixPhrases = []string{
 	"debit card purchase",
 	"pos debit purchase",
-	"pos purchase",
+	"debit purchase",
+	"card purchase",
 	"pos debit",
+	"pos purchase",
+	"debit card",
+	"credit card",
+	"check card",
+	"checkcard",
 	"visa purchase",
+	"visa debit",
 	"mc purchase",
 	"mastercard purchase",
-	"ach debit",
-	"checkcard",
 	"mastercard",
+	"recurring debit",
+	"ach debit",
+	"ach credit",
+	"dbt crd",
 	"paypal",
 	"visa",
 	"pos",
@@ -53,6 +62,38 @@ var merchantPrefixPhrases = []string{
 	"sp",
 	"in",
 	"mc",
+}
+
+// merchantStarPrefixPhrases are payment-processor prefixes stripped only when
+// followed by "*" or ":" (so genuine merchant names like "Square" or "Google"
+// are never stripped unless tagged as a card-processor prefix).
+var merchantStarPrefixPhrases = []string{
+	"apple pay",
+	"square",
+	"google",
+	"stripe",
+	"clover",
+	"sumup",
+	"toast",
+	"venmo",
+	"clv",
+	"wpy",
+	"par",
+	"dd",
+	"bt",
+	"py",
+	"iz",
+}
+
+var merchantTrailingProcessorTokens = map[string]bool{
+	"pos":        true,
+	"debit":      true,
+	"purchase":   true,
+	"checkcard":  true,
+	"visa":       true,
+	"mastercard": true,
+	"ach":        true,
+	"recurring":  true,
 }
 
 var merchantLegalSuffixes = map[string]bool{
@@ -102,7 +143,7 @@ func FoldMerchantName(raw string) string {
 	for changed := true; changed && s != ""; {
 		changed = false
 		for _, prefix := range merchantPrefixPhrases {
-			// Match "<prefix>*", "<prefix> *", or "<prefix> " at start.
+			// Match "<prefix>*", "<prefix>:", "<prefix> *", or "<prefix> " at start.
 			if strings.HasPrefix(s, prefix+"*") {
 				rest := strings.TrimLeft(s[len(prefix)+1:], " \t-:")
 				if rest != "" {
@@ -111,7 +152,44 @@ func FoldMerchantName(raw string) string {
 					break
 				}
 			}
+			if strings.HasPrefix(s, prefix+":") && len(prefix) >= 2 {
+				rest := strings.TrimLeft(s[len(prefix)+1:], " \t*-:")
+				if rest != "" {
+					s = rest
+					changed = true
+					break
+				}
+			}
 			if strings.HasPrefix(s, prefix+" ") {
+				rest := strings.TrimLeft(s[len(prefix)+1:], " \t*-:")
+				if rest != "" {
+					s = rest
+					changed = true
+					break
+				}
+			}
+		}
+		if changed {
+			continue
+		}
+		for _, prefix := range merchantStarPrefixPhrases {
+			if strings.HasPrefix(s, prefix+"*") {
+				rest := strings.TrimLeft(s[len(prefix)+1:], " \t-:")
+				if rest != "" {
+					s = rest
+					changed = true
+					break
+				}
+			}
+			if strings.HasPrefix(s, prefix+" *") {
+				rest := strings.TrimLeft(s[len(prefix)+2:], " \t-:")
+				if rest != "" {
+					s = rest
+					changed = true
+					break
+				}
+			}
+			if strings.HasPrefix(s, prefix+":") {
 				rest := strings.TrimLeft(s[len(prefix)+1:], " \t*-:")
 				if rest != "" {
 					s = rest
@@ -134,8 +212,11 @@ func FoldMerchantName(raw string) string {
 	norm := NormalizeDedupeLabel(strings.Join(words, " "))
 	toks := strings.Fields(norm)
 
-	// Strip trailing store numbers that survived punctuation folding (e.g. "#04812" -> "04812" when preceded by "#").
-	// Check original tokens before folding for "#" markers.
+	// Strip trailing bank/card processor suffixes (e.g. "Blue Bottle POS Debit")
+	// and corporate suffixes (e.g. ", LLC", "Inc.").
+	for len(toks) > 1 && merchantTrailingProcessorTokens[toks[len(toks)-1]] {
+		toks = toks[:len(toks)-1]
+	}
 	toks = stripTrailingLegalSuffixes(toks)
 	return strings.Join(toks, " ")
 }

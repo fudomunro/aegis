@@ -7,6 +7,34 @@ issue numbers; this file is where that context lives.
 
 ### Added
 
+- **YNAB duplicate-payee hygiene check (issue #436).** Hygiene Phase 4 adds
+  YNAB payee listing (`ListPayees`, `ListUserPayees`, with `/plans/{plan_id}`
+  to `/budgets/{budget_id}` fallback and optional pagination) and `payee_id` /
+  `category_id` enrichment in `Extra` / `Sources[].Extra` without altering the
+  neutral `Transaction` wire shape or `/me/transactions/items` redaction
+  (`internal/connectors/ynab.go`). `YNABConnector` now implements
+  `connectors.HygieneProvider` and `connectors.HygieneDryRunner` in
+  `internal/connectors/ynab_hygiene.go`, declaring the `duplicate-payees`
+  check for kind `transactions` (`CanApply: true`) with configurable
+  `strip_bank_prefixes` (default `true`), `min_similarity` (default `85`),
+  `min_transactions` (default `1`), and `ignore_payees` rules. Detection
+  clusters duplicate payees within each configured YNAB plan using shared
+  `internal/kinds` normalization/similarity helpers, proposes a default
+  canonical payee (most transactions, breaking ties by cleanest/shortest
+  display name), emits `app.ynab.com` links and transaction counts, and
+  excludes deleted, transfer (`transfer_account_id` / `Transfer : …`), and
+  system (`Starting Balance`, `Manual Balance Adjustment`) payees. Approved
+  applies verify live payee metadata, consolidate duplicates via YNAB's native
+  `DELETE /plans/{plan_id}/payees/{dup_id}?replacement_payee_id={canonical_id}`
+  (with `/budgets/{budget_id}` fallback and optional canonical display-name
+  rename via `PATCH .../payees/{canonical_id}`, also supported through optional
+  `canonical_name` on `POST /v1/admin/hygiene/opportunities/{id}/approve`),
+  handle 404 idempotently, surface 429 `Retry-After` backoff with resumable
+  partial progress cursors, and fail cleanly as terminal on read-only write
+  tokens while keeping `/me/transactions` and `/v1/services/ynab/*` strictly
+  read-only. Updated `docs/connect/ynab.md`, `docs/data-hygiene.md`,
+  `docs/glossary.md`, and `docs/api.md`.
+
 - **Data hygiene admin UI (issue #435).** Hygiene Phase 3 adds the
   declaration-driven **Data hygiene** surface to the admin SPA
   (`internal/admin/web/admin.html`) at the durable admin-only route `/hygiene`

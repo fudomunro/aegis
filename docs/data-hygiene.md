@@ -1,14 +1,15 @@
 # Data hygiene
 
-Status: **Phase 3 landed** — shared seam vocabulary (`internal/shared/hygiene.go`),
+Status: **Phase 4 landed** — shared seam vocabulary (`internal/shared/hygiene.go`),
 the connector-declared `HygieneProvider` and optional `HygieneDryRunner`
 seams (`internal/connectors/hygiene.go`), shared deduplication primitives
 (`internal/kinds`), the durable SQLite store (`internal/core/hygiene`),
 durable queued execution and recurring scheduling through `internal/syncjobs`
 (`internal/syncjobs/hygiene_runner.go`), the admin-only `/v1/admin/hygiene/*`
-HTTP API (`internal/admin/hygiene_admin.go`), and the declaration-driven admin
-UI (`internal/admin/web/admin.html`, served at `/hygiene`). Concrete upstream
-connector checks (Phases 4–5) follow on this contract.
+HTTP API (`internal/admin/hygiene_admin.go`), the declaration-driven admin
+UI (`internal/admin/web/admin.html`, served at `/hygiene`), and the first
+concrete upstream connector check — the **YNAB duplicate-payee hygiene check**
+(`duplicate-payees` on `ynab`, documented in [`connect/ynab.md`](connect/ynab.md)).
 
 Related product rules: named-service connectors; admin listener stays in-tailnet
 and never published; Aegis does not store media (canonical content stays on the
@@ -269,7 +270,7 @@ listener (see [`api.md`](api.md)):
 | `/v1/admin/hygiene/checks/{service}/{check_id}/run` | `POST` | Enqueue an idempotent `hygiene_check` job and return the job record (`503` when the sync queue is disabled) |
 | `/v1/admin/hygiene/opportunities` | `GET` | List cleanup opportunities (`?service=&kind=&check_id=&status=`) |
 | `/v1/admin/hygiene/opportunities/approve` | `POST` | Batch approve (`{"ids":[...],"revisions":{...}}`) — requires a client-supplied reviewed revision per ID, validates each item, and queues one `hygiene_apply` job per approved opportunity |
-| `/v1/admin/hygiene/opportunities/{id}/approve` | `POST` | Approve a reviewed cleanup opportunity (`{"revision":"..."}`, optional `dry_run: true`), transition status to `applying`, and enqueue an idempotent `hygiene_apply` job (`400` for read-only checks, `409` on revision mismatch, `503` when the sync queue is disabled) |
+| `/v1/admin/hygiene/opportunities/{id}/approve` | `POST` | Approve a reviewed cleanup opportunity (`{"revision":"...","canonical_name":"...","dry_run":true}` — `canonical_name` and `dry_run` optional), transition status to `applying`, and enqueue an idempotent `hygiene_apply` job (`400` for read-only checks, `409` on revision mismatch, `503` when the sync queue is disabled) |
 | `/v1/admin/hygiene/opportunities/{id}/dismiss` | `POST` | Dismiss a pending or failed cleanup opportunity and record an audit entry |
 
 ---

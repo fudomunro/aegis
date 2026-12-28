@@ -1048,3 +1048,50 @@ func TestStore_ApprovalMetadataAndOrphanRecovery(t *testing.T) {
 		t.Fatalf("active opp2 approval metadata changed: (%q,%q)", rev, job)
 	}
 }
+
+func TestStore_ClaimOpportunityApplyingWithPayload_UpdatesRevisionAtomically(t *testing.T) {
+	s := openTestStore(t)
+	opp, err := s.UpsertOpportunity(shared.CleanupOpportunity{
+		Service:       "svc",
+		Kind:          "records",
+		CheckID:       "dup",
+		Fingerprint:   "fp-custom-name",
+		Summary:       "Merge duplicates",
+		ActionPayload: map[string]any{"keeper_id": "k1", "merge_ids": []string{"d1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Stale revision must fail with ErrRevisionMismatch and leave payload/status untouched.
+	if _, err := s.ClaimOpportunityApplyingWithPayload(opp.ID, "stale-rev", map[string]any{
+		"keeper_id": "k1",
+		shared.HygieneCanonicalDisplayNameKey: "Clean Name",
+	}); !errors.Is(err, ErrRevisionMismatch) {
+		t.Fatalf("stale claim err = %v, want ErrRevisionMismatch", err)
+	}
+
+	// Valid reviewed revision atomically folds custom payload into action_payload, revision, and approved_revision.
+	updatedPayload := shared.CloneHygieneMap(opp.ActionPayload)
+	updatedPayload[shared.HygieneCanonicalDisplayNameKey] = "Clean Name"
+	claimed, err := s.ClaimOpportunityApplyingWithPayload(opp.ID, opp.Revision, updatedPayload)
+	if err != nil {
+		t.Fatalf("ClaimOpportunityApplyingWithPayload: %v", err)
+	}
+	if claimed.Status != shared.HygieneStatusApplying {
+		t.Fatalf("status = %q, want applying", claimed.Status)
+	}
+	if claimed.Revision == opp.Revision {
+		t.Fatalf("expected revision to update when payload changes, got %q", claimed.Revision)
+	}
+	if got := claimed.ActionPayload[shared.HygieneCanonicalDisplayNameKey]; got != "Clean Name" {
+		t.Fatalf("action_payload[%q] = %#v", shared.HygieneCanonicalDisplayNameKey, got)
+	}
+	approvedRev, _, ok := s.GetOpportunityApproval(claimed.ID)
+	if !ok || approvedRev != claimed.Revision {
+		t.Fatalf("approved_revision = (%q,%v), want %q", approvedRev, ok, claimed.Revision)
+	}
+	if shared.HygieneOpportunityRevision(claimed) != claimed.Revision {
+		t.Fatalf("persisted revision mismatch: computed=%q stored=%q", shared.HygieneOpportunityRevision(claimed), claimed.Revision)
+	}
+}

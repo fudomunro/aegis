@@ -47,6 +47,13 @@ func TestFoldMerchantName(t *testing.T) {
 		{"Starbucks Corp.", "starbucks"},
 		{"CO", "co"},
 		{"Store 123", "store 123"},
+		{"DEBIT CARD PURCHASE Blue Bottle", "blue bottle"},
+		{"SQUARE *Blue Bottle Coffee", "blue bottle coffee"},
+		{"SQ: Blue Bottle", "blue bottle"},
+		{"Blue Bottle POS Debit", "blue bottle"},
+		{"Blue Bottle (VISA)", "blue bottle"},
+		{"Square", "square"},
+		{"VISA", "visa"},
 	}
 	for _, tc := range cases {
 		if got := FoldMerchantName(tc.in); got != tc.want {

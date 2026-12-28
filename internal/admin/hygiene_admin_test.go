@@ -1293,3 +1293,50 @@ func (n *namedAdminHost) ServiceRow(id string) (ServiceFacts, bool) {
 	}
 	return f, ok
 }
+
+func TestHandleAdminHygiene_ApproveWithCanonicalNameOverride(t *testing.T) {
+	h, _, conn, _ := newHygieneTestHandlers(t)
+	opp, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service:       "svc-write",
+		Kind:          "records",
+		CheckID:       "dup-payees",
+		Fingerprint:   "fp-canon-name",
+		Summary:       "Merge duplicate",
+		ActionPayload: map[string]any{"keeper_id": "r1", "merge_ids": []string{"r2"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Oversized canonical_name is rejected with 400.
+	longName := strings.Repeat("a", shared.MaxHygieneCanonicalNameLen+1)
+	badBody, _ := json.Marshal(HygieneApproveRequest{Revision: opp.Revision, CanonicalName: longName})
+	w := httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+opp.ID+"/approve", string(badBody)))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("oversized canonical_name = %d body=%s, want 400", w.Code, w.Body.String())
+	}
+
+	// Stale revision with canonical_name must return 409 and zero writes.
+	staleBody, _ := json.Marshal(HygieneApproveRequest{Revision: "stale", CanonicalName: "Clean Name"})
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+opp.ID+"/approve", string(staleBody)))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("stale revision = %d body=%s, want 409", w.Code, w.Body.String())
+	}
+
+	// Valid reviewed revision + canonical_name updates payload & revision atomically, worker receives override.
+	okBody, _ := json.Marshal(HygieneApproveRequest{Revision: opp.Revision, CanonicalName: "Clean Name"})
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+opp.ID+"/approve", string(okBody)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("approve with canonical_name = %d body=%s", w.Code, w.Body.String())
+	}
+	runQueuedJobs(t, h)
+	if conn.applyCalled != 1 {
+		t.Fatalf("applyCalled = %d, want 1", conn.applyCalled)
+	}
+	if got := conn.lastApplied.ActionPayload[shared.HygieneCanonicalDisplayNameKey]; got != "Clean Name" {
+		t.Fatalf("applied payload[%q] = %#v, want Clean Name", shared.HygieneCanonicalDisplayNameKey, got)
+	}
+}
