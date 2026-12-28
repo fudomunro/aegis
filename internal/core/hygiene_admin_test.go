@@ -137,6 +137,10 @@ func TestAdminHygiene_EndToEndThroughRoutesAndAudit(t *testing.T) {
 		t.Fatalf("runResp = %+v", runResp)
 	}
 	oppID := runResp.Opportunities[0].ID
+	oppRev := runResp.Opportunities[0].Revision
+	if oppRev == "" {
+		t.Fatal("expected non-empty opportunity revision")
+	}
 
 	// 4. GET /v1/admin/hygiene/opportunities?status=pending returns the detected opportunity.
 	w = httptest.NewRecorder()
@@ -145,9 +149,10 @@ func TestAdminHygiene_EndToEndThroughRoutesAndAudit(t *testing.T) {
 		t.Fatalf("GET opportunities = %d body=%s", w.Code, w.Body.String())
 	}
 
-	// 5. POST /v1/admin/hygiene/opportunities/{id}/approve applies it upstream.
+	// 5. POST /v1/admin/hygiene/opportunities/{id}/approve applies it upstream when revision matches.
+	approveReq, _ := json.Marshal(admin.HygieneApproveRequest{Revision: oppRev})
 	w = httptest.NewRecorder()
-	dispatchAdmin(srv, w, adminRequest(http.MethodPost, "/v1/admin/hygiene/opportunities/"+oppID+"/approve", "admin-key", `{}`))
+	dispatchAdmin(srv, w, adminRequest(http.MethodPost, "/v1/admin/hygiene/opportunities/"+oppID+"/approve", "admin-key", string(approveReq)))
 	if w.Code != http.StatusOK || len(conn.applied) != 1 {
 		t.Fatalf("approve = %d applied=%d body=%s", w.Code, len(conn.applied), w.Body.String())
 	}
@@ -215,5 +220,83 @@ func TestAdminHygiene_DisabledStoreAndDemoLockdown(t *testing.T) {
 	handler.ServeHTTP(w, adminRequest(http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss", "admin-key", `{}`))
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("demo mode POST dismiss = %d, want 403; body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestAdminHygiene_ApproveSurvivorSwapReturns409ZeroProviderWrites(t *testing.T) {
+	srv, _, _, conn := hygieneHubServer(t)
+	conn.detected = []shared.CleanupOpportunity{
+		{
+			Fingerprint:   "fp-swap",
+			Summary:       "Duplicate records",
+			Items:         []shared.HygieneItemRef{{ID: "r1", Label: "Alpha"}, {ID: "r2", Label: "Beta"}},
+			ActionLabel:   "Merge r2 into r1",
+			ActionPayload: map[string]any{"keeper_id": "r1", "merge_ids": []string{"r2"}},
+		},
+	}
+
+	w := httptest.NewRecorder()
+	dispatchAdmin(srv, w, adminRequest(http.MethodPut, "/v1/admin/hygiene/checks/demo-svc/dup-items", "admin-key", `{"enabled":true}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("enable = %d body=%s", w.Code, w.Body.String())
+	}
+	w = httptest.NewRecorder()
+	dispatchAdmin(srv, w, adminRequest(http.MethodPost, "/v1/admin/hygiene/checks/demo-svc/dup-items/run", "admin-key", `{}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("run 1 = %d body=%s", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	dispatchAdmin(srv, w, adminRequest(http.MethodGet, "/v1/admin/hygiene/opportunities", "admin-key", ""))
+	var list1 struct {
+		Opportunities []shared.CleanupOpportunity `json:"opportunities"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list1); err != nil || len(list1.Opportunities) != 1 {
+		t.Fatalf("list1 = %+v err=%v", list1, err)
+	}
+	reviewed := list1.Opportunities[0]
+
+	// Rerun swaps survivor to r2 while keeping the same fingerprint and ID.
+	conn.detected = []shared.CleanupOpportunity{
+		{
+			Fingerprint:   "fp-swap",
+			Summary:       "Duplicate records",
+			Items:         []shared.HygieneItemRef{{ID: "r1", Label: "Alpha"}, {ID: "r2", Label: "Beta"}},
+			ActionLabel:   "Merge r1 into r2",
+			ActionPayload: map[string]any{"keeper_id": "r2", "merge_ids": []string{"r1"}},
+		},
+	}
+	w = httptest.NewRecorder()
+	dispatchAdmin(srv, w, adminRequest(http.MethodPost, "/v1/admin/hygiene/checks/demo-svc/dup-items/run", "admin-key", `{}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("run 2 = %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Approving with the stale revision returns 409 and performs ZERO provider writes.
+	staleReq, _ := json.Marshal(admin.HygieneApproveRequest{Revision: reviewed.Revision})
+	w = httptest.NewRecorder()
+	dispatchAdmin(srv, w, adminRequest(http.MethodPost, "/v1/admin/hygiene/opportunities/"+reviewed.ID+"/approve", "admin-key", string(staleReq)))
+	if w.Code != http.StatusConflict {
+		t.Fatalf("stale approve = %d, want 409; body=%s", w.Code, w.Body.String())
+	}
+	if len(conn.applied) != 0 {
+		t.Fatalf("expected zero provider writes on revision mismatch, got %d", len(conn.applied))
+	}
+
+	// Refreshing and approving with the updated revision succeeds.
+	w = httptest.NewRecorder()
+	dispatchAdmin(srv, w, adminRequest(http.MethodGet, "/v1/admin/hygiene/opportunities", "admin-key", ""))
+	var list2 struct {
+		Opportunities []shared.CleanupOpportunity `json:"opportunities"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &list2); err != nil || len(list2.Opportunities) != 1 {
+		t.Fatalf("list2 = %+v err=%v", list2, err)
+	}
+	fresh := list2.Opportunities[0]
+	freshReq, _ := json.Marshal(admin.HygieneApproveRequest{Revision: fresh.Revision})
+	w = httptest.NewRecorder()
+	dispatchAdmin(srv, w, adminRequest(http.MethodPost, "/v1/admin/hygiene/opportunities/"+fresh.ID+"/approve", "admin-key", string(freshReq)))
+	if w.Code != http.StatusOK || len(conn.applied) != 1 || conn.applied[0].ActionPayload["keeper_id"] != "r2" {
+		t.Fatalf("fresh approve = %d applied=%+v body=%s", w.Code, conn.applied, w.Body.String())
 	}
 }

@@ -77,8 +77,8 @@ func TestStore_DisabledAndNilFailOpen(t *testing.T) {
 		if _, err := s.DismissOpportunity("x"); !errors.Is(err, ErrStoreDisabled) {
 			t.Fatalf("DismissOpportunity err = %v, want ErrStoreDisabled", err)
 		}
-		if _, err := s.MarkOpportunityApplying("x"); !errors.Is(err, ErrStoreDisabled) {
-			t.Fatalf("MarkOpportunityApplying err = %v, want ErrStoreDisabled", err)
+		if _, err := s.ClaimOpportunityApplying("x", "rev"); !errors.Is(err, ErrStoreDisabled) {
+			t.Fatalf("ClaimOpportunityApplying err = %v, want ErrStoreDisabled", err)
 		}
 		if _, err := s.MarkOpportunityApplied("x"); !errors.Is(err, ErrStoreDisabled) {
 			t.Fatalf("MarkOpportunityApplied err = %v, want ErrStoreDisabled", err)
@@ -312,7 +312,7 @@ func TestStore_SyncCheckOpportunities_AllSemantics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.MarkOpportunityApplying(appliedOpp.ID); err != nil {
+	if _, err := s.ClaimOpportunityApplying(appliedOpp.ID, appliedOpp.Revision); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.MarkOpportunityApplied(appliedOpp.ID); err != nil {
@@ -439,7 +439,7 @@ func TestStore_TransitionsAndEdgeCases(t *testing.T) {
 	}
 
 	// Applying -> Restore to pending -> Applying -> Failed -> Retry Applying -> Applied.
-	if _, err := s.MarkOpportunityApplying(opp.ID); err != nil {
+	if _, err := s.ClaimOpportunityApplying(opp.ID, opp.Revision); err != nil {
 		t.Fatalf("apply start: %v", err)
 	}
 	if _, err := s.RestoreOpportunityPending(opp.ID); err != nil {
@@ -448,14 +448,14 @@ func TestStore_TransitionsAndEdgeCases(t *testing.T) {
 	if _, err := s.RestoreOpportunityPending(opp.ID); !errors.Is(err, ErrInvalidTransition) {
 		t.Fatalf("restore from pending err = %v, want ErrInvalidTransition", err)
 	}
-	if _, err := s.MarkOpportunityApplying(opp.ID); err != nil {
+	if _, err := s.ClaimOpportunityApplying(opp.ID, opp.Revision); err != nil {
 		t.Fatalf("apply start 2: %v", err)
 	}
 	failed, err := s.MarkOpportunityFailed(opp.ID, "rate limited")
 	if err != nil || failed.Status != shared.HygieneStatusFailed || failed.Error != "rate limited" {
 		t.Fatalf("mark failed: %+v err=%v", failed, err)
 	}
-	if _, err := s.MarkOpportunityApplying(opp.ID); err != nil {
+	if _, err := s.ClaimOpportunityApplying(opp.ID, failed.Revision); err != nil {
 		t.Fatalf("retry applying from failed: %v", err)
 	}
 	applied, err := s.MarkOpportunityApplied(opp.ID)
@@ -467,7 +467,7 @@ func TestStore_TransitionsAndEdgeCases(t *testing.T) {
 	if _, err := s.DismissOpportunity(opp.ID); !errors.Is(err, ErrInvalidTransition) {
 		t.Fatalf("dismiss applied err = %v, want ErrInvalidTransition", err)
 	}
-	if _, err := s.MarkOpportunityApplying(opp.ID); !errors.Is(err, ErrInvalidTransition) {
+	if _, err := s.ClaimOpportunityApplying(opp.ID, applied.Revision); !errors.Is(err, ErrInvalidTransition) {
 		t.Fatalf("re-apply applied err = %v, want ErrInvalidTransition", err)
 	}
 	if _, err := s.MarkOpportunityFailed(opp.ID, "x"); !errors.Is(err, ErrInvalidTransition) {
@@ -615,5 +615,234 @@ func TestStore_UpsertOpportunityAndCorruptRows(t *testing.T) {
 	}
 	if _, ok := s.GetCheckConfig("svc", "bad-cfg"); ok {
 		t.Fatal("corrupt config JSON should fail open")
+	}
+}
+
+func TestStore_ClaimOpportunityApplying_RevisionSafety(t *testing.T) {
+	s := openTestStore(t)
+	if _, err := s.ClaimOpportunityApplying("missing", "rev"); !errors.Is(err, ErrOpportunityNotFound) {
+		t.Fatalf("missing claim err = %v, want ErrOpportunityNotFound", err)
+	}
+
+	// Run 1 proposes "Merge B into A".
+	r1, err := s.SyncCheckOpportunities("svc", "dup-payees", "records", []shared.CleanupOpportunity{
+		{
+			Fingerprint:   "fp-ab",
+			Summary:       "Duplicate payees A and B",
+			ActionLabel:   "Merge B into A",
+			ActionPayload: map[string]any{"keeper_id": "A", "merge_ids": []string{"B"}},
+		},
+	})
+	if err != nil || len(r1) != 1 {
+		t.Fatalf("run 1 = %+v err=%v", r1, err)
+	}
+	opp1 := r1[0]
+	if opp1.Revision == "" {
+		t.Fatal("expected non-empty revision")
+	}
+
+	// Missing revision is refused.
+	if _, err := s.ClaimOpportunityApplying(opp1.ID, ""); !errors.Is(err, ErrRevisionRequired) {
+		t.Fatalf("empty revision err = %v, want ErrRevisionRequired", err)
+	}
+
+	// Run 2 swaps survivor: same fingerprint, same ID, different action and revision.
+	r2, err := s.SyncCheckOpportunities("svc", "dup-payees", "records", []shared.CleanupOpportunity{
+		{
+			Fingerprint:   "fp-ab",
+			Summary:       "Duplicate payees A and B",
+			ActionLabel:   "Merge A into B",
+			ActionPayload: map[string]any{"keeper_id": "B", "merge_ids": []string{"A"}},
+		},
+	})
+	if err != nil || len(r2) != 1 {
+		t.Fatalf("run 2 = %+v err=%v", r2, err)
+	}
+	opp2 := r2[0]
+	if opp2.ID != opp1.ID || opp2.Fingerprint != opp1.Fingerprint {
+		t.Fatalf("expected stable ID/fingerprint: %+v vs %+v", opp1, opp2)
+	}
+	if opp2.Revision == opp1.Revision {
+		t.Fatalf("swapped survivor must change revision: %q", opp2.Revision)
+	}
+
+	// Claiming with stale revision from Run 1 fails atomically with ErrRevisionMismatch.
+	if _, err := s.ClaimOpportunityApplying(opp1.ID, opp1.Revision); !errors.Is(err, ErrRevisionMismatch) {
+		t.Fatalf("stale claim err = %v, want ErrRevisionMismatch", err)
+	}
+	if cur, ok := s.GetOpportunity(opp1.ID); !ok || cur.Status != shared.HygieneStatusPending {
+		t.Fatalf("failed claim must leave row pending: %+v", cur)
+	}
+
+	// Tampering directly with action_payload_json in SQLite without updating revision is also caught!
+	if _, err := s.db.Exec(`UPDATE cleanup_opportunities SET action_payload_json='{"keeper_id":"Z"}' WHERE id=?`, opp2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimOpportunityApplying(opp2.ID, opp2.Revision); !errors.Is(err, ErrRevisionMismatch) {
+		t.Fatalf("tampered payload claim err = %v, want ErrRevisionMismatch", err)
+	}
+	// Restore payload so revision matches again.
+	if _, err := s.db.Exec(`UPDATE cleanup_opportunities SET action_payload_json='{"keeper_id":"B","merge_ids":["A"]}' WHERE id=?`, opp2.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Claiming with the current reviewed revision succeeds and is single-claim atomic.
+	claimed, err := s.ClaimOpportunityApplying(opp2.ID, opp2.Revision)
+	if err != nil {
+		t.Fatalf("fresh claim: %v", err)
+	}
+	if claimed.Status != shared.HygieneStatusApplying || claimed.ActionPayload["keeper_id"] != "B" {
+		t.Fatalf("claimed = %+v", claimed)
+	}
+	if _, err := s.ClaimOpportunityApplying(opp2.ID, opp2.Revision); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("concurrent second claim err = %v, want ErrInvalidTransition", err)
+	}
+}
+
+func TestStore_DetectionCannotSetReviewState(t *testing.T) {
+	s := openTestStore(t)
+	clock := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return clock }
+	spoofedResolved := clock.Add(-2 * time.Hour)
+
+	// Pre-populate one existing applied opportunity and one existing dismissed opportunity.
+	appliedSeed, err := s.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-applied", Summary: "Existing applied",
+		ActionPayload: map[string]any{"keeper_id": "A"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimOpportunityApplying(appliedSeed.ID, appliedSeed.Revision); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(time.Minute)
+	appliedDone, err := s.MarkOpportunityApplied(appliedSeed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dismissedSeed, err := s.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-dismissed", Summary: "Existing dismissed",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(time.Minute)
+	dismissedDone, err := s.DismissOpportunity(dismissedSeed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Batch-sync returning spoofed statuses/errors/resolved_at on new and existing rows.
+	clock = clock.Add(time.Minute)
+	list, err := s.SyncCheckOpportunities("svc", "dup-payees", "records", []shared.CleanupOpportunity{
+		{
+			Fingerprint: "fp-new-applied", Summary: "New spoofed applied",
+			Status: shared.HygieneStatusApplied, Error: "spoofed error", ResolvedAt: spoofedResolved,
+		},
+		{
+			Fingerprint: "fp-new-applying", Summary: "New spoofed applying",
+			Status: shared.HygieneStatusApplying, Error: "stuck", ResolvedAt: spoofedResolved,
+		},
+		{
+			Fingerprint: "fp-new-dismissed", Summary: "New spoofed dismissed",
+			Status: shared.HygieneStatusDismissed, Error: "ignored", ResolvedAt: spoofedResolved,
+		},
+		{
+			Fingerprint: "fp-applied", Summary: "Re-detected applied",
+			Status: shared.HygieneStatusPending, Error: "clear me", ResolvedAt: spoofedResolved,
+		},
+		{
+			Fingerprint: "fp-dismissed", Summary: "Re-detected dismissed",
+			Status: shared.HygieneStatusApplied, Error: "spoof", ResolvedAt: clock,
+		},
+	})
+	if err != nil {
+		t.Fatalf("SyncCheckOpportunities: %v", err)
+	}
+	byFP := map[string]shared.CleanupOpportunity{}
+	for _, o := range list {
+		byFP[o.Fingerprint] = o
+	}
+
+	// All new detections MUST initialize to pending with empty error and zero ResolvedAt.
+	for _, fp := range []string{"fp-new-applied", "fp-new-applying", "fp-new-dismissed"} {
+		got := byFP[fp]
+		if got.Status != shared.HygieneStatusPending || got.Error != "" || !got.ResolvedAt.IsZero() || got.Revision == "" {
+			t.Fatalf("new detection %s leaked caller review state: %+v", fp, got)
+		}
+	}
+	// Existing applied and dismissed history stays intact (status, resolved_at, error).
+	if got := byFP["fp-applied"]; got.Status != shared.HygieneStatusApplied || !got.ResolvedAt.Equal(appliedDone.ResolvedAt) || got.Error != "" {
+		t.Fatalf("applied history mutated: %+v", got)
+	}
+	if got := byFP["fp-dismissed"]; got.Status != shared.HygieneStatusDismissed || !got.ResolvedAt.Equal(dismissedDone.ResolvedAt) || got.Error != "" {
+		t.Fatalf("dismissed history mutated: %+v", got)
+	}
+
+	// Single UpsertOpportunity with spoofed status/error/resolved_at also initializes to pending.
+	single, err := s.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-single-spoof",
+		Summary: "Single spoofed", Status: shared.HygieneStatusApplying, Error: "bad", ResolvedAt: spoofedResolved,
+	})
+	if err != nil {
+		t.Fatalf("UpsertOpportunity: %v", err)
+	}
+	if single.Status != shared.HygieneStatusPending || single.Error != "" || !single.ResolvedAt.IsZero() || single.Revision == "" {
+		t.Fatalf("single upsert leaked review state: %+v", single)
+	}
+}
+
+func TestStore_MigratesLegacyRevisionColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`
+CREATE TABLE cleanup_opportunities (
+  id TEXT PRIMARY KEY,
+  service TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  check_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  summary TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  action_label TEXT NOT NULL DEFAULT '',
+  items_json TEXT NOT NULL DEFAULT '[]',
+  action_payload_json TEXT NOT NULL DEFAULT '{}',
+  error TEXT NOT NULL DEFAULT '',
+  detected_at TEXT NOT NULL,
+  resolved_at TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(service, check_id, fingerprint)
+);
+INSERT INTO cleanup_opportunities (
+  id, service, kind, check_id, fingerprint, status, summary, action_label,
+  items_json, action_payload_json, detected_at, resolved_at, created_at, updated_at
+) VALUES (
+  'legacy-1', 'svc', 'records', 'dup-payees', 'fp-leg', 'pending', 'Legacy item', 'Merge',
+  '[]', '{"keeper_id":"A"}', '2026-12-01T00:00:00Z', '', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z'
+);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+
+	s, err := OpenStore(nil, path)
+	if err != nil {
+		t.Fatalf("OpenStore legacy migration: %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	opp, ok := s.GetOpportunity("legacy-1")
+	if !ok || opp.Revision == "" {
+		t.Fatalf("legacy row revision not backfilled: %+v ok=%v", opp, ok)
+	}
+	if _, err := s.ClaimOpportunityApplying("legacy-1", opp.Revision); err != nil {
+		t.Fatalf("claim legacy row after backfill: %v", err)
 	}
 }

@@ -344,3 +344,65 @@ func TestHygieneShapes_JSONRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip mismatch: %+v", back)
 	}
 }
+
+func TestHygieneOpportunityRevision(t *testing.T) {
+	base := CleanupOpportunity{
+		Service:       "example-svc",
+		Kind:          "records",
+		CheckID:       "duplicate-payees",
+		Fingerprint:   "fp-ab",
+		Summary:       "Duplicate payees",
+		Reason:        "name match",
+		Items:         []HygieneItemRef{{ID: "a", Label: "A"}, {ID: "b", Label: "B"}},
+		ActionLabel:   "Merge B into A",
+		ActionPayload: map[string]any{"keeper_id": "a", "count": 1},
+	}
+	revA := HygieneOpportunityRevision(base)
+	if len(revA) != 64 {
+		t.Fatalf("revision length = %d, want 64", len(revA))
+	}
+
+	// JSON round-trip (int -> float64, nil -> empty) produces identical revision.
+	raw, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded CleanupOpportunity
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if got := HygieneOpportunityRevision(decoded); got != revA {
+		t.Fatalf("JSON round-trip revision drifted: %q vs %q", got, revA)
+	}
+
+	// nil vs empty items/payload produces identical revision.
+	nilForm := CleanupOpportunity{Service: "s", Kind: "k", CheckID: "c", Fingerprint: "f", Summary: "sum"}
+	emptyForm := CleanupOpportunity{
+		Service: "s", Kind: "k", CheckID: "c", Fingerprint: "f", Summary: "sum",
+		Items: []HygieneItemRef{}, ActionPayload: map[string]any{},
+	}
+	if HygieneOpportunityRevision(nilForm) != HygieneOpportunityRevision(emptyForm) {
+		t.Fatal("nil vs empty items/payload must yield identical revision")
+	}
+
+	// Swapping the survivor (same fingerprint, different action payload/label) MUST change revision.
+	swapped := base
+	swapped.ActionLabel = "Merge A into B"
+	swapped.ActionPayload = map[string]any{"keeper_id": "b", "count": 1}
+	revB := HygieneOpportunityRevision(swapped)
+	if revB == revA {
+		t.Fatal("swapped survivor must produce a different revision")
+	}
+
+	// Changing only payload, only item order, or only summary MUST also change revision.
+	payloadOnly := base
+	payloadOnly.ActionPayload = map[string]any{"keeper_id": "b", "count": 1}
+	if HygieneOpportunityRevision(payloadOnly) == revA {
+		t.Fatal("payload-only change must change revision")
+	}
+	reordered := base
+	reordered.Items = []HygieneItemRef{{ID: "b", Label: "B"}, {ID: "a", Label: "A"}}
+	if HygieneOpportunityRevision(reordered) == revA {
+		t.Fatal("item order change must change revision")
+	}
+}

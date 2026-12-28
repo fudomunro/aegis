@@ -1,7 +1,9 @@
 package kinds
 
 import (
+	"fmt"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -197,6 +199,78 @@ func TestHygieneOpportunityFingerprint(t *testing.T) {
 	k2 := HygieneFingerprintKey("svc", "chk", "a", "bc")
 	if k1 == k2 {
 		t.Fatal("boundary shift must not collide")
+	}
+}
+
+// sparseDedupeCandidates builds n distinct 5-letter words whose pairwise edit
+// distance is at least 2 (similarity <= 0.6 < 0.8), so every item is a
+// singleton (worst case for quadratic edge allocations).
+func sparseDedupeCandidates(n int) []DedupeCandidate {
+	out := make([]DedupeCandidate, n)
+	var buf [5]byte
+	for i := 0; i < n; i++ {
+		d0 := i % 10
+		d1 := (i / 10) % 10
+		d2 := (i / 100) % 10
+		d3 := (i / 1000) % 10
+		d4 := (d0 + 2*d1 + 3*d2 + 4*d3) % 11
+		buf[0] = byte('a' + d0)
+		buf[1] = byte('a' + d1)
+		buf[2] = byte('a' + d2)
+		buf[3] = byte('a' + d3)
+		buf[4] = byte('a' + d4)
+		out[i] = DedupeCandidate{
+			ID:    fmt.Sprintf("item-%05d", i),
+			Label: string(buf[:]),
+		}
+	}
+	return out
+}
+
+func TestGroupDedupeCandidates_SparseLinearMemory(t *testing.T) {
+	opts := DedupeOptions{Threshold: 0.8}
+	measure := func(n int) (uint64, uint64) {
+		cands := sparseDedupeCandidates(n)
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		groups := GroupDedupeCandidates(cands, opts)
+		runtime.ReadMemStats(&after)
+		if len(groups) != 0 {
+			t.Fatalf("sparse distinct input (n=%d) yielded %d groups, want 0", n, len(groups))
+		}
+		return after.TotalAlloc - before.TotalAlloc, after.Mallocs - before.Mallocs
+	}
+
+	bytes1k, allocs1k := measure(1000)
+	bytes2k, allocs2k := measure(2000)
+
+	// A quadratic edgeInfo matrix at n=2000 allocates ~96 MB; linear storage
+	// stays well under 4 MB.
+	const maxAllowed1kBytes = 2 << 20
+	const maxAllowed2kBytes = 4 << 20
+	if bytes1k > maxAllowed1kBytes {
+		t.Fatalf("GroupDedupeCandidates(1k sparse) allocated %d bytes (limit %d)", bytes1k, maxAllowed1kBytes)
+	}
+	if bytes2k > maxAllowed2kBytes {
+		t.Fatalf("GroupDedupeCandidates(2k sparse) allocated %d bytes (limit %d)", bytes2k, maxAllowed2kBytes)
+	}
+	// Doubling n from 1k to 2k should roughly double allocations (linear),
+	// not quadruple them (quadratic).
+	if allocs1k > 0 && allocs2k > allocs1k*3 {
+		t.Fatalf("allocations grew super-linearly: 1k=%d allocs, 2k=%d allocs", allocs1k, allocs2k)
+	}
+}
+
+func BenchmarkGroupDedupeCandidates_Sparse10k(b *testing.B) {
+	cands := sparseDedupeCandidates(10000)
+	opts := DedupeOptions{Threshold: 0.8}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if groups := GroupDedupeCandidates(cands, opts); len(groups) != 0 {
+			b.Fatalf("unexpected groups: %d", len(groups))
+		}
 	}
 }
 

@@ -29,6 +29,11 @@ var (
 	// ErrInvalidTransition is returned when an opportunity cannot transition
 	// from its current status to the requested status.
 	ErrInvalidTransition = errors.New("invalid cleanup opportunity status transition")
+	// ErrRevisionRequired is returned when an approval omits the reviewed revision.
+	ErrRevisionRequired = errors.New("reviewed revision is required")
+	// ErrRevisionMismatch is returned when an opportunity's current revision does
+	// not match the revision reviewed by the caller.
+	ErrRevisionMismatch = errors.New("cleanup opportunity changed since review")
 )
 
 const hygieneSchema = `
@@ -54,6 +59,7 @@ CREATE TABLE IF NOT EXISTS cleanup_opportunities (
   kind TEXT NOT NULL,
   check_id TEXT NOT NULL,
   fingerprint TEXT NOT NULL,
+  revision TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'pending',
   summary TEXT NOT NULL,
   reason TEXT NOT NULL DEFAULT '',
@@ -140,6 +146,68 @@ func OpenStore(shared *sql.DB, path string) (*Store, error) {
 func initHygieneSchema(db *sql.DB) error {
 	if _, err := db.Exec(hygieneSchema); err != nil {
 		return fmt.Errorf("hygiene schema: %w", err)
+	}
+	if err := migrateHygieneColumns(db); err != nil {
+		return fmt.Errorf("hygiene schema migration: %w", err)
+	}
+	return nil
+}
+
+func migrateHygieneColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(cleanup_opportunities)`)
+	if err != nil {
+		return err
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var (
+			cid               int
+			name, ctype       string
+			notNull, pk       int
+			dfltValue         any
+		)
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dfltValue, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if len(cols) > 0 && !cols["revision"] {
+		if _, err := db.Exec(`ALTER TABLE cleanup_opportunities ADD COLUMN revision TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	return backfillMissingRevisions(db)
+}
+
+func backfillMissingRevisions(db *sql.DB) error {
+	rows, err := db.Query(`SELECT ` + opportunityColumns + ` FROM cleanup_opportunities WHERE revision=''`)
+	if err != nil {
+		return err
+	}
+	var toUpdate []shared.CleanupOpportunity
+	for rows.Next() {
+		opp, err := scanOpportunityRaw(rows)
+		if err != nil {
+			continue
+		}
+		toUpdate = append(toUpdate, opp)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	for _, opp := range toUpdate {
+		rev := shared.HygieneOpportunityRevision(opp)
+		if _, err := db.Exec(`UPDATE cleanup_opportunities SET revision=? WHERE id=? AND revision=''`, rev, opp.ID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -436,8 +504,8 @@ func (s *Store) SyncCheckOpportunities(service, checkID, kind string, detected [
 		}
 		switch existing.Status {
 		case shared.HygieneStatusPending:
-			// Refresh mutable details on still-pending opportunities while
-			// preserving the stable ID and initial DetectedAt timestamp.
+			// Refresh mutable details and revision on still-pending opportunities
+			// while preserving the stable ID and initial DetectedAt timestamp.
 			itemsJSON, payloadJSON, err := marshalOpportunityJSON(opp)
 			if err != nil {
 				return nil, err
@@ -445,9 +513,9 @@ func (s *Store) SyncCheckOpportunities(service, checkID, kind string, detected [
 			_, err = tx.Exec(`
 UPDATE cleanup_opportunities SET
   kind=?, summary=?, reason=?, action_label=?, items_json=?, action_payload_json=?,
-  error='', updated_at=?
+  revision=?, error='', resolved_at='', updated_at=?
 WHERE id=? AND status=?
-`, opp.Kind, opp.Summary, opp.Reason, opp.ActionLabel, itemsJSON, payloadJSON, nowS,
+`, opp.Kind, opp.Summary, opp.Reason, opp.ActionLabel, itemsJSON, payloadJSON, opp.Revision, nowS,
 				existing.ID, shared.HygieneStatusPending)
 			if err != nil {
 				return nil, err
@@ -544,9 +612,9 @@ func (s *Store) UpsertOpportunity(raw shared.CleanupOpportunity) (shared.Cleanup
 		if _, err := tx.Exec(`
 UPDATE cleanup_opportunities SET
   kind=?, summary=?, reason=?, action_label=?, items_json=?, action_payload_json=?,
-  error='', updated_at=?
+  revision=?, error='', resolved_at='', updated_at=?
 WHERE id=? AND status=?
-`, opp.Kind, opp.Summary, opp.Reason, opp.ActionLabel, itemsJSON, payloadJSON, formatHygieneTime(now),
+`, opp.Kind, opp.Summary, opp.Reason, opp.ActionLabel, itemsJSON, payloadJSON, opp.Revision, formatHygieneTime(now),
 			existing.ID, shared.HygieneStatusPending); err != nil {
 			return shared.CleanupOpportunity{}, err
 		}
@@ -715,18 +783,54 @@ WHERE id=? AND status IN (?, ?)
 	return updated, nil
 }
 
-// MarkOpportunityApplying transitions a pending or failed opportunity to
-// applying.
-func (s *Store) MarkOpportunityApplying(id string) (shared.CleanupOpportunity, error) {
+// ClaimOpportunityApplying atomically verifies expectedRevision and claims a
+// pending or failed opportunity for applying. Returns ErrRevisionRequired if
+// expectedRevision is empty, ErrOpportunityNotFound if id does not exist,
+// ErrInvalidTransition if the row is no longer pending/failed, and
+// ErrRevisionMismatch if the opportunity's current revision or content differs
+// from expectedRevision.
+func (s *Store) ClaimOpportunityApplying(id, expectedRevision string) (shared.CleanupOpportunity, error) {
 	if !s.Enabled() {
 		return shared.CleanupOpportunity{}, ErrStoreDisabled
 	}
 	id = strings.TrimSpace(id)
+	expectedRevision = strings.TrimSpace(expectedRevision)
+	if expectedRevision == "" {
+		return shared.CleanupOpportunity{}, ErrRevisionRequired
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return shared.CleanupOpportunity{}, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	row := tx.QueryRow(`SELECT `+opportunityColumns+` FROM cleanup_opportunities WHERE id=?`, id)
+	cur, err := scanOpportunity(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return shared.CleanupOpportunity{}, ErrOpportunityNotFound
+	}
+	if err != nil {
+		return shared.CleanupOpportunity{}, err
+	}
+	if cur.Status != shared.HygieneStatusPending && cur.Status != shared.HygieneStatusFailed {
+		return shared.CleanupOpportunity{}, ErrInvalidTransition
+	}
+	actualRevision := shared.HygieneOpportunityRevision(cur)
+	if cur.Revision != expectedRevision || actualRevision != expectedRevision {
+		return shared.CleanupOpportunity{}, ErrRevisionMismatch
+	}
+
 	nowS := formatHygieneTime(s.clock())
-	res, err := s.db.Exec(`
+	res, err := tx.Exec(`
 UPDATE cleanup_opportunities SET status=?, updated_at=?
-WHERE id=? AND status IN (?, ?)
-`, shared.HygieneStatusApplying, nowS, id, shared.HygieneStatusPending, shared.HygieneStatusFailed)
+WHERE id=? AND status IN (?, ?) AND revision=?
+`, shared.HygieneStatusApplying, nowS, id, shared.HygieneStatusPending, shared.HygieneStatusFailed, expectedRevision)
 	if err != nil {
 		return shared.CleanupOpportunity{}, err
 	}
@@ -735,16 +839,17 @@ WHERE id=? AND status IN (?, ?)
 		return shared.CleanupOpportunity{}, err
 	}
 	if n == 0 {
-		if _, exists := s.GetOpportunity(id); !exists {
-			return shared.CleanupOpportunity{}, ErrOpportunityNotFound
-		}
-		return shared.CleanupOpportunity{}, ErrInvalidTransition
+		return shared.CleanupOpportunity{}, ErrRevisionMismatch
 	}
-	updated, ok := s.GetOpportunity(id)
+	if err := tx.Commit(); err != nil {
+		return shared.CleanupOpportunity{}, err
+	}
+	committed = true
+	claimed, ok := s.GetOpportunity(id)
 	if !ok {
 		return shared.CleanupOpportunity{}, ErrOpportunityNotFound
 	}
-	return updated, nil
+	return claimed, nil
 }
 
 // RestoreOpportunityPending returns an applying opportunity back to pending
@@ -843,7 +948,7 @@ WHERE id=? AND status IN (?, ?)
 	return updated, nil
 }
 
-const opportunityColumns = `id, service, kind, check_id, fingerprint, status, summary, reason, action_label, items_json, action_payload_json, error, detected_at, resolved_at, updated_at`
+const opportunityColumns = `id, service, kind, check_id, fingerprint, revision, status, summary, reason, action_label, items_json, action_payload_json, error, detected_at, resolved_at, updated_at`
 
 func normalizeOpportunityForUpsert(raw shared.CleanupOpportunity, service, checkID, kind string, now time.Time) shared.CleanupOpportunity {
 	opp := raw
@@ -878,9 +983,12 @@ func normalizeOpportunityForUpsert(raw shared.CleanupOpportunity, service, check
 	} else {
 		opp.Items = nil
 	}
-	if opp.Status == "" {
-		opp.Status = shared.HygieneStatusPending
-	}
+	// Review state (status, error, resolved_at) and revision are strictly
+	// store-owned: detection inputs never set review state on insert or update.
+	opp.Status = shared.HygieneStatusPending
+	opp.Error = ""
+	opp.ResolvedAt = time.Time{}
+	opp.Revision = shared.HygieneOpportunityRevision(opp)
 	if opp.DetectedAt.IsZero() {
 		opp.DetectedAt = now
 	} else {
@@ -928,19 +1036,16 @@ func insertOpportunityTx(tx *sql.Tx, opp shared.CleanupOpportunity, nowS string)
 		return "", err
 	}
 	detectedS := formatHygieneTime(opp.DetectedAt)
-	resolvedS := ""
-	if !opp.ResolvedAt.IsZero() {
-		resolvedS = formatHygieneTime(opp.ResolvedAt)
-	}
+	// Newly detected rows always begin as pending with no error or resolved_at.
 	_, err = tx.Exec(`
 INSERT INTO cleanup_opportunities (
-  id, service, kind, check_id, fingerprint, status, summary, reason,
+  id, service, kind, check_id, fingerprint, revision, status, summary, reason,
   action_label, items_json, action_payload_json, error,
   detected_at, resolved_at, created_at, updated_at
-) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-`, id, opp.Service, opp.Kind, opp.CheckID, opp.Fingerprint, opp.Status, opp.Summary, opp.Reason,
-		opp.ActionLabel, itemsJSON, payloadJSON, opp.Error,
-		detectedS, resolvedS, nowS, nowS)
+) VALUES (?,?,?,?,?,?, 'pending', ?,?,?,?,?, '', ?, '', ?,?)
+`, id, opp.Service, opp.Kind, opp.CheckID, opp.Fingerprint, opp.Revision, opp.Summary, opp.Reason,
+		opp.ActionLabel, itemsJSON, payloadJSON,
+		detectedS, nowS, nowS)
 	if err != nil {
 		return "", err
 	}
@@ -994,12 +1099,23 @@ func marshalOpportunityJSON(opp shared.CleanupOpportunity) (itemsJSON, payloadJS
 }
 
 func scanOpportunity(sc interface{ Scan(...any) error }) (shared.CleanupOpportunity, error) {
+	opp, err := scanOpportunityRaw(sc)
+	if err != nil {
+		return shared.CleanupOpportunity{}, err
+	}
+	if strings.TrimSpace(opp.Revision) == "" {
+		opp.Revision = shared.HygieneOpportunityRevision(opp)
+	}
+	return opp, nil
+}
+
+func scanOpportunityRaw(sc interface{ Scan(...any) error }) (shared.CleanupOpportunity, error) {
 	var (
 		opp                        shared.CleanupOpportunity
 		itemsJSON, payloadJSON     string
 		detectedS, resolvedS, updS string
 	)
-	if err := sc.Scan(&opp.ID, &opp.Service, &opp.Kind, &opp.CheckID, &opp.Fingerprint,
+	if err := sc.Scan(&opp.ID, &opp.Service, &opp.Kind, &opp.CheckID, &opp.Fingerprint, &opp.Revision,
 		&opp.Status, &opp.Summary, &opp.Reason, &opp.ActionLabel,
 		&itemsJSON, &payloadJSON, &opp.Error,
 		&detectedS, &resolvedS, &updS); err != nil {

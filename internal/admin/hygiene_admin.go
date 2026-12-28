@@ -58,6 +58,13 @@ type HygieneCheckUpdateRequest struct {
 // HygieneRunRequest is the optional JSON body for POST .../run.
 type HygieneRunRequest struct{}
 
+// HygieneApproveRequest is the required JSON body for POST .../approve. The
+// caller must echo the revision returned when the opportunity was reviewed so
+// a concurrent re-run cannot swap the action between review and execution.
+type HygieneApproveRequest struct {
+	Revision string `json:"revision"`
+}
+
 // HygieneRunResult is the response returned by triggering a hygiene check run.
 type HygieneRunResult struct {
 	Status        string                      `json:"status"`
@@ -370,25 +377,27 @@ func (h *Handlers) handleHygieneListOpportunities(w http.ResponseWriter, r *http
 }
 
 func (h *Handlers) handleHygieneApproveOpportunity(w http.ResponseWriter, r *http.Request, id string) {
+	var req HygieneApproveRequest
+	if !decodeHygieneJSON(w, r, &req, false) {
+		return
+	}
+	revision := strings.TrimSpace(req.Revision)
+	if revision == "" {
+		shared.WriteJSONError(w, http.StatusBadRequest, hygiene.ErrRevisionRequired.Error())
+		return
+	}
+
 	opp, ok := h.Hygiene.GetOpportunity(id)
 	if !ok {
 		shared.WriteJSONError(w, http.StatusNotFound, "cleanup opportunity not found")
 		return
 	}
-	switch opp.Status {
-	case shared.HygieneStatusPending, shared.HygieneStatusFailed:
-		// Eligible for approval.
-	case shared.HygieneStatusApplied:
-		shared.WriteJSONError(w, http.StatusBadRequest, "cleanup opportunity already applied")
+	if opp.Status != shared.HygieneStatusPending && opp.Status != shared.HygieneStatusFailed {
+		shared.WriteJSONError(w, http.StatusConflict, "cleanup opportunity is no longer pending")
 		return
-	case shared.HygieneStatusDismissed:
-		shared.WriteJSONError(w, http.StatusBadRequest, "cleanup opportunity was dismissed")
-		return
-	case shared.HygieneStatusApplying:
-		shared.WriteJSONError(w, http.StatusBadRequest, "cleanup opportunity is already being applied")
-		return
-	default:
-		shared.WriteJSONError(w, http.StatusBadRequest, "invalid opportunity status")
+	}
+	if opp.Revision != revision {
+		shared.WriteJSONError(w, http.StatusConflict, hygiene.ErrRevisionMismatch.Error())
 		return
 	}
 
@@ -406,9 +415,16 @@ func (h *Handlers) handleHygieneApproveOpportunity(w http.ResponseWriter, r *htt
 		return
 	}
 
+	claimed, err := h.Hygiene.ClaimOpportunityApplying(id, revision)
+	if err != nil {
+		h.writeHygieneApplyError(w, err)
+		return
+	}
+
 	if h.HygieneRunner != nil {
-		updated, applyRes, err := h.HygieneRunner.ApproveCleanupOpportunity(r.Context(), opp)
+		updated, applyRes, err := h.HygieneRunner.ApproveCleanupOpportunity(r.Context(), claimed, revision)
 		if err != nil {
+			_, _ = h.Hygiene.RestoreOpportunityPending(id)
 			h.writeHygieneApplyError(w, err)
 			return
 		}
@@ -419,12 +435,7 @@ func (h *Handlers) handleHygieneApproveOpportunity(w http.ResponseWriter, r *htt
 		return
 	}
 
-	applying, err := h.Hygiene.MarkOpportunityApplying(id)
-	if err != nil {
-		h.writeHygieneApplyError(w, err)
-		return
-	}
-	applyRes, applyErr := provider.ApplyHygiene(r.Context(), applying)
+	applyRes, applyErr := provider.ApplyHygiene(r.Context(), claimed)
 	if errors.Is(applyErr, connectors.ErrHygieneReadOnly) {
 		_, _ = h.Hygiene.RestoreOpportunityPending(id)
 		shared.WriteJSONError(w, http.StatusBadRequest, connectors.ErrHygieneReadOnly.Error())
@@ -433,7 +444,7 @@ func (h *Handlers) handleHygieneApproveOpportunity(w http.ResponseWriter, r *htt
 	if applyErr != nil {
 		_, _ = h.Hygiene.MarkOpportunityFailed(id, applyErr.Error())
 		h.logWarn(r, "admin_hygiene", "cleanup opportunity apply failed",
-			"opportunity_id", id, "service", opp.Service, "check_id", opp.CheckID, "error", applyErr)
+			"opportunity_id", id, "service", claimed.Service, "check_id", claimed.CheckID, "error", applyErr)
 		shared.WriteJSONError(w, http.StatusBadGateway, applyErr.Error())
 		return
 	}
@@ -496,10 +507,12 @@ func (h *Handlers) writeHygieneApplyError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, connectors.ErrHygieneReadOnly):
 		shared.WriteJSONError(w, http.StatusBadRequest, connectors.ErrHygieneReadOnly.Error())
+	case errors.Is(err, hygiene.ErrRevisionRequired):
+		shared.WriteJSONError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, hygiene.ErrRevisionMismatch), errors.Is(err, hygiene.ErrInvalidTransition):
+		shared.WriteJSONError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, hygiene.ErrOpportunityNotFound), errors.Is(err, connectors.ErrHygieneCheckNotFound):
 		shared.WriteJSONError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, hygiene.ErrInvalidTransition):
-		shared.WriteJSONError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, hygiene.ErrStoreDisabled):
 		shared.WriteJSONError(w, http.StatusServiceUnavailable, err.Error())
 	default:

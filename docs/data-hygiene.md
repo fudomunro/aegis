@@ -109,15 +109,30 @@ opportunities (`cleanup_opportunities`) are stored in SQLite, co-located with
   path returns a disabled store; reads on a nil or disabled store return empty
   results without error, while admin writes report the disabled state clearly
   (`503 Service Unavailable`).
-- **Deterministic fingerprints.** Every cleanup opportunity is keyed by
-  `UNIQUE(service, check_id, fingerprint)`. Upserting results from a check run:
-  1. inserts newly detected opportunities as `pending`,
+- **Deterministic fingerprints and reviewed revisions.** Every cleanup
+  opportunity is keyed by `UNIQUE(service, check_id, fingerprint)` for stable
+  dismissal history, alongside a store-computed `revision` digest over the
+  reviewed and executable fields (`summary`, `reason`, `items`, `action_label`,
+  `action_payload`). Review state (`status`, `error`, `resolved_at`) and
+  `revision` are strictly store-owned on detection: newly detected rows always
+  start as `pending` with no error or resolution timestamp. Upserting results
+  from a check run:
+  1. inserts newly detected opportunities as `pending` with a computed
+     `revision`,
   2. preserves `applied` and `dismissed` opportunities for unchanged
      fingerprints so dismissed suggestions stay dismissed,
-  3. updates still-`pending` opportunities whose details changed,
+  3. updates still-`pending` opportunities whose details or action payload
+     changed (recomputing `revision` while keeping the stable ID),
   4. removes stale `pending` opportunities for `(service, check_id)` that were
      no longer detected upstream, while leaving `applied`, `dismissed`, and
      `failed` history intact.
+- **Reviewed-revision approval.** Approving a cleanup opportunity requires the
+  caller to echo the `revision` returned when the opportunity was reviewed
+  (`POST /v1/admin/hygiene/opportunities/{id}/approve` with
+  `{"revision": "..."}`). The store verifies and claims the row atomically
+  against that revision so a concurrent re-run cannot swap the proposed fix
+  between review and execution; mismatches answer `409 Conflict` with zero
+  upstream writes.
 
 ---
 

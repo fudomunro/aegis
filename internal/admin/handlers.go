@@ -56,10 +56,12 @@ type SearchStatus interface {
 
 // HygieneRunner is the optional background-execution seam wired to
 // internal/syncjobs in Phase 2. When nil, on-demand admin hygiene routes run
-// the connector directly in-process.
+// the connector directly in-process. ApproveCleanupOpportunity receives both
+// the claimed opportunity and the reviewed revision so queued execution paths
+// preserve the same revision check.
 type HygieneRunner interface {
 	TriggerHygieneCheck(ctx context.Context, service, checkID string) (HygieneRunResult, error)
-	ApproveCleanupOpportunity(ctx context.Context, opp shared.CleanupOpportunity) (shared.CleanupOpportunity, shared.HygieneApplyResult, error)
+	ApproveCleanupOpportunity(ctx context.Context, opp shared.CleanupOpportunity, expectedRevision string) (shared.CleanupOpportunity, shared.HygieneApplyResult, error)
 }
 
 // Handlers is the management surface. The hub constructs it once and mounts

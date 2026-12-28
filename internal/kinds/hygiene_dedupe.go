@@ -4,9 +4,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Shared deduplication primitives for data hygiene (issue #433). Pure,
@@ -191,8 +193,13 @@ func TokenSimilarity(a, b string) float64 {
 }
 
 func tokenSliceSimilarity(ta, tb []string) float64 {
+	score, _ := tokenSliceSimilarityAtLeast(ta, tb, 0)
+	return score
+}
+
+func tokenSliceSimilarityAtLeast(ta, tb []string, minScore float64) (float64, bool) {
 	if len(ta) == 0 || len(tb) == 0 {
-		return 0
+		return 0, false
 	}
 	if len(ta) == len(tb) {
 		equal := true
@@ -203,27 +210,44 @@ func tokenSliceSimilarity(ta, tb []string) float64 {
 			}
 		}
 		if equal {
-			return 1.0
+			return 1.0, 1.0 >= minScore
 		}
 	}
+	// Upper bound: each matched token pair contributes at most 1.0.
+	minLen := len(ta)
+	if len(tb) < minLen {
+		minLen = len(tb)
+	}
+	if maxPossible := (2 * float64(minLen)) / float64(len(ta)+len(tb)); maxPossible < minScore {
+		return 0, false
+	}
+	// Single-token fast path avoids pair-matching overhead and allocations.
+	if len(ta) == 1 && len(tb) == 1 {
+		req := minScore
+		if req < dedupeMinTokenEditThreshold {
+			req = dedupeMinTokenEditThreshold
+		}
+		sc := wordSimilarityAtLeast(ta[0], tb[0], req)
+		return sc, sc >= minScore
+	}
 
-	// Greedy optimal pair matching (m, n for labels are tiny) so similarity is
-	// symmetric and order-independent.
-	usedB := make([]bool, len(tb))
-	var matchedSum float64
-	// Collect all candidate pairs above threshold, pick highest first.
-	type pair struct {
+	// Greedy optimal pair matching (m, n for labels are tiny) using stack-backed
+	// scratch buffers so sparse pair comparisons allocate zero heap memory.
+	type tokenPair struct {
 		i, j  int
 		score float64
 	}
-	var pairs []pair
+	var pairBuf [16]tokenPair
+	pairs := pairBuf[:0]
 	for i := range ta {
 		for j := range tb {
-			sc := wordSimilarity(ta[i], tb[j])
-			if sc >= dedupeMinTokenEditThreshold {
-				pairs = append(pairs, pair{i: i, j: j, score: sc})
+			if sc := wordSimilarityAtLeast(ta[i], tb[j], dedupeMinTokenEditThreshold); sc >= dedupeMinTokenEditThreshold {
+				pairs = append(pairs, tokenPair{i: i, j: j, score: sc})
 			}
 		}
+	}
+	if len(pairs) == 0 {
+		return 0, false
 	}
 	sort.Slice(pairs, func(a, b int) bool {
 		if pairs[a].score != pairs[b].score {
@@ -234,7 +258,20 @@ func tokenSliceSimilarity(ta, tb []string) float64 {
 		}
 		return pairs[a].j < pairs[b].j
 	})
-	usedA := make([]bool, len(ta))
+
+	var usedABuf, usedBBuf [8]bool
+	var usedA, usedB []bool
+	if len(ta) <= len(usedABuf) {
+		usedA = usedABuf[:len(ta)]
+	} else {
+		usedA = make([]bool, len(ta))
+	}
+	if len(tb) <= len(usedBBuf) {
+		usedB = usedBBuf[:len(tb)]
+	} else {
+		usedB = make([]bool, len(tb))
+	}
+	var matchedSum float64
 	for _, p := range pairs {
 		if usedA[p.i] || usedB[p.j] {
 			continue
@@ -245,35 +282,152 @@ func tokenSliceSimilarity(ta, tb []string) float64 {
 	}
 	score := (2 * matchedSum) / float64(len(ta)+len(tb))
 	if score > 1.0 {
-		return 1.0
+		return 1.0, 1.0 >= minScore
 	}
-	return score
+	return score, score >= minScore
 }
 
-func wordSimilarity(a, b string) float64 {
+func wordSimilarityAtLeast(a, b string, minSim float64) float64 {
 	if a == "" || b == "" {
 		return 0
 	}
 	if a == b {
 		return 1.0
 	}
-	return editSimilarity(a, b)
+	return editSimilarityAtLeast(a, b, minSim)
 }
 
-func editSimilarity(a, b string) float64 {
-	ra, rb := []rune(a), []rune(b)
-	maxLen := len(ra)
-	if len(rb) > maxLen {
-		maxLen = len(rb)
+func editSimilarityAtLeast(a, b string, minSim float64) float64 {
+	la := utf8.RuneCountInString(a)
+	lb := utf8.RuneCountInString(b)
+	maxLen := la
+	if lb > maxLen {
+		maxLen = lb
 	}
 	if maxLen == 0 {
 		return 0
 	}
+	// Length difference is a lower bound on Levenshtein distance.
+	minLen := la
+	if lb < minLen {
+		minLen = lb
+	}
+	if maxPossible := float64(minLen) / float64(maxLen); maxPossible < minSim {
+		return 0
+	}
+
+	if isASCIIString(a) && isASCIIString(b) && maxLen <= 32 {
+		if minSim > 0 {
+			maxAllowedDist := int(math.Floor((1.0-minSim)*float64(maxLen) + 1e-9))
+			if absInt(la-lb) > maxAllowedDist {
+				return 0
+			}
+			// Exact multiset lower bound on Levenshtein distance: each edit
+			// changes the character-frequency L1 distance by at most 2, so
+			// levenshtein(a, b) >= ceil(L1(a, b) / 2).
+			var freq [128]int8
+			for i := 0; i < len(a); i++ {
+				freq[a[i]]++
+			}
+			for i := 0; i < len(b); i++ {
+				freq[b[i]]--
+			}
+			var l1 int
+			for _, d := range freq {
+				if d < 0 {
+					l1 -= int(d)
+				} else {
+					l1 += int(d)
+				}
+			}
+			if (l1+1)/2 > maxAllowedDist {
+				return 0
+			}
+		}
+		dist := levenshteinASCII(a, b)
+		if dist >= maxLen {
+			return 0
+		}
+		return 1.0 - float64(dist)/float64(maxLen)
+	}
+
+	var bufA, bufB [32]rune
+	var ra, rb []rune
+	if la <= len(bufA) {
+		ra = bufA[:0]
+		for _, r := range a {
+			ra = append(ra, r)
+		}
+	} else {
+		ra = []rune(a)
+	}
+	if lb <= len(bufB) {
+		rb = bufB[:0]
+		for _, r := range b {
+			rb = append(rb, r)
+		}
+	} else {
+		rb = []rune(b)
+	}
+
 	dist := levenshteinRunes(ra, rb)
 	if dist >= maxLen {
 		return 0
 	}
 	return 1.0 - float64(dist)/float64(maxLen)
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func levenshteinASCII(a, b string) int {
+	if len(a) == 0 {
+		return len(b)
+	}
+	if len(b) == 0 {
+		return len(a)
+	}
+	var prevBuf, currBuf [33]int
+	prev := prevBuf[:len(b)+1]
+	curr := currBuf[:len(b)+1]
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		curr[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			del := prev[j] + 1
+			ins := curr[j-1] + 1
+			sub := prev[j-1] + cost
+			m := del
+			if ins < m {
+				m = ins
+			}
+			if sub < m {
+				m = sub
+			}
+			curr[j] = m
+		}
+		prev, curr = curr, prev
+	}
+	return prev[len(b)]
 }
 
 func levenshteinRunes(a, b []rune) int {
@@ -283,8 +437,15 @@ func levenshteinRunes(a, b []rune) int {
 	if len(b) == 0 {
 		return len(a)
 	}
-	prev := make([]int, len(b)+1)
-	curr := make([]int, len(b)+1)
+	var prevBuf, currBuf [33]int
+	var prev, curr []int
+	if len(b) < len(prevBuf) {
+		prev = prevBuf[:len(b)+1]
+		curr = currBuf[:len(b)+1]
+	} else {
+		prev = make([]int, len(b)+1)
+		curr = make([]int, len(b)+1)
+	}
 	for j := range prev {
 		prev[j] = j
 	}
@@ -422,52 +583,92 @@ func GroupDedupeCandidates(candidates []DedupeCandidate, opts DedupeOptions) []D
 	foldedLabels := make([]string, n)
 	normLabels := make([]string, n)
 	normKeys := make([]string, n)
+	tokenMasks := make([]uint64, n)
+	allASCIITokens := make([]bool, n)
 	for i, c := range items {
 		foldedTokens[i] = DedupeTokens(c.Label, opts.FoldMerchant)
 		foldedLabels[i] = strings.Join(foldedTokens[i], " ")
 		normLabels[i] = NormalizeDedupeLabel(c.Label)
 		normKeys[i] = strings.ToLower(c.Key)
+		mask, ok := asciiTokensMask(foldedTokens[i])
+		tokenMasks[i] = mask
+		allASCIITokens[i] = ok
 	}
 
-	// Track pairwise matches for each component.
-	type edgeInfo struct {
-		score float64
-		basis string
-	}
-	edges := make([][]edgeInfo, n)
-	for i := range edges {
-		edges[i] = make([]edgeInfo, n)
-	}
+	// Pass 1: union exact key / label / folded-label matches in O(n), then
+	// union token-similarity matches without allocating an n×n edge matrix.
+	// Pairwise scores and match bases are recomputed only within final
+	// non-singleton components below.
+	unionExactBuckets(n, normKeys, normLabels, foldedLabels, union)
 
 	for i := 0; i < n; i++ {
-		for j := i + 1; j < n; j++ {
-			sc, basis, matched := matchDedupePair(i, j, normKeys, normLabels, foldedLabels, foldedTokens, threshold)
-			if !matched {
-				continue
-			}
-			union(i, j)
-			edges[i][j] = edgeInfo{score: sc, basis: basis}
-			edges[j][i] = edgeInfo{score: sc, basis: basis}
-		}
-	}
-
-	comps := map[int][]int{}
-	var roots []int
-	for i := 0; i < n; i++ {
-		r := find(i)
-		if _, exists := comps[r]; !exists {
-			roots = append(roots, r)
-		}
-		comps[r] = append(comps[r], i)
-	}
-	sort.Ints(roots)
-
-	var groups []DedupeGroup
-	for _, r := range roots {
-		idxs := comps[r]
-		if len(idxs) < 2 {
+		ti := foldedTokens[i]
+		if len(ti) == 0 {
 			continue
 		}
+		ai := allASCIITokens[i]
+		mi := tokenMasks[i]
+		for j := i + 1; j < n; j++ {
+			if len(foldedTokens[j]) == 0 {
+				continue
+			}
+			// Two non-empty ASCII token sets sharing zero characters have
+			// Levenshtein distance == maxLen on every pair of tokens, so
+			// token similarity is guaranteed 0.
+			if ai && allASCIITokens[j] && (mi&tokenMasks[j]) == 0 {
+				continue
+			}
+			if _, ok := tokenSliceSimilarityAtLeast(ti, foldedTokens[j], threshold); ok {
+				union(i, j)
+			}
+		}
+	}
+
+	// Identify only non-singleton components in O(n) without allocating
+	// per-singleton maps or slices.
+	rootCounts := make([]int, n)
+	for i := 0; i < n; i++ {
+		rootCounts[find(i)]++
+	}
+	var nonSingletonRoots []int
+	for i := 0; i < n; i++ {
+		if rootCounts[i] >= 2 {
+			nonSingletonRoots = append(nonSingletonRoots, i)
+		}
+	}
+	if len(nonSingletonRoots) == 0 {
+		return nil
+	}
+	sort.Ints(nonSingletonRoots)
+
+	groupIdxByRoot := make(map[int]int, len(nonSingletonRoots))
+	compMembers := make([][]int, len(nonSingletonRoots))
+	for gi, r := range nonSingletonRoots {
+		groupIdxByRoot[r] = gi
+	}
+	for i := 0; i < n; i++ {
+		if gi, ok := groupIdxByRoot[find(i)]; ok {
+			compMembers[gi] = append(compMembers[gi], i)
+		}
+	}
+
+	basisRank := func(b string) int {
+		switch b {
+		case DedupeMatchExactKey:
+			return 4
+		case DedupeMatchExactLabel:
+			return 3
+		case DedupeMatchFoldedLabel:
+			return 2
+		default:
+			return 1
+		}
+	}
+
+	// Pass 2: build groups and recompute pair scores/bases only within final
+	// non-singleton components.
+	groups := make([]DedupeGroup, 0, len(nonSingletonRoots))
+	for _, idxs := range compMembers {
 		groupItems := make([]DedupeCandidate, 0, len(idxs))
 		for _, idx := range idxs {
 			groupItems = append(groupItems, items[idx])
@@ -485,29 +686,15 @@ func GroupDedupeCandidates(candidates []DedupeCandidate, opts DedupeOptions) []D
 
 		minScore := 1.0
 		bestBasis := DedupeMatchTokenSimilarity
-		basisRank := func(b string) int {
-			switch b {
-			case DedupeMatchExactKey:
-				return 4
-			case DedupeMatchExactLabel:
-				return 3
-			case DedupeMatchFoldedLabel:
-				return 2
-			default:
-				return 1
-			}
-		}
 		for a := 0; a < len(idxs); a++ {
 			for b := a + 1; b < len(idxs); b++ {
-				ei := edges[idxs[a]][idxs[b]]
-				if ei.basis != "" {
-					if ei.basis == DedupeMatchExactKey || ei.basis == DedupeMatchExactLabel || ei.basis == DedupeMatchFoldedLabel {
-						if basisRank(ei.basis) > basisRank(bestBasis) {
-							bestBasis = ei.basis
-						}
+				sc, basis, matched := matchDedupePair(idxs[a], idxs[b], normKeys, normLabels, foldedLabels, foldedTokens, threshold)
+				if matched {
+					if basis != DedupeMatchTokenSimilarity && basisRank(basis) > basisRank(bestBasis) {
+						bestBasis = basis
 					}
-					if ei.score < minScore {
-						minScore = ei.score
+					if sc < minScore {
+						minScore = sc
 					}
 				} else {
 					// Transitive pair not directly matched: compute actual score
@@ -530,6 +717,45 @@ func GroupDedupeCandidates(candidates []DedupeCandidate, opts DedupeOptions) []D
 	return groups
 }
 
+func unionExactBuckets(n int, normKeys, normLabels, foldedLabels []string, union func(int, int)) {
+	unionSlice := func(vals []string) {
+		first := make(map[string]int, n)
+		for i, v := range vals {
+			if v == "" {
+				continue
+			}
+			if prev, ok := first[v]; ok {
+				union(prev, i)
+			} else {
+				first[v] = i
+			}
+		}
+	}
+	unionSlice(normKeys)
+	unionSlice(normLabels)
+	unionSlice(foldedLabels)
+}
+
+func asciiTokensMask(tokens []string) (uint64, bool) {
+	if len(tokens) == 0 {
+		return 0, false
+	}
+	var mask uint64
+	for _, tok := range tokens {
+		if tok == "" {
+			return 0, false
+		}
+		for i := 0; i < len(tok); i++ {
+			c := tok[i]
+			if c >= utf8.RuneSelf {
+				return 0, false
+			}
+			mask |= 1 << (c & 63)
+		}
+	}
+	return mask, true
+}
+
 func matchDedupePair(i, j int, normKeys, normLabels, foldedLabels []string, foldedTokens [][]string, threshold float64) (float64, string, bool) {
 	if normKeys[i] != "" && normKeys[i] == normKeys[j] {
 		return 1.0, DedupeMatchExactKey, true
@@ -543,8 +769,8 @@ func matchDedupePair(i, j int, normKeys, normLabels, foldedLabels []string, fold
 	if len(foldedTokens[i]) == 0 || len(foldedTokens[j]) == 0 {
 		return 0, "", false
 	}
-	sim := tokenSliceSimilarity(foldedTokens[i], foldedTokens[j])
-	if sim >= threshold {
+	sim, ok := tokenSliceSimilarityAtLeast(foldedTokens[i], foldedTokens[j], threshold)
+	if ok {
 		return sim, DedupeMatchTokenSimilarity, true
 	}
 	return 0, "", false
