@@ -61,12 +61,13 @@ type ynabHygieneRules struct {
 func (c *YNABConnector) HygieneChecks() []shared.HygieneCheckSpec {
 	return []shared.HygieneCheckSpec{
 		{
-			ID:                  YNABDuplicatePayeesCheckID,
-			Service:             YNABServiceID,
-			Kind:                ynabTransactionsKindID,
+			ID:                     YNABDuplicatePayeesCheckID,
+			Service:                YNABServiceID,
+			Kind:                   ynabTransactionsKindID,
 			Label:                  "YNAB duplicate-payee hygiene check",
 			Description:            "Detect duplicate payees with similar names inside each YNAB plan so you can review and merge them in YNAB while leaving transfer and system payees untouched.",
 			CanApply:               true,
+			Effect:                 shared.SyncEffectDelete,
 			SupportsCanonicalRename: true,
 			DefaultEverySeconds:    0,
 			Rules: []shared.HygieneRuleField{
@@ -533,12 +534,32 @@ func (c *YNABConnector) ApplyHygiene(ctx context.Context, opp shared.CleanupOppo
 	}
 
 	extra := buildYnabApplyExtraWithCounts(plan, mergedThisRun, alreadyDeletedThisRun, 0, renamed, false)
+	var updatedCount, renamedCount int
+	if renamed {
+		updatedCount = 1
+		renamedCount = 1
+	}
+	effect := shared.DeriveSyncEffect("", false, shared.SyncOperationCounts{
+		Updated: updatedCount,
+		Deleted: mergedThisRun,
+		Merged:  mergedThisRun,
+		Renamed: renamedCount,
+	}, shared.SyncEffectDelete)
+	if alreadyApplied && updatedCount == 0 && mergedThisRun == 0 {
+		effect = shared.SyncEffectRead
+	}
 	return shared.HygieneApplyResult{
 		Applied:        true,
 		AlreadyApplied: alreadyApplied,
 		Done:           true,
 		ModifiedIDs:    modifiedIDs,
 		Message:        strings.Join(msgParts, "; "),
+		Effect:         effect,
+		Updated:        updatedCount,
+		Deleted:        mergedThisRun,
+		Merged:         mergedThisRun,
+		Renamed:        renamedCount,
+		Skipped:        alreadyDeletedThisRun,
 		Extra:          extra,
 	}, nil
 }

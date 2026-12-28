@@ -633,11 +633,119 @@
   .hyg-dryrun-box.err { border-color: rgba(248,81,73,0.45); color: #ffb1ad; }
   .hygiene-action-feedback { margin-bottom: 0.75rem; }
   .hygiene-action-feedback[hidden] { display: none; }
+
+  /* Sync activity surface (/sync), Home summary strip, and Hygiene recent operations */
+  .tab-badge-warn { background: rgba(248,81,73,0.22); color: var(--red); }
+  .home-sync-strip {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.85rem;
+    margin: 0 0 0.75rem; padding: 0.6rem 0.85rem;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    font-size: 0.86rem;
+  }
+  .home-sync-strip .sync-strip-stats {
+    display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.6rem;
+  }
+  .home-sync-strip .sync-strip-actions {
+    display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; margin-left: auto;
+  }
+  .sync-summary-grid {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.75rem; margin-bottom: 1rem;
+  }
+  .sync-kpi-card {
+    display: flex; flex-direction: column; gap: 0.25rem;
+    padding: 0.85rem 0.95rem; border-radius: 8px;
+    background: var(--surface); border: 1px solid var(--border);
+    text-align: left; color: var(--text);
+  }
+  button.sync-kpi-card { cursor: pointer; font: inherit; }
+  button.sync-kpi-card:hover { border-color: var(--accent); background: var(--surface2); }
+  .sync-kpi-card.sync-kpi-lead { border-color: rgba(210,153,34,0.45); }
+  .sync-kpi-card.sync-kpi-lead.has-mutations { border-color: rgba(248,81,73,0.5); }
+  .sync-kpi-card.sync-kpi-fail.has-failures { border-color: rgba(248,81,73,0.55); }
+  .sync-kpi-label {
+    font-size: 0.74rem; font-weight: 650; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--dim);
+  }
+  .sync-kpi-value {
+    font-size: 1.45rem; font-weight: 700; line-height: 1.15;
+    font-variant-numeric: tabular-nums; color: var(--text);
+  }
+  .sync-kpi-value.val-red { color: var(--red); }
+  .sync-kpi-value.val-orange { color: var(--orange); }
+  .sync-kpi-value.val-green { color: var(--green); }
+  .sync-kpi-sub { font-size: 0.78rem; color: var(--dim); line-height: 1.4; }
+  .sync-breakdown-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem; margin-bottom: 1rem;
+  }
+  .sync-breakdown-card {
+    padding: 0.75rem 0.9rem; border-radius: 8px;
+    background: var(--surface); border: 1px solid var(--border);
+  }
+  .sync-breakdown-card h3 {
+    font-size: 0.78rem; font-weight: 650; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--dim); margin: 0 0 0.5rem;
+  }
+  .sync-breakdown-list { display: flex; flex-direction: column; gap: 0.35rem; }
+  .sync-breakdown-row {
+    display: flex; align-items: center; gap: 0.45rem;
+    padding: 0.3rem 0.45rem; border-radius: 5px;
+    background: transparent; border: 1px solid transparent;
+    color: var(--text); font: inherit; font-size: 0.85rem;
+    text-align: left; width: 100%;
+  }
+  button.sync-breakdown-row { cursor: pointer; }
+  button.sync-breakdown-row:hover { background: var(--surface2); border-color: var(--border); }
+  .sync-mutations-box {
+    margin-bottom: 1rem; padding: 0.75rem 0.9rem; border-radius: 8px;
+    background: var(--surface); border: 1px solid rgba(210,153,34,0.4);
+  }
+  .sync-mutations-box h3 {
+    font-size: 0.78rem; font-weight: 650; text-transform: uppercase;
+    letter-spacing: 0.04em; color: var(--orange); margin: 0 0 0.45rem;
+  }
+  .sync-mut-list { display: flex; flex-direction: column; gap: 0.35rem; }
+  .sync-mut-item {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem;
+    font-size: 0.84rem; line-height: 1.35;
+  }
+  .sync-ops-filters {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem;
+    margin-bottom: 0.65rem;
+  }
+  .sync-ops-filters select {
+    background: var(--surface2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 0.35rem 0.55rem; font-size: 0.82rem;
+  }
+  .sync-effect-read { background: var(--surface2); color: var(--dim); }
+  .sync-effect-write { background: rgba(210,153,34,0.18); color: var(--orange); }
+  .sync-effect-delete { background: rgba(248,81,73,0.18); color: var(--red); }
+  .sync-effect-write_delete { background: rgba(248,81,73,0.24); color: #ffb1ad; }
+  .sync-dry-badge {
+    display: inline-block; margin-left: 0.3rem; padding: 0.05rem 0.35rem;
+    border-radius: 4px; font-size: 0.68rem; font-weight: 600;
+    background: rgba(88,166,255,0.15); color: var(--accent);
+  }
+  .sync-hygiene-ops-list { display: flex; flex-direction: column; gap: 0.45rem; }
+  .sync-hygiene-op-row {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.65rem;
+    padding: 0.55rem 0.75rem; border-radius: 6px;
+    background: var(--surface); border: 1px solid var(--border);
+    font-size: 0.85rem;
+  }
+  @media (max-width: 860px) {
+    .sync-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .sync-breakdown-grid { grid-template-columns: 1fr; }
+  }
   @media (max-width: 560px) {
     .wrap { padding: 1rem 0.85rem 2rem; }
     th:nth-child(3), td:nth-child(3) { display: none; }
     .perm-row { grid-template-columns: 1fr; gap: 0.25rem; }
     .hygiene-opp-badges { margin-left: 0; }
+    .sync-summary-grid { grid-template-columns: 1fr; }
+    .home-sync-strip .sync-strip-actions { margin-left: 0; }
   }
 </style>
 </head>
@@ -666,6 +774,7 @@
       <button class="tab" role="tab" id="tab-services" aria-controls="panel-services" aria-selected="false">Services</button>
       <button class="tab" role="tab" id="tab-library" aria-controls="panel-library" aria-selected="false">Library<span class="tab-badge" id="library-hygiene-badge" hidden></span></button>
       <button class="tab" role="tab" id="tab-hygiene" aria-controls="panel-hygiene" aria-selected="false">Data hygiene<span class="tab-badge" id="hygiene-tab-badge" hidden></span></button>
+      <button class="tab" role="tab" id="tab-sync" aria-controls="panel-sync" aria-selected="false">Sync<span class="tab-badge tab-badge-warn" id="sync-tab-badge" hidden></span></button>
       <button class="tab" role="tab" id="tab-advanced" aria-controls="panel-advanced" aria-selected="false">Advanced</button>
     </nav>
 
@@ -682,6 +791,9 @@
       </div>
       <div id="map-narrative" class="meta map-narrative"></div>
       <div id="map-stats-summary" class="map-stats-meta" style="margin-bottom:0.55rem"></div>
+      <div id="home-sync-strip" class="home-sync-strip" aria-label="Sync and external changes summary">
+        <span class="meta">Loading sync activity…</span>
+      </div>
       <div class="map-wrap" id="map-svg-wrap"><div class="empty">Loading map…</div></div>
       <div class="map-legend" aria-label="Edge legend">
         <span><i class="hook"></i> Hook</span>
@@ -813,6 +925,15 @@
       <div id="hygiene-action-feedback" class="hygiene-action-feedback" hidden></div>
       <div id="hygiene-opportunities"><div class="empty">Loading cleanup opportunities…</div></div>
       <div id="hygiene-opportunities-pager" class="pager" hidden></div>
+
+      <div class="hygiene-recent-ops" id="hygiene-recent-ops" style="margin-top:1.5rem">
+        <div class="card-header" style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem; margin:0 0 0.5rem">
+          <h2 class="section-heading" style="margin:0">Recent hygiene operations</h2>
+          <div class="grow"></div>
+          <a class="btn" href="/sync?job_type=hygiene_check,hygiene_apply" id="hygiene-view-sync-ops">View all in Sync activity →</a>
+        </div>
+        <div id="hygiene-recent-ops-list" class="sync-hygiene-ops-list"><div class="empty">Loading recent hygiene operations…</div></div>
+      </div>
     </section>
 
     <section id="panel-advanced" class="panel" role="tabpanel" aria-labelledby="tab-advanced" hidden>
@@ -975,8 +1096,12 @@
 
       <h2 class="section-heading" id="section-sync">Data sync</h2>
       <div class="help-box">
-        <h3>Sync activity</h3>
-        <p>Work in the sync queue: ingest, import, and mirror jobs with their state, attempt counts, and next run. This panel is about <em>work</em>; the Copy ledger below is about where <em>copies</em> live. Failures never block reading your data.</p>
+        <div class="card-header" style="margin:0 0 0.35rem">
+          <h3 style="margin:0">Sync activity</h3>
+          <div class="grow"></div>
+          <a class="btn btn-primary" href="/sync" id="advanced-open-sync">Open Sync activity →</a>
+        </div>
+        <p>Work in the sync queue: ingest, import, mirror, converge, repair, freshness, canary, and hygiene jobs. Open <strong>Sync activity</strong> to inspect recent operation history, external writes and deletes, and filterable summaries. Failures never block reading your data.</p>
       </div>
       <div class="toolbar">
         <div class="copy-filter kind-switch" role="group" aria-label="Sync job type filter" id="sync-panel-filter">
@@ -984,8 +1109,12 @@
           <button type="button" class="kind-btn" data-sync-type="ingest" aria-pressed="false">Ingest</button>
           <button type="button" class="kind-btn" data-sync-type="import_snapshot" aria-pressed="false">Import</button>
           <button type="button" class="kind-btn" data-sync-type="mirror" aria-pressed="false">Mirror</button>
+          <button type="button" class="kind-btn" data-sync-type="converge" aria-pressed="false">Converge</button>
           <button type="button" class="kind-btn" data-sync-type="freshness_check" aria-pressed="false">Freshness</button>
           <button type="button" class="kind-btn" data-sync-type="repair" aria-pressed="false">Repair</button>
+          <button type="button" class="kind-btn" data-sync-type="canary" aria-pressed="false">Canary</button>
+          <button type="button" class="kind-btn" data-sync-type="hygiene_check" aria-pressed="false">Hygiene check</button>
+          <button type="button" class="kind-btn" data-sync-type="hygiene_apply" aria-pressed="false">Hygiene apply</button>
         </div>
         <div class="grow"></div>
         <button class="btn" id="sync-mail-now" type="button">Sync mail now</button>
@@ -1124,6 +1253,150 @@
 
       <h2 class="section-heading" id="section-runtime">Runtime</h2>
       <div id="runtime-body"><div class="empty">Loading…</div></div>
+    </section>
+
+    <section id="panel-sync" class="panel" role="tabpanel" aria-labelledby="tab-sync" hidden>
+      <div class="toolbar">
+        <span class="meta" id="sync-activity-meta">Inspect recent sync operations and external changes made on your services</span>
+        <div class="grow"></div>
+        <div class="map-window" role="group" aria-label="Sync activity time window" id="sync-window-filter">
+          <button type="button" data-sync-window="24h" aria-pressed="true">24h</button>
+          <button type="button" data-sync-window="7d" aria-pressed="false">7d</button>
+          <button type="button" data-sync-window="30d" aria-pressed="false">30d</button>
+        </div>
+        <button class="btn" id="sync-activity-refresh" type="button">Refresh</button>
+      </div>
+
+      <div id="sync-store-notice" class="hygiene-notice" hidden></div>
+
+      <div id="sync-summary-cards" class="sync-summary-grid" aria-label="Sync activity summary"></div>
+      <div id="sync-breakdowns" class="sync-breakdown-grid"></div>
+      <div id="sync-recent-mutations" class="sync-mutations-box" hidden></div>
+
+      <h2 class="section-heading" id="sync-operations-heading" style="margin-top:1.35rem">Recent sync operations</h2>
+      <div class="sync-ops-filters">
+        <div class="copy-filter kind-switch" role="group" aria-label="Upstream effect filter" id="sync-effect-filter">
+          <button type="button" class="kind-btn" data-sync-effect="" aria-pressed="true">All</button>
+          <button type="button" class="kind-btn" data-sync-effect="mutating" aria-pressed="false">Writes &amp; deletes</button>
+          <button type="button" class="kind-btn" data-sync-effect="delete" aria-pressed="false">Deletes</button>
+          <button type="button" class="kind-btn" data-sync-effect="write" aria-pressed="false">Writes</button>
+          <button type="button" class="kind-btn" data-sync-effect="read" aria-pressed="false">Read-only</button>
+        </div>
+        <select id="sync-filter-service" aria-label="Filter by service">
+          <option value="">All services</option>
+        </select>
+        <select id="sync-filter-kind" aria-label="Filter by library kind">
+          <option value="">All kinds</option>
+        </select>
+        <select id="sync-filter-job-type" aria-label="Filter by operation type">
+          <option value="">All operations</option>
+        </select>
+        <select id="sync-filter-outcome" aria-label="Filter by outcome">
+          <option value="">All outcomes</option>
+          <option value="succeeded">Succeeded</option>
+          <option value="partial">Partial</option>
+          <option value="failed">Failed</option>
+          <option value="canceled">Canceled</option>
+        </select>
+        <div class="grow"></div>
+        <button class="btn" id="sync-clear-filters" type="button" hidden>Clear filters</button>
+      </div>
+      <div id="sync-ops-summary" class="meta" style="margin-bottom:0.65rem"></div>
+      <div class="card" style="padding:0; overflow:hidden">
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>When</th>
+                <th>Service</th>
+                <th>Library kind</th>
+                <th>Operation</th>
+                <th>Effect</th>
+                <th>What changed</th>
+                <th>Duration</th>
+                <th>Status / Error</th>
+              </tr>
+            </thead>
+            <tbody id="sync-ops-body"><tr><td colspan="8" class="muted-num">Loading sync operations…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+      <div id="sync-ops-pager" class="pager" hidden></div>
+
+      <h2 class="section-heading" style="margin-top:1.5rem">Live sync queue</h2>
+      <div class="help-box">
+        <p>Active and recent queue jobs, queue pause controls, and manual triggers. Recurring schedules and copy freshness follow below.</p>
+      </div>
+      <div class="toolbar">
+        <div class="copy-filter kind-switch" role="group" aria-label="Live queue job type filter" id="sync-live-job-filter">
+          <button type="button" class="kind-btn" data-sync-live-type="" aria-pressed="true">All</button>
+        </div>
+        <div class="grow"></div>
+        <button class="btn" id="sync-page-mail-now" type="button">Sync mail now</button>
+        <button class="btn" id="sync-page-pause-toggle" type="button">Pause queue</button>
+        <button class="btn" id="sync-page-queue-refresh" type="button">Refresh queue</button>
+      </div>
+      <div id="sync-page-queue-summary" class="meta" style="margin-bottom:0.75rem"></div>
+      <div class="card" style="padding:0; overflow:hidden">
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Library kind</th>
+                <th>Operation</th>
+                <th>Service</th>
+                <th>State</th>
+                <th>Attempts</th>
+                <th>Progress</th>
+                <th>Next run</th>
+                <th>Last error</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="sync-page-queue-body"><tr><td colspan="9" class="muted-num">Loading…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <h3 class="section-heading" style="margin-top:1.5rem">Recurring schedules</h3>
+      <div class="card" style="padding:0; overflow:hidden">
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Library kind</th>
+                <th>Operation</th>
+                <th>Every</th>
+                <th>Next run</th>
+                <th>Enabled</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="sync-page-schedules-body"><tr><td colspan="7" class="muted-num">Loading…</td></tr>
+          </table>
+        </div>
+      </div>
+
+      <h3 class="section-heading" style="margin-top:1.5rem">Copy freshness</h3>
+      <div class="card" style="padding:0; overflow:hidden">
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Library kind</th>
+                <th>In sync</th>
+                <th>Stale</th>
+                <th>Missing</th>
+                <th>Unchecked</th>
+                <th>Total</th>
+                <th>Last checked</th>
+              </tr>
+            </thead>
+            <tbody id="sync-page-freshness-body"><tr><td colspan="7" class="muted-num">Loading…</td></tr>
+          </table>
+        </div>
+      </div>
     </section>
   </div>
 
@@ -2204,6 +2477,9 @@
         return;
       }
       $("map-svg-wrap").innerHTML = '<div class="error-box">' + escapeHtml(err.message || "Failed to load data-flow map") + "</div>";
+    }
+    if (typeof loadSyncBadgeAndHomeStrip === "function") {
+      loadSyncBadgeAndHomeStrip();
     }
   }
 
@@ -4058,7 +4334,7 @@
         '<div class="card-header"><h3>Endpoints</h3></div>' +
         '<div class="meta">Agents use <code>/me/playlists</code>, <code>/me/tracks</code>, <code>/me/albums</code>, <code>/me/artists</code>, <code>/me/contacts</code>, <code>/me/photos</code>, <code>/me/events</code>, <code>/me/messages</code>, <code>/me/transactions</code>, and <code>/v1/services/{id}/…</code>. Add <code>?q=…</code> to a library endpoint to full-text search it.</div>' +
         '<div class="meta">Hook: <code>POST /v1/pre-request</code> · Admin: <code>/v1/admin</code></div>' +
-        '<div class="meta">Admin APIs: <code>/v1/admin/summary</code>, <code>/v1/admin/flow</code>, <code>/v1/admin/cache</code>, <code>/v1/admin/library/{kind}</code> (preview; does not count as Home access), <code>/v1/admin/search/status</code>, <code>/v1/admin/hygiene/*</code>, <code>/v1/admin/immich/*</code> (setup), <code>/v1/admin/setup/ynab</code>, <code>/v1/admin/{store}/*</code> (local import stores), <code>/v1/admin/mail/status</code>, <code>/v1/admin/mail/sync</code></div>' +
+        '<div class="meta">Admin APIs: <code>/v1/admin/summary</code>, <code>/v1/admin/flow</code>, <code>/v1/admin/cache</code>, <code>/v1/admin/library/{kind}</code> (preview; does not count as Home access), <code>/v1/admin/sync</code>, <code>/v1/admin/sync/operations</code>, <code>/v1/admin/sync/summary</code>, <code>/v1/admin/search/status</code>, <code>/v1/admin/hygiene/*</code>, <code>/v1/admin/immich/*</code> (setup), <code>/v1/admin/setup/ynab</code>, <code>/v1/admin/{store}/*</code> (local import stores), <code>/v1/admin/mail/status</code>, <code>/v1/admin/mail/sync</code></div>' +
       "</article>";
   }
 
@@ -4077,8 +4353,11 @@
       const tab = tabFromPath(location.pathname);
       const path = pathForTab(tab);
       const current = location.pathname.replace(/\/+$/, "") || "/";
-      if (current !== path) history.replaceState({ tab: tab }, "", path);
+      if (current !== path) history.replaceState({ tab: tab }, "", path + location.search + location.hash);
       selectTab(tab, { push: false });
+      if (typeof loadSyncBadgeAndHomeStrip === "function") {
+        loadSyncBadgeAndHomeStrip();
+      }
     } catch (err) {
       if (err.status === 401) {
         showAuthGate(true);
@@ -4088,7 +4367,7 @@
     }
   }
 
-  const FLOW_TABS = ["home", "services", "library", "hygiene", "advanced"];
+  const FLOW_TABS = ["home", "services", "library", "hygiene", "sync", "advanced"];
   // Durable SPA paths: server serves the admin shell for these routes so a
   // refresh keeps the same section.
   const TAB_ROUTES = {
@@ -4096,6 +4375,7 @@
     library: "/library",
     services: "/services",
     hygiene: "/hygiene",
+    sync: "/sync",
     advanced: "/advanced"
   };
   let activeTab = "home";
@@ -4105,6 +4385,7 @@
     if (p === "/library") return "library";
     if (p === "/services") return "services";
     if (p === "/hygiene") return "hygiene";
+    if (p === "/sync") return "sync";
     if (p === "/advanced") return "advanced";
     // "/", "/home", and legacy "/v1/admin" all land on Home.
     return "home";
@@ -4253,6 +4534,13 @@ function selectTab(name, opts) {
       stopHygienePoll();
     }
     const push = !opts || opts.push !== false;
+    if (name === "sync" && typeof applySyncQueryParams === "function") {
+      if (opts && opts.syncQuery !== undefined) {
+        applySyncQueryParams(opts.syncQuery);
+      } else if (!push) {
+        applySyncQueryParams(location.search);
+      }
+    }
     FLOW_TABS.forEach((id) => {
       const tab = $("tab-" + id);
       const panel = $("panel-" + id);
@@ -4261,9 +4549,12 @@ function selectTab(name, opts) {
       panel.hidden = !on;
     });
     if (push) {
-      const path = pathForTab(name);
-      const current = location.pathname.replace(/\/+$/, "") || "/";
-      if (current !== path) history.pushState({ tab: name }, "", path);
+      let targetUrl = pathForTab(name);
+      if (name === "sync" && opts && opts.syncQuery !== undefined && opts.syncQuery) {
+        targetUrl += (opts.syncQuery.charAt(0) === "?" ? opts.syncQuery : "?" + opts.syncQuery);
+      }
+      const current = (location.pathname.replace(/\/+$/, "") || "/") + (location.search || "");
+      if (current !== targetUrl) history.pushState({ tab: name }, "", targetUrl);
     }
     if (name === "home") loadFlow();
     if (name === "library") {
@@ -4272,6 +4563,9 @@ function selectTab(name, opts) {
     }
     if (name === "hygiene" && typeof loadHygieneTab === "function") {
       loadHygieneTab();
+    }
+    if (name === "sync" && typeof loadSyncPage === "function") {
+      loadSyncPage();
     }
     if (name === "advanced") {
       loadCache();
@@ -6220,6 +6514,7 @@ function selectTab(name, opts) {
     renderHygieneNotices();
     renderHygieneFilters();
     renderHygieneOpportunities();
+    loadHygieneRecentOperations();
     maybeScheduleHygienePoll();
   }
 
@@ -6554,6 +6849,55 @@ function selectTab(name, opts) {
     if (saveBtn) saveBtn.classList.add("btn-primary");
   }
 
+  async function loadHygieneRecentOperations() {
+    const host = $("hygiene-recent-ops-list");
+    if (!host) return;
+    try {
+      const data = await api("/v1/admin/sync/operations?job_type=hygiene_check,hygiene_apply&limit=5");
+      const ops = (data && data.operations) || [];
+      if (!data || data.enabled === false) {
+        host.innerHTML = '<div class="meta">Sync operation log is disabled.</div>';
+        return;
+      }
+      if (!ops.length) {
+        host.innerHTML = '<div class="empty">No recent hygiene scans or applies recorded yet.</div>';
+        return;
+      }
+      host.innerHTML = ops.map((op) => {
+        const svc = op.service_label || op.service || "—";
+        const kind = op.kind_label ? syncCapitalizeLabel(op.kind_label) : (op.kind ? syncCapitalizeLabel(op.kind) : "");
+        const title = op.job_type_label || op.job_type || "";
+        const dryBadge = op.dry_run ? ' <span class="sync-dry-badge">dry run</span>' : "";
+        const eff = op.effect || "read";
+        let effLabel = "Read-only";
+        let effCls = "sync-effect-read";
+        if (eff === "delete") { effLabel = "Delete / merge"; effCls = "sync-effect-delete"; }
+        else if (eff === "write_delete") { effLabel = "Write & delete"; effCls = "sync-effect-write_delete"; }
+        else if (eff === "write") { effLabel = "Write"; effCls = "sync-effect-write"; }
+        const out = op.outcome || "succeeded";
+        let outCls = "badge-green";
+        let outLabel = "Succeeded";
+        if (out === "failed") { outCls = "badge-red"; outLabel = "Failed"; }
+        else if (out === "partial") { outCls = "badge-orange"; outLabel = "Partial"; }
+        else if (out === "canceled") { outCls = "badge-gray"; outLabel = "Canceled"; }
+        const when = op.finished_at ? new Date(op.finished_at).toLocaleString() : "—";
+        const detail = op.error || op.summary || "";
+        return '<div class="sync-hygiene-op-row">' +
+          '<span class="meta" title="' + escapeHTML(op.finished_at || "") + '">' + escapeHTML(when) + "</span>" +
+          "<strong>" + escapeHTML(svc) + "</strong>" +
+          (kind ? '<span class="badge badge-gray">' + escapeHTML(kind) + "</span>" : "") +
+          "<span>" + escapeHTML(title) + dryBadge + "</span>" +
+          '<span class="badge ' + effCls + '">' + escapeHTML(effLabel) + "</span>" +
+          (detail ? '<span class="meta" style="flex:1 1 180px">' + escapeHTML(detail) + "</span>" : "") +
+          '<span class="badge ' + outCls + '">' + escapeHTML(outLabel) + "</span>" +
+        "</div>";
+      }).join("");
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      host.innerHTML = '<div class="meta">Recent hygiene operation history is unavailable.</div>';
+    }
+  }
+
   // --- User-defined kind local files (issue #15) ---
   let udkBrowseTarget = null; // {kindId, sourceId} or {kindId, extraId}
 
@@ -6769,6 +7113,776 @@ function selectTab(name, opts) {
       $("clear-cache").disabled = false;
     }
   });
+
+  // --- Sync activity admin UI ---
+  const syncActivityState = {
+    window: "24h",
+    service: "",
+    kind: "",
+    jobType: "",
+    effect: "",
+    outcome: "",
+    offset: 0,
+    limit: 25,
+    liveJobType: "",
+    facets: null,
+    lastSummary: null,
+    lastQueue: null,
+  };
+
+  function syncJobTypeLabel(jt) {
+    const key = String(jt || "").trim();
+    if (!key) return "";
+    const known = {
+      ingest: "Ingest",
+      import_snapshot: "Import snapshot",
+      mirror: "Mirror",
+      converge: "Converge",
+      repair: "Repair",
+      freshness_check: "Freshness check",
+      canary: "Canary",
+      hygiene_check: "Hygiene check",
+      hygiene_apply: "Hygiene apply",
+      conflict_accept: "Conflict accept",
+      conflict_reject: "Conflict reject",
+      hygiene: "Hygiene",
+    };
+    if (known[key]) return known[key];
+    return key.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+
+  function syncEffectBadgeHTML(effect, dryRun) {
+    const dryBadge = dryRun ? '<span class="sync-dry-badge">dry run</span>' : "";
+    const eff = String(effect || "read");
+    if (eff === "delete") return '<span class="badge sync-effect-delete">Delete / merge</span>' + dryBadge;
+    if (eff === "write_delete") return '<span class="badge sync-effect-write_delete">Write &amp; delete</span>' + dryBadge;
+    if (eff === "write") return '<span class="badge sync-effect-write">Write</span>' + dryBadge;
+    return '<span class="badge sync-effect-read">Read-only</span>' + dryBadge;
+  }
+
+  function syncOutcomeBadgeHTML(outcome) {
+    const o = String(outcome || "succeeded");
+    if (o === "failed") return '<span class="badge badge-red">Failed</span>';
+    if (o === "partial") return '<span class="badge badge-orange">Partial</span>';
+    if (o === "canceled") return '<span class="badge badge-gray">Canceled</span>';
+    return '<span class="badge badge-green">Succeeded</span>';
+  }
+
+  function syncFormatCounts(counts) {
+    if (!counts) return "";
+    const parts = [];
+    if (counts.created > 0) parts.push(counts.created + " created");
+    if (counts.updated > 0) parts.push(counts.updated + " updated");
+    if (counts.deleted > 0) parts.push(counts.deleted + " deleted");
+    if (counts.merged > 0 && counts.merged !== counts.deleted) parts.push(counts.merged + " merged");
+    if (counts.renamed > 0) parts.push(counts.renamed + " renamed");
+    if (counts.skipped > 0) parts.push(counts.skipped + " skipped");
+    if (counts.failed > 0) parts.push(counts.failed + " failed");
+    return parts.join(" · ");
+  }
+
+  function syncFormatDuration(ms) {
+    const n = Number(ms) || 0;
+    if (n <= 0) return "—";
+    if (n < 1000) return n + "ms";
+    if (n < 60000) return (n / 1000).toFixed(1) + "s";
+    const mins = Math.floor(n / 60000);
+    const secs = Math.round((n % 60000) / 1000);
+    return mins + "m " + secs + "s";
+  }
+
+  function syncFormatWhen(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return escapeHTML(iso);
+    const now = Date.now();
+    const diffSec = Math.round((now - d.getTime()) / 1000);
+    let rel = "";
+    if (diffSec < 60 && diffSec >= -5) rel = "just now";
+    else if (diffSec < 3600 && diffSec >= 0) rel = Math.floor(diffSec / 60) + "m ago";
+    else if (diffSec < 86400 && diffSec >= 0) rel = Math.floor(diffSec / 3600) + "h ago";
+    else if (diffSec >= 86400 && diffSec < 86400 * 14) rel = Math.floor(diffSec / 86400) + "d ago";
+    const exact = d.toLocaleString();
+    return '<span title="' + escapeHTML(iso) + '">' + escapeHTML(rel || exact) + "</span>";
+  }
+
+  function syncBuildOpsQuery() {
+    const p = new URLSearchParams();
+    if (syncActivityState.window && syncActivityState.window !== "all") p.set("window", syncActivityState.window);
+    if (syncActivityState.service) p.set("service", syncActivityState.service);
+    if (syncActivityState.kind) p.set("kind", syncActivityState.kind);
+    if (syncActivityState.jobType) p.set("job_type", syncActivityState.jobType);
+    if (syncActivityState.effect) p.set("effect", syncActivityState.effect);
+    if (syncActivityState.outcome) p.set("outcome", syncActivityState.outcome);
+    p.set("limit", String(syncActivityState.limit));
+    if (syncActivityState.offset > 0) p.set("offset", String(syncActivityState.offset));
+    return p.toString();
+  }
+
+  function syncCapitalizeLabel(s) {
+    const str = String(s || "").trim();
+    if (!str) return "";
+    return str.charAt(0).toUpperCase() + str.slice(1);
+  }
+
+  function syncBuildURLSearch() {
+    const p = new URLSearchParams();
+    if (syncActivityState.service) p.set("service", syncActivityState.service);
+    if (syncActivityState.kind) p.set("kind", syncActivityState.kind);
+    if (syncActivityState.jobType) p.set("job_type", syncActivityState.jobType);
+    if (syncActivityState.effect) p.set("effect", syncActivityState.effect);
+    if (syncActivityState.outcome) p.set("outcome", syncActivityState.outcome);
+    if (syncActivityState.window && syncActivityState.window !== "24h") p.set("window", syncActivityState.window);
+    const s = p.toString().replace(/%2C/gi, ",");
+    return s ? "?" + s : "";
+  }
+
+  function applySyncQueryParams(searchStr) {
+    const p = new URLSearchParams(String(searchStr || "").replace(/^\?/, ""));
+    const eff = (p.get("effect") || "").trim().toLowerCase();
+    const out = (p.get("outcome") || "").trim().toLowerCase();
+    const win = (p.get("window") || "").trim().toLowerCase();
+    syncActivityState.service = (p.get("service") || "").trim();
+    syncActivityState.kind = (p.get("kind") || "").trim();
+    syncActivityState.jobType = (p.get("job_type") || "").trim();
+    syncActivityState.effect = ["read", "write", "delete", "write_delete", "mutating"].indexOf(eff) >= 0 ? eff : "";
+    syncActivityState.outcome = ["succeeded", "partial", "failed", "canceled"].indexOf(out) >= 0 ? out : "";
+    syncActivityState.window = ["24h", "7d", "30d", "all"].indexOf(win) >= 0 ? win : "24h";
+    syncActivityState.offset = 0;
+  }
+
+  function syncUpdateURL() {
+    if (activeTab !== "sync") return;
+    const target = "/sync" + syncBuildURLSearch();
+    const current = (location.pathname.replace(/\/+$/, "") || "/") + (location.search || "");
+    if (current !== target) {
+      history.replaceState({ tab: "sync" }, "", target);
+    }
+  }
+
+  function syncHasActiveFilters() {
+    return !!(syncActivityState.service || syncActivityState.kind ||
+      syncActivityState.jobType || syncActivityState.effect || syncActivityState.outcome);
+  }
+
+  function applySyncBadge(sum) {
+    const badge = $("sync-tab-badge");
+    if (!badge) return;
+    const failed = sum && sum.totals ? Number(sum.totals.failed) || 0 : 0;
+    if (failed > 0) {
+      badge.textContent = String(failed);
+      const label = failed + " failed sync " + (failed === 1 ? "operation" : "operations") + " in last 24h";
+      badge.title = label;
+      badge.setAttribute("aria-label", label);
+      badge.hidden = false;
+    } else {
+      badge.textContent = "";
+      badge.hidden = true;
+    }
+  }
+
+  function renderHomeSyncStrip(sum) {
+    const strip = $("home-sync-strip");
+    if (!strip) return;
+    if (!sum || sum.enabled === false) {
+      strip.innerHTML = '<span class="meta">Sync activity log disabled.</span>' +
+        '<div class="sync-strip-actions"><a class="btn" href="/sync">View sync activity →</a></div>';
+      return;
+    }
+    const t = sum.totals || {};
+    const reads = Number(t.read_only) || 0;
+    const writes = Number(t.writes) || 0;
+    const deletes = Number(t.deletes) || 0;
+    const failures = Number(t.failed) || 0;
+    const mutating = Number(t.mutating) || 0;
+    const q = sum.queue || {};
+    const qCounts = q.counts || {};
+    const qActive = (Number(qCounts.running) || 0) + (Number(qCounts.queued) || 0);
+    const failBadge = failures > 0
+      ? '<span class="badge badge-red">' + escapeHTML(String(failures)) + " " + (failures === 1 ? "failure" : "failures") + "</span>"
+      : '<span class="meta">0 failures</span>';
+    const mutBadge = mutating > 0
+      ? '<span class="badge badge-orange">' + escapeHTML(String(writes)) + " " + (writes === 1 ? "write" : "writes") +
+        ' · ' + escapeHTML(String(deletes)) + " " + (deletes === 1 ? "delete" : "deletes") + "</span>"
+      : '<span class="meta">0 external changes</span>';
+    const qHint = qActive > 0
+      ? '<span class="badge badge-blue">' + escapeHTML(String(qActive)) + " active in queue</span>"
+      : ((q.paused && q.paused.length) ? '<span class="badge badge-orange">Queue paused</span>' : "");
+    strip.innerHTML =
+      '<span><strong>Last 24h:</strong></span>' +
+      '<span class="sync-strip-stats">' +
+        '<span>' + escapeHTML(String(reads)) + " " + (reads === 1 ? "read" : "reads") + "</span>" +
+        '<span class="meta">·</span>' +
+        mutBadge +
+        '<span class="meta">·</span>' +
+        failBadge +
+        qHint +
+      "</span>" +
+      '<div class="sync-strip-actions">' +
+        '<a class="btn" href="/sync?effect=mutating" id="home-sync-mutating-link">External changes' + (mutating ? " (" + escapeHTML(String(mutating)) + ")" : "") + "</a>" +
+        '<a class="btn" href="/sync" id="home-sync-view-link">View sync activity →</a>' +
+      "</div>";
+  }
+
+  async function loadSyncBadgeAndHomeStrip() {
+    try {
+      const sum = await api("/v1/admin/sync/summary?window=24h");
+      applySyncBadge(sum);
+      renderHomeSyncStrip(sum);
+    } catch (err) {
+      if (err && err.status === 401) return;
+      const strip = $("home-sync-strip");
+      if (strip) strip.innerHTML = '<span class="meta">Sync activity summary unavailable.</span>';
+    }
+  }
+
+  function renderSyncSummaryCards(sum) {
+    const host = $("sync-summary-cards");
+    if (!host) return;
+    const notice = $("sync-store-notice");
+    if (notice) {
+      if (sum && sum.enabled === false) {
+        notice.hidden = false;
+        notice.textContent = "Sync operation store is disabled. Live queue controls and configured services still appear below.";
+      } else {
+        notice.hidden = true;
+        notice.textContent = "";
+      }
+    }
+    const t = (sum && sum.totals) || {};
+    const q = (sum && sum.queue) || {};
+    const qc = q.counts || {};
+    const mutating = Number(t.mutating) || 0;
+    const writes = Number(t.writes) || 0;
+    const deletes = Number(t.deletes) || 0;
+    const itemParts = [];
+    if (Number(t.created) > 0) itemParts.push(t.created + " created");
+    if (Number(t.updated) > 0) itemParts.push(t.updated + " updated");
+    if (Number(t.deleted) > 0) itemParts.push(t.deleted + " deleted");
+    if (Number(t.merged) > 0) itemParts.push(t.merged + " merged");
+    const itemLine = itemParts.length ? itemParts.join(" · ") : "No external item changes recorded";
+
+    const readOnly = Number(t.read_only) || 0;
+    const total = Number(t.total) || 0;
+    const succeeded = Number(t.succeeded) || 0;
+    const failed = Number(t.failed) || 0;
+    const partial = Number(t.partial) || 0;
+    const canceled = Number(t.canceled) || 0;
+
+    const running = Number(qc.running) || 0;
+    const queued = Number(qc.queued) || 0;
+    const paused = Number(qc.paused) || 0;
+    const qPaused = (q.paused && q.paused.length) > 0;
+    const qStateLabel = !q.enabled ? "Disabled"
+      : qPaused ? "Paused"
+      : running > 0 ? (running + " running")
+      : queued > 0 ? (queued + " queued")
+      : "Idle";
+    const qValClass = qPaused ? "val-orange" : running > 0 ? "val-green" : "";
+    const qSub = !q.enabled
+      ? "Sync queue disabled"
+      : (queued + " queued · " + running + " running · " + (q.workers || 0) + " " + ((q.workers || 0) === 1 ? "worker" : "workers") +
+        (paused ? " · " + paused + " paused" : ""));
+
+    host.innerHTML =
+      '<button type="button" class="sync-kpi-card sync-kpi-lead' + (mutating > 0 ? " has-mutations" : "") + '" data-sync-kpi="mutating">' +
+        '<span class="sync-kpi-label">External changes (writes &amp; deletes)</span>' +
+        '<span class="sync-kpi-value ' + (deletes > 0 ? "val-red" : (mutating > 0 ? "val-orange" : "")) + '">' + escapeHTML(String(mutating)) + "</span>" +
+        '<span class="sync-kpi-sub">' + escapeHTML(writes + " " + (writes === 1 ? "write" : "writes") + " · " + deletes + " " + (deletes === 1 ? "delete / merge" : "deletes / merges")) +
+          "<br>" + escapeHTML(itemLine) + "</span>" +
+      "</button>" +
+      '<button type="button" class="sync-kpi-card" data-sync-kpi="read">' +
+        '<span class="sync-kpi-label">Read-only syncs</span>' +
+        '<span class="sync-kpi-value">' + escapeHTML(String(readOnly)) + "</span>" +
+        '<span class="sync-kpi-sub">' + escapeHTML(total + " total operations · " + succeeded + " succeeded") + "</span>" +
+      "</button>" +
+      '<button type="button" class="sync-kpi-card sync-kpi-fail' + (failed > 0 ? " has-failures" : "") + '" data-sync-kpi="failed">' +
+        '<span class="sync-kpi-label">Failed operations</span>' +
+        '<span class="sync-kpi-value ' + (failed > 0 ? "val-red" : "") + '">' + escapeHTML(String(failed)) + "</span>" +
+        '<span class="sync-kpi-sub">' + escapeHTML(partial + " partial · " + canceled + " canceled") + "</span>" +
+      "</button>" +
+      '<div class="sync-kpi-card">' +
+        '<span class="sync-kpi-label">Sync queue</span>' +
+        '<span class="sync-kpi-value ' + qValClass + '">' + escapeHTML(qStateLabel) + "</span>" +
+        '<span class="sync-kpi-sub">' + escapeHTML(qSub) + "</span>" +
+      "</div>";
+
+    host.querySelectorAll("[data-sync-kpi]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const k = btn.getAttribute("data-sync-kpi");
+        syncActivityState.offset = 0;
+        if (k === "mutating") {
+          syncActivityState.effect = syncActivityState.effect === "mutating" ? "" : "mutating";
+          syncActivityState.outcome = "";
+        } else if (k === "read") {
+          syncActivityState.effect = syncActivityState.effect === "read" ? "" : "read";
+          syncActivityState.outcome = "";
+        } else if (k === "failed") {
+          syncActivityState.outcome = syncActivityState.outcome === "failed" ? "" : "failed";
+        }
+        syncUpdateURL();
+        loadSyncPage();
+      });
+    });
+  }
+
+  function renderSyncBreakdowns(sum) {
+    const host = $("sync-breakdowns");
+    if (!host) return;
+    const bySvc = (sum && sum.by_service) || [];
+    const byKind = (sum && sum.by_kind) || [];
+
+    const renderRows = (list, attrName) => {
+      if (!list.length) return '<div class="meta">No operations in this window.</div>';
+      return '<div class="sync-breakdown-list">' + list.map((g) => {
+        const c = g.counts || {};
+        const badges = [];
+        if (c.mutating > 0) badges.push('<span class="badge badge-orange">' + escapeHTML(String(c.mutating)) + " external</span>");
+        if (c.failed > 0) badges.push('<span class="badge badge-red">' + escapeHTML(String(c.failed)) + " failed</span>");
+        const key = g.key || "";
+        const rawLabel = g.label || key || "Unscoped";
+        const label = attrName === "sync-pick-kind" ? syncCapitalizeLabel(rawLabel) : rawLabel;
+        const clickable = key !== "";
+        const tag = clickable ? "button" : "div";
+        const attrs = clickable ? ' type="button" class="sync-breakdown-row" data-' + attrName + '="' + escapeHTML(key) + '"' : ' class="sync-breakdown-row"';
+        return "<" + tag + attrs + ">" +
+          "<strong>" + escapeHTML(label) + "</strong>" +
+          '<span class="meta">' + escapeHTML(String(c.total || 0)) + " " + ((c.total || 0) === 1 ? "op" : "ops") + "</span>" +
+          '<span class="grow"></span>' +
+          badges.join(" ") +
+        "</" + tag + ">";
+      }).join("") + "</div>";
+    };
+
+    host.innerHTML =
+      '<div class="sync-breakdown-card"><h3>By service</h3>' + renderRows(bySvc, "sync-pick-service") + "</div>" +
+      '<div class="sync-breakdown-card"><h3>By library kind</h3>' + renderRows(byKind, "sync-pick-kind") + "</div>";
+
+    host.querySelectorAll("[data-sync-pick-service]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const v = btn.getAttribute("data-sync-pick-service") || "";
+        syncActivityState.service = syncActivityState.service === v ? "" : v;
+        syncActivityState.offset = 0;
+        syncUpdateURL();
+        loadSyncPage();
+      });
+    });
+    host.querySelectorAll("[data-sync-pick-kind]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const v = btn.getAttribute("data-sync-pick-kind") || "";
+        syncActivityState.kind = syncActivityState.kind === v ? "" : v;
+        syncActivityState.offset = 0;
+        syncUpdateURL();
+        loadSyncPage();
+      });
+    });
+  }
+
+  function renderSyncRecentMutations(sum) {
+    const box = $("sync-recent-mutations");
+    if (!box) return;
+    const muts = (sum && sum.recent_mutations) || [];
+    if (!muts.length) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML =
+      '<h3>Recent external changes</h3>' +
+      '<div class="sync-mut-list">' +
+      muts.slice(0, 5).map((op) => {
+        const svc = op.service_label || op.service || "—";
+        const kind = op.kind_label ? syncCapitalizeLabel(op.kind_label) : (op.kind ? syncCapitalizeLabel(op.kind) : "");
+        const when = syncFormatWhen(op.finished_at);
+        const detail = [syncFormatCounts(op.counts), op.summary].filter(Boolean).join(" — ");
+        return '<div class="sync-mut-item">' +
+          '<span class="meta">' + when + "</span>" +
+          "<strong>" + escapeHTML(svc) + "</strong>" +
+          (kind ? '<span class="badge badge-gray">' + escapeHTML(kind) + "</span>" : "") +
+          "<span>" + escapeHTML(op.job_type_label || syncJobTypeLabel(op.job_type)) + "</span>" +
+          syncEffectBadgeHTML(op.effect, op.dry_run) +
+          '<span class="meta" style="flex:1 1 180px">' + escapeHTML(detail || "External change recorded") + "</span>" +
+          syncOutcomeBadgeHTML(op.outcome) +
+        "</div>";
+      }).join("") +
+      "</div>";
+  }
+
+  function syncPopulateSelect(id, allLabel, options, selectedValue) {
+    const sel = $(id);
+    if (!sel) return;
+    const list = options ? options.slice() : [];
+    if (selectedValue && !list.some((o) => o.id === selectedValue)) {
+      let lbl = selectedValue;
+      if (id === "sync-filter-job-type") {
+        lbl = selectedValue.split(",").map((s) => syncJobTypeLabel(s.trim())).filter(Boolean).join(" + ");
+      } else if (id === "sync-filter-kind") {
+        lbl = syncCapitalizeLabel(selectedValue);
+      }
+      list.push({ id: selectedValue, label: lbl, count: 0 });
+    }
+    sel.innerHTML = '<option value="">' + escapeHTML(allLabel) + "</option>" +
+      list.map((o) => {
+        const countSuffix = o.count > 0 ? " (" + o.count + ")" : "";
+        return '<option value="' + escapeHTML(o.id) + '"' + (o.id === selectedValue ? " selected" : "") + ">" +
+          escapeHTML((o.label || o.id) + countSuffix) + "</option>";
+      }).join("");
+    sel.value = selectedValue || "";
+  }
+
+  function renderSyncFilterControls(facets) {
+    document.querySelectorAll("[data-sync-window]").forEach((btn) => {
+      const on = (btn.getAttribute("data-sync-window") || "") === syncActivityState.window;
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    document.querySelectorAll("[data-sync-effect]").forEach((btn) => {
+      const on = (btn.getAttribute("data-sync-effect") || "") === syncActivityState.effect;
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    syncPopulateSelect("sync-filter-service", "All services", facets && facets.services, syncActivityState.service);
+    syncPopulateSelect("sync-filter-kind", "All kinds", facets && facets.kinds, syncActivityState.kind);
+    syncPopulateSelect("sync-filter-job-type", "All operations", facets && facets.job_types, syncActivityState.jobType);
+    const outSel = $("sync-filter-outcome");
+    if (outSel) outSel.value = syncActivityState.outcome || "";
+    const clearBtn = $("sync-clear-filters");
+    if (clearBtn) clearBtn.hidden = !syncHasActiveFilters();
+  }
+
+  function renderSyncOperationsTable(data) {
+    const body = $("sync-ops-body");
+    const meta = $("sync-ops-summary");
+    const pager = $("sync-ops-pager");
+    if (!body) return;
+    const ops = (data && data.operations) || [];
+    const total = (data && typeof data.total === "number") ? data.total : ops.length;
+    const offset = (data && typeof data.offset === "number") ? data.offset : syncActivityState.offset;
+
+    if (data && data.facets) {
+      syncActivityState.facets = data.facets;
+    }
+    renderSyncFilterControls(syncActivityState.facets);
+
+    if (meta) {
+      if (!data || data.enabled === false) {
+        meta.textContent = "Sync operation store disabled.";
+      } else if (total === 0) {
+        meta.textContent = syncHasActiveFilters()
+          ? "No sync operations match the active filters."
+          : "No sync operations recorded in this window yet.";
+      } else {
+        const start = offset + 1;
+        const end = offset + ops.length;
+        meta.textContent = "Showing " + start + "–" + end + " of " + total + " sync " + (total === 1 ? "operation" : "operations");
+      }
+    }
+
+    if (!ops.length) {
+      body.innerHTML = '<tr><td colspan="8" class="muted-num">' +
+        escapeHTML(syncHasActiveFilters() ? "No sync operations match the current filters." : "No sync operations recorded yet.") +
+        "</td></tr>";
+      if (pager) { pager.hidden = true; pager.innerHTML = ""; }
+      return;
+    }
+
+    body.innerHTML = ops.map((op) => {
+      const when = syncFormatWhen(op.finished_at || op.started_at);
+      const svcLabel = op.service_label || op.service || "—";
+      const srcHint = op.source_service ? '<div class="meta">from ' + escapeHTML(op.source_service) + "</div>" : "";
+      const kindLabel = op.kind_label || op.kind || "—";
+      const opLabel = op.job_type_label || syncJobTypeLabel(op.job_type);
+      const checkHint = op.check_id ? '<div class="meta">' + escapeHTML(op.check_id) + "</div>" : "";
+      const effectHTML = syncEffectBadgeHTML(op.effect, op.dry_run);
+      const countsText = syncFormatCounts(op.counts);
+      const summaryText = op.summary || "";
+      const changedLines = [];
+      if (countsText) changedLines.push("<div>" + escapeHTML(countsText) + "</div>");
+      if (summaryText && summaryText !== countsText) changedLines.push('<div class="meta">' + escapeHTML(summaryText) + "</div>");
+      if (!changedLines.length) changedLines.push('<span class="muted-num">—</span>');
+      const dur = syncFormatDuration(op.duration_ms);
+      const errBlock = op.error
+        ? '<div class="meta" style="color:#ffb1ad" title="' + escapeHTML(op.error) + '">' + escapeHTML(op.error) + "</div>"
+        : "";
+      return "<tr>" +
+        '<td class="muted-num">' + when + "</td>" +
+        "<td><strong>" + escapeHTML(svcLabel) + "</strong>" + srcHint + "</td>" +
+        "<td>" + escapeHTML(kindLabel) + "</td>" +
+        "<td>" + escapeHTML(opLabel) + (op.dry_run ? '<span class="sync-dry-badge">dry run</span>' : "") + checkHint + "</td>" +
+        "<td>" + effectHTML + "</td>" +
+        "<td>" + changedLines.join("") + "</td>" +
+        '<td class="num muted-num">' + escapeHTML(dur) + "</td>" +
+        "<td>" + syncOutcomeBadgeHTML(op.outcome) + errBlock + "</td>" +
+      "</tr>";
+    }).join("");
+
+    if (pager) {
+      const limit = (data && data.limit) || syncActivityState.limit;
+      const pageNum = Math.floor(offset / Math.max(1, limit)) + 1;
+      const totalPages = Math.max(1, Math.ceil(total / Math.max(1, limit)));
+      if (totalPages <= 1) {
+        pager.hidden = true;
+        pager.innerHTML = "";
+      } else {
+        pager.hidden = false;
+        pager.innerHTML =
+          '<span class="meta">Page ' + pageNum + " of " + totalPages + "</span>" +
+          '<div class="pager-controls">' +
+            '<button class="btn" id="sync-ops-prev" type="button"' + (offset <= 0 ? " disabled" : "") + ">Previous</button>" +
+            '<button class="btn" id="sync-ops-next" type="button"' + (data && data.has_more ? "" : " disabled") + ">Next</button>" +
+          "</div>";
+        const prevBtn = $("sync-ops-prev");
+        const nextBtn = $("sync-ops-next");
+        if (prevBtn) prevBtn.addEventListener("click", () => {
+          syncActivityState.offset = Math.max(0, offset - limit);
+          loadSyncOperationsOnly();
+        });
+        if (nextBtn) nextBtn.addEventListener("click", () => {
+          syncActivityState.offset = offset + limit;
+          loadSyncOperationsOnly();
+        });
+      }
+    }
+  }
+
+  function renderSyncLiveJobFilter(data) {
+    const host = $("sync-live-job-filter");
+    if (!host) return;
+    const seen = { "": true };
+    const types = [];
+    const addType = (jt) => {
+      const k = String(jt || "").trim();
+      if (!k || seen[k]) return;
+      seen[k] = true;
+      types.push(k);
+    };
+    if (data && data.by_job_type) {
+      Object.keys(data.by_job_type).forEach(addType);
+    }
+    if (syncActivityState.facets && syncActivityState.facets.job_types) {
+      syncActivityState.facets.job_types.forEach((jt) => addType(jt.id));
+    }
+    types.sort();
+    if (syncActivityState.liveJobType && !seen[syncActivityState.liveJobType]) {
+      addType(syncActivityState.liveJobType);
+    }
+    host.innerHTML =
+      '<button type="button" class="kind-btn" data-sync-live-type="" aria-pressed="' + (!syncActivityState.liveJobType ? "true" : "false") + '">All</button>' +
+      types.map((jt) => {
+        const on = syncActivityState.liveJobType === jt;
+        return '<button type="button" class="kind-btn" data-sync-live-type="' + escapeHTML(jt) + '" aria-pressed="' + (on ? "true" : "false") + '">' +
+          escapeHTML(syncJobTypeLabel(jt)) + "</button>";
+      }).join("");
+    host.querySelectorAll("[data-sync-live-type]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        syncActivityState.liveJobType = btn.getAttribute("data-sync-live-type") || "";
+        loadSyncLiveQueueOnly();
+      });
+    });
+  }
+
+  function renderSyncPageQueue(data) {
+    const body = $("sync-page-queue-body");
+    const summaryEl = $("sync-page-queue-summary");
+    const pauseBtn = $("sync-page-pause-toggle");
+    syncActivityState.lastQueue = data || {};
+    renderSyncLiveJobFilter(data || {});
+    if (summaryEl) {
+      if (!data || data.enabled === false) {
+        summaryEl.textContent = "Sync queue disabled. Request-driven syncs still work.";
+      } else {
+        const c = data.counts || {};
+        const parts = ["queued", "running", "succeeded", "failed", "canceled", "paused"]
+          .filter((k) => c[k])
+          .map((k) => c[k] + " " + k);
+        let text = parts.length ? parts.join(" · ") : "Queue is empty.";
+        const paused = data.paused || [];
+        if (paused.length) text += " · paused: " + paused.join(", ");
+        summaryEl.textContent = text;
+      }
+    }
+    if (pauseBtn) {
+      const paused = (data && data.paused) || [];
+      pauseBtn.textContent = paused.indexOf("global") >= 0 ? "Resume queue" : "Pause queue";
+      pauseBtn.disabled = !(data && data.enabled);
+    }
+    if (body) {
+      let jobs = (data && data.jobs) || [];
+      if (syncActivityState.liveJobType) {
+        jobs = jobs.filter((j) => j && j.job_type === syncActivityState.liveJobType);
+      }
+      if (!jobs.length) {
+        body.innerHTML = '<tr><td colspan="9" class="muted-num">No sync jobs' +
+          (syncActivityState.liveJobType ? " of this type" : "") + ".</td></tr>";
+      } else {
+        body.innerHTML = jobs.map((job) => {
+          const stateLabel = escapeHTML(job.state);
+          const err = job.last_error
+            ? '<span class="muted-num" title="' + escapeHTML(job.last_error) + '">' +
+              escapeHtml(job.last_error_class || "error") + "</span>"
+            : "";
+          const next = job.next_run_at && job.state === "queued"
+            ? escapeHTML(job.next_run_at.replace("T", " ").replace(/\.\d+Z$/, "Z"))
+            : "";
+          return "<tr>" +
+            "<td>" + escapeHTML(job.kind || "—") + "</td>" +
+            "<td>" + escapeHTML(syncJobTypeLabel(job.job_type)) + "</td>" +
+            "<td>" + escapeHTML(job.service || "—") + "</td>" +
+            "<td>" + stateLabel + "</td>" +
+            '<td class="num muted-num">' + escapeHTML(job.attempts) + "/" + escapeHTML(job.max_attempts) + "</td>" +
+            '<td class="muted-num">' + escapeHTML(syncProgressText(job)) + "</td>" +
+            '<td class="muted-num">' + next + "</td>" +
+            "<td>" + err + "</td>" +
+            "<td>" + (job.state === "queued" || job.state === "running"
+              ? '<button class="btn" data-sync-page-cancel="' + escapeHTML(job.id) + '" type="button">Cancel</button>'
+              : "") + "</td>" +
+          "</tr>";
+        }).join("");
+        body.querySelectorAll("[data-sync-page-cancel]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            try {
+              await api("/v1/admin/sync/" + encodeURIComponent(btn.getAttribute("data-sync-page-cancel")) + "/cancel", { method: "POST" });
+              loadSyncPage();
+            } catch (err) {
+              if (err && err.status === 401) { showAuthGate(true); return; }
+              alert((err && err.message) || "Failed to cancel sync job");
+            }
+          });
+        });
+      }
+    }
+
+    // Schedules
+    const schedBody = $("sync-page-schedules-body");
+    const schedules = (data && data.schedules) || [];
+    if (schedBody) {
+      if (!schedules.length) {
+        schedBody.innerHTML = '<tr><td colspan="7" class="muted-num">No schedules configured.</td></tr>';
+      } else {
+        schedBody.innerHTML = schedules.map((sc) => {
+          const every = sc.every_seconds >= 3600
+            ? (sc.every_seconds / 3600) + " h"
+            : Math.max(1, Math.round(sc.every_seconds / 60)) + " min";
+          const next = sc.enabled
+            ? escapeHTML((sc.next_run_at || "").replace("T", " ").replace(/\.\d+Z$/, "Z"))
+            : "paused";
+          return "<tr>" +
+            "<td>" + escapeHTML(sc.name || syncJobTypeLabel(sc.job_type)) + "</td>" +
+            "<td>" + escapeHTML(sc.kind || "—") + "</td>" +
+            "<td>" + escapeHTML(syncJobTypeLabel(sc.job_type)) + "</td>" +
+            '<td class="num muted-num">' + escapeHTML(every) + "</td>" +
+            '<td class="muted-num">' + next + "</td>" +
+            "<td>" + (sc.enabled ? "yes" : "no") + "</td>" +
+            '<td><button class="btn" data-sync-page-schedule="' + escapeHTML(sc.id) + '" data-to="' +
+              (sc.enabled ? "disable" : "enable") + '" type="button">' +
+              (sc.enabled ? "Pause" : "Resume") + "</button></td>" +
+          "</tr>";
+        }).join("");
+        schedBody.querySelectorAll("[data-sync-page-schedule]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            try {
+              await api("/v1/admin/sync/schedules/" + btn.getAttribute("data-sync-page-schedule") + "/" + btn.getAttribute("data-to"), { method: "POST" });
+              loadSyncLiveQueueOnly();
+            } catch (err) {
+              if (err && err.status === 401) { showAuthGate(true); return; }
+              alert((err && err.message) || "Failed to update schedule");
+            }
+          });
+        });
+      }
+    }
+
+    // Freshness
+    const freshBody = $("sync-page-freshness-body");
+    const freshness = (data && data.freshness) || [];
+    if (freshBody) {
+      if (!freshness.length) {
+        freshBody.innerHTML = '<tr><td colspan="7" class="muted-num">No copies recorded yet.</td></tr>';
+      } else {
+        freshBody.innerHTML = freshness.map((f) => {
+          const checked = f.unchecked
+            ? f.unchecked + " unchecked"
+            : (f.last_checked_at ? "all checked" : "none checked");
+          return "<tr>" +
+            "<td>" + escapeHTML(f.kind) + "</td>" +
+            '<td class="num muted-num">' + escapeHTML(f.in_sync) + "</td>" +
+            "<td>" + (f.stale ? '<span class="warn">' + escapeHTML(f.stale) + "</span>" : "0") + "</td>" +
+            "<td>" + (f.missing ? '<span class="error-box" style="padding:0 .35rem">' + escapeHTML(f.missing) + "</span>" : "0") + "</td>" +
+            '<td class="muted-num">' + escapeHTML(checked) + "</td>" +
+            '<td class="num muted-num">' + escapeHTML(f.total) + "</td>" +
+            '<td class="muted-num">' + escapeHTML((f.last_checked_at || "—").replace("T", " ").replace(/\.\d+Z$/, "Z")) + "</td>" +
+          "</tr>";
+        }).join("");
+      }
+    }
+  }
+
+  async function loadSyncOperationsOnly() {
+    const body = $("sync-ops-body");
+    if (body && !body.querySelector("tr td.muted-num")) {
+      body.innerHTML = '<tr><td colspan="8" class="muted-num">Loading…</td></tr>';
+    }
+    try {
+      const opsData = await api("/v1/admin/sync/operations?" + syncBuildOpsQuery());
+      renderSyncOperationsTable(opsData || {});
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      if (body) body.innerHTML = '<tr><td colspan="8"><div class="error-box">' + escapeHTML((err && err.message) || "Failed to load sync operations") + "</div></td></tr>";
+    }
+  }
+
+  async function loadSyncLiveQueueOnly() {
+    try {
+      const q = syncActivityState.liveJobType ? ("/v1/admin/sync?job_type=" + encodeURIComponent(syncActivityState.liveJobType)) : "/v1/admin/sync";
+      const qData = await api(q);
+      renderSyncPageQueue(qData || {});
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      const body = $("sync-page-queue-body");
+      if (body) body.innerHTML = '<tr><td colspan="9"><div class="error-box">' + escapeHTML((err && err.message) || "Failed to load sync queue") + "</div></td></tr>";
+    }
+  }
+
+  async function loadSyncPage() {
+    const summaryCards = $("sync-summary-cards");
+    const opsBody = $("sync-ops-body");
+    if (summaryCards && !summaryCards.innerHTML) {
+      summaryCards.innerHTML = '<div class="empty" style="grid-column:1/-1">Loading sync activity summary…</div>';
+    }
+    if (opsBody && !opsBody.querySelector("tr td")) {
+      opsBody.innerHTML = '<tr><td colspan="8" class="muted-num">Loading sync operations…</td></tr>';
+    }
+    renderSyncFilterControls(syncActivityState.facets);
+    syncUpdateURL();
+
+    const sumParams = new URLSearchParams();
+    sumParams.set("window", syncActivityState.window || "24h");
+    if (syncActivityState.service) sumParams.set("service", syncActivityState.service);
+    if (syncActivityState.kind) sumParams.set("kind", syncActivityState.kind);
+
+    try {
+      const [sumData, opsData, qData] = await Promise.all([
+        api("/v1/admin/sync/summary?" + sumParams.toString()),
+        api("/v1/admin/sync/operations?" + syncBuildOpsQuery()),
+        api(syncActivityState.liveJobType ? ("/v1/admin/sync?job_type=" + encodeURIComponent(syncActivityState.liveJobType)) : "/v1/admin/sync"),
+      ]);
+      syncActivityState.lastSummary = sumData || {};
+      applySyncBadge(sumData);
+      renderHomeSyncStrip(sumData);
+      renderSyncSummaryCards(sumData || {});
+      renderSyncBreakdowns(sumData || {});
+      renderSyncRecentMutations(sumData || {});
+      renderSyncOperationsTable(opsData || {});
+      renderSyncPageQueue(qData || {});
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      if (summaryCards) {
+        summaryCards.innerHTML = '<div class="error-box" style="grid-column:1/-1">' + escapeHTML((err && err.message) || "Failed to load sync activity") + "</div>";
+      }
+      if (opsBody) {
+        opsBody.innerHTML = '<tr><td colspan="8"><div class="error-box">' + escapeHTML((err && err.message) || "Failed to load sync operations") + "</div></td></tr>";
+      }
+    }
+  }
 
   async function startPhotoPick(serviceId) {
     const btn = document.querySelector('button.photo-pick[data-service="' + serviceId + '"]');
@@ -7066,6 +8180,125 @@ function selectTab(name, opts) {
 
   const hygieneRefreshAllBtn = $("hygiene-refresh-all");
   if (hygieneRefreshAllBtn) hygieneRefreshAllBtn.addEventListener("click", () => loadHygieneTab());
+
+  // Sync activity page controls and in-SPA /sync?query link navigation
+  const syncRefreshBtn = $("sync-activity-refresh");
+  if (syncRefreshBtn) syncRefreshBtn.addEventListener("click", () => loadSyncPage());
+
+  document.querySelectorAll("[data-sync-window]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      syncActivityState.window = btn.getAttribute("data-sync-window") || "24h";
+      syncActivityState.offset = 0;
+      syncUpdateURL();
+      loadSyncPage();
+    });
+  });
+
+  document.querySelectorAll("[data-sync-effect]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      syncActivityState.effect = btn.getAttribute("data-sync-effect") || "";
+      syncActivityState.offset = 0;
+      syncUpdateURL();
+      loadSyncOperationsOnly();
+      renderSyncFilterControls(syncActivityState.facets);
+    });
+  });
+
+  const syncSvcSel = $("sync-filter-service");
+  if (syncSvcSel) syncSvcSel.addEventListener("change", () => {
+    syncActivityState.service = syncSvcSel.value || "";
+    syncActivityState.offset = 0;
+    syncUpdateURL();
+    loadSyncPage();
+  });
+
+  const syncKindSel = $("sync-filter-kind");
+  if (syncKindSel) syncKindSel.addEventListener("change", () => {
+    syncActivityState.kind = syncKindSel.value || "";
+    syncActivityState.offset = 0;
+    syncUpdateURL();
+    loadSyncPage();
+  });
+
+  const syncJobTypeSel = $("sync-filter-job-type");
+  if (syncJobTypeSel) syncJobTypeSel.addEventListener("change", () => {
+    syncActivityState.jobType = syncJobTypeSel.value || "";
+    syncActivityState.offset = 0;
+    syncUpdateURL();
+    loadSyncOperationsOnly();
+    renderSyncFilterControls(syncActivityState.facets);
+  });
+
+  const syncOutcomeSel = $("sync-filter-outcome");
+  if (syncOutcomeSel) syncOutcomeSel.addEventListener("change", () => {
+    syncActivityState.outcome = syncOutcomeSel.value || "";
+    syncActivityState.offset = 0;
+    syncUpdateURL();
+    loadSyncOperationsOnly();
+    renderSyncFilterControls(syncActivityState.facets);
+  });
+
+  const syncClearBtn = $("sync-clear-filters");
+  if (syncClearBtn) syncClearBtn.addEventListener("click", () => {
+    syncActivityState.service = "";
+    syncActivityState.kind = "";
+    syncActivityState.jobType = "";
+    syncActivityState.effect = "";
+    syncActivityState.outcome = "";
+    syncActivityState.offset = 0;
+    syncUpdateURL();
+    loadSyncPage();
+  });
+
+  const syncPageQueueRefreshBtn = $("sync-page-queue-refresh");
+  if (syncPageQueueRefreshBtn) syncPageQueueRefreshBtn.addEventListener("click", () => loadSyncLiveQueueOnly());
+
+  const syncPagePauseBtn = $("sync-page-pause-toggle");
+  if (syncPagePauseBtn) syncPagePauseBtn.addEventListener("click", async () => {
+    try {
+      const paused = (syncActivityState.lastQueue && syncActivityState.lastQueue.paused) || [];
+      const isGlobal = paused.indexOf("global") >= 0;
+      const endpoint = isGlobal ? "/v1/admin/sync/resume" : "/v1/admin/sync/pause";
+      await api(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      loadSyncPage();
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      alert((err && err.message) || "Failed to toggle sync queue pause");
+    }
+  });
+
+  const syncPageMailBtn = $("sync-page-mail-now");
+  if (syncPageMailBtn) syncPageMailBtn.addEventListener("click", async () => {
+    syncPageMailBtn.disabled = true;
+    try {
+      await api("/v1/admin/mail/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      loadSyncPage();
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      alert((err && err.message) || "Failed to run mail sync");
+    } finally {
+      syncPageMailBtn.disabled = false;
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    const link = e.target && e.target.closest ? e.target.closest('a[href^="/sync"]') : null;
+    if (!link) return;
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    const href = link.getAttribute("href") || "/sync";
+    const qIdx = href.indexOf("?");
+    const query = qIdx >= 0 ? href.slice(qIdx) : "";
+    selectTab("sync", { push: true, syncQuery: query });
+  });
 
   const hygieneOppsRefreshBtn = $("hygiene-opportunities-refresh");
   if (hygieneOppsRefreshBtn) hygieneOppsRefreshBtn.addEventListener("click", () => {

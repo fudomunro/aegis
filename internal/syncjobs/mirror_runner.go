@@ -232,20 +232,51 @@ func (r *mirrorRunner) step(p mirrorJobPayload, done bool) SyncStep {
 	if p.Kind == "" {
 		p.Kind = r.kind
 	}
+	eff := shared.SyncEffectWrite
+	if p.DryRun {
+		eff = shared.SyncEffectRead
+	}
+	var counts shared.SyncOperationCounts
+	extra := map[string]any{
+		"kind":           p.Kind,
+		"source_service": p.SourceService,
+		"target_service": p.TargetService,
+		"target_id":      p.TargetID,
+		"planned":        p.Planned,
+		"copied":         p.Copied,
+		"skipped":        p.Skipped,
+		"repair":         p.Force,
+		"dry_run":        p.DryRun,
+		"source_total":   p.SourceTotal,
+		"effect":         eff,
+		"examined":       p.Planned,
+		"created":        0,
+	}
+	if p.DryRun {
+		counts = shared.SyncOperationCounts{
+			Examined: p.Planned,
+			Skipped:  p.Skipped,
+		}
+		if p.Planned > 0 {
+			counts.Extra = map[string]int{"would_copy": p.Planned}
+			extra["would_copy"] = p.Planned
+		}
+	} else {
+		counts = shared.SyncOperationCounts{
+			Examined: p.Planned,
+			Created:  p.Copied,
+			Skipped:  p.Skipped,
+		}
+		extra["created"] = p.Copied
+	}
 	s := SyncStep{
-		Done: done,
-		Progress: map[string]any{
-			"kind":           p.Kind,
-			"source_service": p.SourceService,
-			"target_service": p.TargetService,
-			"target_id":      p.TargetID,
-			"planned":        p.Planned,
-			"copied":         p.Copied,
-			"skipped":        p.Skipped,
-			"repair":         p.Force,
-			"dry_run":        p.DryRun,
-			"source_total":   p.SourceTotal,
-		},
+		Done:          done,
+		Effect:        eff,
+		DryRun:        p.DryRun,
+		SourceService: p.SourceService,
+		TargetService: p.TargetService,
+		Counts:        &counts,
+		Progress:      extra,
 	}
 	if b, err := json.Marshal(p); err == nil {
 		s.Payload = b

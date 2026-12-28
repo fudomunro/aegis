@@ -65,13 +65,15 @@ Config keys stay `services`, `connections`, `connector` is code-only.
 
 ### Which “sync” is which
 
-Five different things wear the word “sync” around here. Keep them apart:
+Keep the distinct sync concepts apart:
 
 | Word | Means | Notes |
 |------|-------|-------|
 | **Sync relationship** | The durable per-(connection, Kind) pairing | What connecting data establishes; stored with the connection |
-| **Sync job** | One durable queue unit of data-movement work | The executor, not the relationship |
-| **Sync maintenance** | The connector-reliability self-repair loop | Not data-movement policy |
+| **Sync job** | One durable queue unit of data-movement work | The mutable executor row (`sync_jobs`), not the relationship or execution history |
+| **Sync operation** | One durable, append-only recorded execution (or per-target fan-out leg) of sync work | Stored in `sync_operations` (30-day default retention); records upstream effect (`read`, `write`, `delete`, `write_delete`), outcome, bounded mutation counts, and redacted summary. Distinct from a **sync job** (mutable queue row) and the **audit log** (redacted security/access trail) |
+| **Sync activity** | The admin-visible history and rolled-up **sync activity summary** of recent **sync operations** over a time window (`24h` / `7d` / `30d`) | Admin-only (`/sync`, `GET /v1/admin/sync/operations`, `GET /v1/admin/sync/summary`), separating read-only runs from external writes and deletes. Distinct from **sync maintenance** (external connector-reliability loop) and agent access topology |
+| **Sync maintenance** | The connector-reliability self-repair loop | Not data-movement policy or per-execution history |
 | **`sync_mode`** | Copy-ledger row marker (`full` / `optimistic`) | A field name, not a concept |
 | **Mirror** | The queued explicit copy between two services (job types `mirror` / `repair`) | Retired: the one-shot `POST /v1/library/mirror` API; consistency retires into sync relationships — do not extend the pairwise copy |
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/fudomunro/aegis/internal/core/copies"
@@ -51,6 +52,7 @@ type SyncEnqueueRequest struct {
 	Kind      string         `json:"kind"`
 	JobType   string         `json:"job_type"`
 	Service   string         `json:"service,omitempty"`
+	Trigger   string         `json:"trigger,omitempty"`
 	EntityKey string         `json:"entity_key,omitempty"`
 	Payload   map[string]any `json:"payload,omitempty"`
 }
@@ -59,7 +61,7 @@ type SyncEnqueueRequest struct {
 func (h *Handlers) HandleAdminSync(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		h.writeSyncStatus(w)
+		h.writeSyncStatus(w, r)
 	case http.MethodPost:
 		h.handleSyncEnqueue(w, r)
 	default:
@@ -67,7 +69,7 @@ func (h *Handlers) HandleAdminSync(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handlers) writeSyncStatus(w http.ResponseWriter) {
+func (h *Handlers) writeSyncStatus(w http.ResponseWriter, r *http.Request) {
 	store := h.SyncJobs
 	status := SyncStatus{
 		Enabled: store != nil && store.Enabled(),
@@ -79,7 +81,7 @@ func (h *Handlers) writeSyncStatus(w http.ResponseWriter) {
 	if store != nil {
 		status.StorePath = store.Path()
 		status.Counts = store.Counts("", "")
-		status.Jobs = store.List(syncjobs.SyncFilter{Limit: 50})
+		status.Jobs = store.List(syncQueueFilterFromQuery(r))
 		// Global breakdown from the whole table, matching Counts — not the
 		// recent-job window, which would under-report quiet kinds.
 		if b := store.Breakdown(); len(b.ByKind) > 0 {
@@ -100,6 +102,27 @@ func (h *Handlers) writeSyncStatus(w http.ResponseWriter) {
 		status.Kinds = h.SyncRunners.Kinds()
 	}
 	shared.WriteJSON(w, status)
+}
+
+func syncQueueFilterFromQuery(r *http.Request) syncjobs.SyncFilter {
+	f := syncjobs.SyncFilter{Limit: 50}
+	if r == nil || r.URL == nil {
+		return f
+	}
+	q := r.URL.Query()
+	f.Kind = strings.TrimSpace(q.Get("kind"))
+	f.JobType = strings.TrimSpace(q.Get("job_type"))
+	f.Service = strings.TrimSpace(q.Get("service"))
+	f.State = strings.TrimSpace(q.Get("state"))
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			if n > 200 {
+				n = 200
+			}
+			f.Limit = n
+		}
+	}
+	return f
 }
 
 // HandleAdminSyncPause holds work for a scope: POST /v1/admin/sync/pause
@@ -257,8 +280,15 @@ func (h *Handlers) handleSyncEnqueue(w http.ResponseWriter, r *http.Request) {
 		// not stack duplicate ingest runs.
 		entityKey = strings.TrimSpace(req.Service)
 	}
-	job, err := h.SyncJobs.Enqueue(syncjobs.NewSyncEnqueue(
-		req.Kind, req.JobType, req.Service, entityKey, req.Payload))
+	enq := syncjobs.NewSyncEnqueue(req.Kind, req.JobType, req.Service, entityKey, req.Payload)
+	if trig := strings.TrimSpace(req.Trigger); trig != "" && shared.IsValidSyncTrigger(trig) {
+		enq.Trigger = shared.NormalizeSyncTrigger(trig)
+	} else if req.JobType == syncjobs.SyncJobTypeIngest {
+		enq.Trigger = shared.SyncTriggerSyncNow
+	} else {
+		enq.Trigger = shared.SyncTriggerManual
+	}
+	job, err := h.SyncJobs.Enqueue(enq)
 	if err != nil {
 		shared.WriteJSONError(w, http.StatusInternalServerError, "failed to enqueue sync job")
 		return
@@ -286,7 +316,7 @@ func (h *Handlers) HandleAdminSyncCancel(w http.ResponseWriter, r *http.Request)
 		shared.WriteJSONError(w, http.StatusBadRequest, "job id required")
 		return
 	}
-	job, err := h.SyncJobs.Cancel(id)
+	job, opRecorded, err := h.SyncJobs.CancelJobWithOpInfo(id)
 	if errors.Is(err, syncjobs.ErrSyncJobNotFound) {
 		shared.WriteJSONError(w, http.StatusNotFound, "unknown sync job")
 		return
@@ -297,8 +327,9 @@ func (h *Handlers) HandleAdminSyncCancel(w http.ResponseWriter, r *http.Request)
 	}
 	// Stop the in-flight step too — parking the row alone would let a runner
 	// keep working on work the operator just cancelled.
-	if h.SyncWorker != nil {
-		h.SyncWorker.CancelJob(id)
+	inFlight := h.SyncWorker != nil && h.SyncWorker.CancelJob(id)
+	if !opRecorded && !inFlight && job.State == syncjobs.SyncJobCanceled {
+		h.SyncJobs.RecordCanceledOperation(job)
 	}
 	// Restore an in-progress opportunity back to pending only for an explicit
 	// durable cancellation of its active hygiene_apply job. Worker shutdown and

@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/core/copies"
 	"github.com/fudomunro/aegis/internal/kinds"
 	"github.com/fudomunro/aegis/internal/library"
+	"github.com/fudomunro/aegis/internal/shared"
 )
 
 // Converge job runners (issue #365, kind-owned plans since issue #382):
@@ -82,6 +85,27 @@ type convergeJobPayload struct {
 	Matched       int `json:"matched,omitempty"`
 	Created       int `json:"created,omitempty"`
 	WouldConflict int `json:"would_conflict,omitempty"`
+
+	// Per-target counters reset each time a fan-out target completes so each
+	// member emits its own concrete sync operation record (issue #443).
+	TargetPlanned       int `json:"target_planned,omitempty"`
+	TargetCopied        int `json:"target_copied,omitempty"`
+	TargetSkipped       int `json:"target_skipped,omitempty"`
+	TargetConflicts     int `json:"target_conflicts,omitempty"`
+	TargetMatched       int `json:"target_matched,omitempty"`
+	TargetCreated       int `json:"target_created,omitempty"`
+	TargetWouldConflict int `json:"target_would_conflict,omitempty"`
+	TargetOpsEmitted    int `json:"target_ops_emitted,omitempty"`
+}
+
+func (p *convergeJobPayload) resetTargetCounters() {
+	p.TargetPlanned = 0
+	p.TargetCopied = 0
+	p.TargetSkipped = 0
+	p.TargetConflicts = 0
+	p.TargetMatched = 0
+	p.TargetCreated = 0
+	p.TargetWouldConflict = 0
 }
 
 // resetPlaylistChain clears the in-flight source so the next step picks
@@ -157,26 +181,52 @@ func (r *convergeRunner) Run(ctx context.Context, job SyncJob) (SyncStep, error)
 			return SyncStep{}, err
 		}
 		if note != "" {
-			return r.step(p, "", true, note), nil
+			st := r.step(p, "", true, note)
+			st.Effect = shared.SyncEffectRead
+			st.DryRun = p.DryRun
+			st.TargetService = p.SourceService
+			st.Summary = note
+			return st, nil
 		}
 	}
 	if p.Index >= len(p.Targets) {
-		return r.step(p, "", true, ""), nil
+		st := r.step(p, "", true, "")
+		st.DryRun = p.DryRun
+		if p.TargetOpsEmitted > 0 {
+			st.SuppressJobOp = true
+		} else {
+			st.Effect = shared.SyncEffectRead
+		}
+		return st, nil
 	}
 	target := p.Targets[p.Index]
 
 	// Background sync runs at owner tier: no request key is in play.
 	if err := s.Mirror.RequireMirrorWritable(s.Host.OwnerGrants(), target, p.Kind); err != nil {
-		return SyncStep{}, fmt.Errorf("%w: %v", ErrSyncTerminal, err)
+		st := r.step(p, target, false, "")
+		st.TargetService = target
+		st.SourceService = p.SourceService
+		st.DryRun = p.DryRun
+		st.Effect = shared.SyncEffectRead
+		return st, fmt.Errorf("%w: %v", ErrSyncTerminal, err)
 	}
 	if err := s.Mirror.RequireMirrorReadable(s.Host.OwnerGrants(), p.SourceService, p.Kind); err != nil {
-		return SyncStep{}, fmt.Errorf("%w: %v", ErrSyncTerminal, err)
+		st := r.step(p, target, false, "")
+		st.TargetService = target
+		st.SourceService = p.SourceService
+		st.DryRun = p.DryRun
+		st.Effect = shared.SyncEffectRead
+		return st, fmt.Errorf("%w: %v", ErrSyncTerminal, err)
 	}
 
-	if r.plan.Shape == kinds.ConvergePlaylists {
-		return r.runPlaylistStep(ctx, p, target)
+	startedAt := time.Now().UTC()
+	if !job.StartedAt.IsZero() {
+		startedAt = job.StartedAt
 	}
-	return r.runCollectionStep(ctx, p, target)
+	if r.plan.Shape == kinds.ConvergePlaylists {
+		return r.runPlaylistStep(ctx, job, p, target, startedAt)
+	}
+	return r.runCollectionStep(ctx, job, p, target, startedAt)
 }
 
 // resolveTargets fills the payload's source and target list on the first
@@ -232,7 +282,7 @@ func convergeTargetOK(s *Runners, kind string, plan *kinds.ConvergePlan, service
 // onto one member. Members are outermost; the source list chains through
 // its pages via the cursor. Placement is create-or-update and never
 // deletes — a member's own items survive untouched (issue #365).
-func (r *convergeRunner) runCollectionStep(ctx context.Context, p convergeJobPayload, target string) (SyncStep, error) {
+func (r *convergeRunner) runCollectionStep(ctx context.Context, job SyncJob, p convergeJobPayload, target string, startedAt time.Time) (SyncStep, error) {
 	s := r.run
 	plan := r.plan
 
@@ -244,7 +294,12 @@ func (r *convergeRunner) runCollectionStep(ctx context.Context, p convergeJobPay
 		var err error
 		state, err = plan.LoadMember(ctx, target, "")
 		if err != nil {
-			return r.step(p, target, false, ""), planErr(err)
+			st := r.step(p, target, false, "")
+			st.TargetService = target
+			st.SourceService = p.SourceService
+			st.DryRun = p.DryRun
+			st.Effect = shared.SyncEffectRead
+			return st, planErr(err)
 		}
 	}
 
@@ -259,7 +314,12 @@ func (r *convergeRunner) runCollectionStep(ctx context.Context, p convergeJobPay
 	if err != nil {
 		// Provider trouble is retryable; the target list and index are
 		// already durable in the job payload.
-		return r.step(p, target, false, ""), planErr(err)
+		st := r.step(p, target, false, "")
+		st.TargetService = target
+		st.SourceService = p.SourceService
+		st.DryRun = p.DryRun
+		st.Effect = shared.SyncEffectRead
+		return st, planErr(err)
 	}
 	if page.Items.Len() > library.MirrorTrackCap {
 		page.Items = page.Items.Truncate(library.MirrorTrackCap)
@@ -285,21 +345,36 @@ func (r *convergeRunner) runCollectionStep(ctx context.Context, p convergeJobPay
 	if p.DryRun {
 		report, err := plan.Classify(ctx, target, kept)
 		if err != nil {
-			return r.step(p, target, false, ""), planErr(err)
+			st := r.step(p, target, false, "")
+			st.TargetService = target
+			st.SourceService = p.SourceService
+			st.DryRun = true
+			st.Effect = shared.SyncEffectRead
+			return st, planErr(err)
 		}
 		p.Planned += page.Items.Len()
 		p.Skipped += held
 		p.Matched += report.Matched
 		p.Created += report.Created
 		p.WouldConflict += report.Conflicting
+		p.TargetPlanned += page.Items.Len()
+		p.TargetSkipped += held
+		p.TargetMatched += report.Matched
+		p.TargetCreated += report.Created
+		p.TargetWouldConflict += report.Conflicting
 		if page.Truncated {
 			p.Truncated = true
 		}
 		if page.Next != "" {
 			p.ItemCursor = page.Next
-			return r.step(p, target, false, ""), nil
+			st := r.step(p, target, false, "")
+			st.TargetService = target
+			st.SourceService = p.SourceService
+			st.DryRun = true
+			st.Effect = shared.SyncEffectRead
+			return st, nil
 		}
-		return r.advance(p, target), nil
+		return r.advance(job, p, target, startedAt), nil
 	}
 
 	// Placement is create-or-update, so a retry of this step is safe —
@@ -307,7 +382,12 @@ func (r *convergeRunner) runCollectionStep(ctx context.Context, p convergeJobPay
 	// cannot double-count.
 	res, err := plan.Place(ctx, target, "", "", kept)
 	if err != nil {
-		return r.step(p, target, false, ""), planErr(err)
+		st := r.step(p, target, false, "")
+		st.TargetService = target
+		st.SourceService = p.SourceService
+		st.DryRun = false
+		st.Effect = shared.SyncEffectWrite
+		return st, planErr(err)
 	}
 
 	// Per-item watermarks on the member, then the collection row at chain
@@ -324,13 +404,22 @@ func (r *convergeRunner) runCollectionStep(ctx context.Context, p convergeJobPay
 	p.Copied += res.Copied
 	p.Skipped += held + len(res.Skips)
 	p.Conflicts += len(res.Conflicts)
+	p.TargetPlanned += page.Items.Len()
+	p.TargetCopied += res.Copied
+	p.TargetSkipped += held + len(res.Skips)
+	p.TargetConflicts += len(res.Conflicts)
 	if page.Truncated {
 		p.Truncated = true
 	}
 
 	if page.Next != "" {
 		p.ItemCursor = page.Next
-		return r.step(p, target, false, ""), nil
+		st := r.step(p, target, false, "")
+		st.TargetService = target
+		st.SourceService = p.SourceService
+		st.DryRun = false
+		st.Effect = shared.SyncEffectWrite
+		return st, nil
 	}
 
 	// Canonical collection exhausted on this member: stamp the collection
@@ -370,18 +459,111 @@ func (r *convergeRunner) runCollectionStep(ctx context.Context, p convergeJobPay
 		}
 	}
 
-	return r.advance(p, target), nil
+	return r.advance(job, p, target, startedAt), nil
 }
 
-// advance closes one member's step and moves the chain to the next target.
-func (r *convergeRunner) advance(p convergeJobPayload, target string) SyncStep {
+// advance closes one member's step, emits its concrete per-target sync
+// operation record, and moves the chain to the next target.
+func (r *convergeRunner) advance(job SyncJob, p convergeJobPayload, target string, startedAt time.Time) SyncStep {
+	var targetOp *SyncOperation
+	if target != "" {
+		op := buildConvergeTargetOperation(job, p, target, startedAt, time.Now().UTC())
+		targetOp = &op
+		p.TargetOpsEmitted++
+		p.resetTargetCounters()
+	}
 	p.resetPlaylistChain() // clears the page cursor for the next member
 	p.TargetDone = p.Index + 1
 	p.Index++
-	if p.Index >= len(p.Targets) {
-		return r.step(p, target, true, "")
+	done := p.Index >= len(p.Targets)
+	st := r.step(p, target, done, "")
+	if p.TargetOpsEmitted > 0 {
+		st.SuppressJobOp = true
 	}
-	return r.step(p, target, false, "")
+	if targetOp != nil {
+		st.ExtraOperations = []SyncOperation{*targetOp}
+	}
+	return st
+}
+
+func buildConvergeTargetOperation(job SyncJob, p convergeJobPayload, target string, startedAt, finishedAt time.Time) SyncOperation {
+	var counts shared.SyncOperationCounts
+	var summary string
+	outcome := shared.SyncOutcomeSucceeded
+	var effect string
+
+	if p.DryRun {
+		effect = shared.SyncEffectRead
+		counts = shared.SyncOperationCounts{
+			Examined: p.TargetPlanned,
+			Skipped:  p.TargetSkipped + p.TargetMatched,
+		}
+		extra := map[string]int{}
+		if p.TargetCreated > 0 {
+			extra["would_create"] = p.TargetCreated
+		}
+		if p.TargetMatched > 0 {
+			extra["matched"] = p.TargetMatched
+		}
+		if p.TargetWouldConflict > 0 {
+			extra["would_conflict"] = p.TargetWouldConflict
+			outcome = shared.SyncOutcomePartial
+		}
+		if len(extra) > 0 {
+			counts.Extra = extra
+		}
+		summary = fmt.Sprintf("Dry run for %s: %d to create, %d matched", target, p.TargetCreated, p.TargetMatched)
+		if p.TargetWouldConflict > 0 {
+			summary += fmt.Sprintf(", %d would conflict", p.TargetWouldConflict)
+		}
+	} else {
+		effect = shared.SyncEffectWrite
+		counts = shared.SyncOperationCounts{
+			Examined: p.TargetPlanned,
+			Created:  p.TargetCopied,
+			Skipped:  p.TargetSkipped,
+		}
+		if p.TargetConflicts > 0 {
+			counts.Extra = map[string]int{"conflicts": p.TargetConflicts}
+			outcome = shared.SyncOutcomePartial
+		}
+		var parts []string
+		parts = append(parts, fmt.Sprintf("Converged %d items to %s", p.TargetCopied, target))
+		if p.TargetSkipped > 0 {
+			parts = append(parts, fmt.Sprintf("%d skipped", p.TargetSkipped))
+		}
+		if p.TargetConflicts > 0 {
+			parts = append(parts, fmt.Sprintf("%d conflicts", p.TargetConflicts))
+		}
+		summary = strings.Join(parts, ", ")
+	}
+
+	if startedAt.IsZero() {
+		startedAt = job.StartedAt
+	}
+	if startedAt.IsZero() {
+		startedAt = finishedAt
+	}
+	var durMS int64
+	if finishedAt.After(startedAt) {
+		durMS = finishedAt.Sub(startedAt).Milliseconds()
+	}
+	return SyncOperation{
+		JobID:         job.ID,
+		Trigger:       normalizeJobTrigger(job.Trigger, job.JobType, false),
+		Service:       target,
+		SourceService: p.SourceService,
+		Kind:          p.Kind,
+		JobType:       SyncJobTypeConverge,
+		Effect:        effect,
+		Outcome:       outcome,
+		DryRun:        p.DryRun,
+		Counts:        counts,
+		Summary:       summary,
+		StartedAt:     startedAt,
+		FinishedAt:    finishedAt,
+		DurationMS:    durMS,
+	}
 }
 
 // collectionWatermark reads the collection copy row's source watermark
@@ -454,21 +636,45 @@ func (s *Runners) recordConflicts(kind, target string, conflicts []kinds.PlaceCo
 // is looked up in the copy ledger (what this canonical playlist converged
 // to before) so re-runs append and rename instead of creating duplicates
 // — which is also why playlist convergence needs the copy ledger enabled.
-func (r *convergeRunner) runPlaylistStep(ctx context.Context, p convergeJobPayload, target string) (SyncStep, error) {
+func (r *convergeRunner) runPlaylistStep(ctx context.Context, job SyncJob, p convergeJobPayload, target string, startedAt time.Time) (SyncStep, error) {
 	s := r.run
 	plan := r.plan
 	if s.Copies == nil || !s.Copies.Enabled() {
-		return SyncStep{}, fmt.Errorf("%w: playlist convergence needs the copy ledger to remember member playlists", ErrSyncTerminal)
+		st := r.step(p, target, false, "")
+		st.TargetService = target
+		st.SourceService = p.SourceService
+		st.Effect = shared.SyncEffectRead
+		return st, fmt.Errorf("%w: playlist convergence needs the copy ledger to remember member playlists", ErrSyncTerminal)
 	}
 
 	if p.SourceID == "" {
 		if err := r.pickPlaylist(ctx, &p, target); err != nil {
-			return SyncStep{}, err
+			st := r.step(p, target, false, "")
+			st.TargetService = target
+			st.SourceService = p.SourceService
+			st.Effect = shared.SyncEffectRead
+			return st, err
 		}
 		if p.SourceID == "" {
-			// This member's source list is exhausted: chain to the next
-			// member, or close the job when they all are.
-			return r.step(p, target, p.Index >= len(p.Targets), ""), nil
+			// This member's source list is exhausted: emit its concrete
+			// per-target sync operation, then chain to the next member or
+			// close the job when all targets are done.
+			done := p.Index >= len(p.Targets)
+			var targetOp *SyncOperation
+			if target != "" {
+				op := buildConvergeTargetOperation(job, p, target, startedAt, time.Now().UTC())
+				targetOp = &op
+				p.TargetOpsEmitted++
+				p.resetTargetCounters()
+			}
+			st := r.step(p, target, done, "")
+			if p.TargetOpsEmitted > 0 {
+				st.SuppressJobOp = true
+			}
+			if targetOp != nil {
+				st.ExtraOperations = []SyncOperation{*targetOp}
+			}
+			return st, nil
 		}
 	}
 
@@ -481,13 +687,21 @@ func (r *convergeRunner) runPlaylistStep(ctx context.Context, p convergeJobPaylo
 		state, err = plan.LoadMember(ctx, target, p.TargetID)
 		if err != nil {
 			// Provider trouble is retryable; the chain state is durable.
-			return r.step(p, target, false, ""), planErr(err)
+			st := r.step(p, target, false, "")
+			st.TargetService = target
+			st.SourceService = p.SourceService
+			st.Effect = shared.SyncEffectRead
+			return st, planErr(err)
 		}
 	}
 
 	page, err := plan.ReadSource(ctx, p.SourceService, p.SourceID, p.ItemCursor, library.MirrorTrackCap)
 	if err != nil {
-		return r.step(p, target, false, ""), planErr(err)
+		st := r.step(p, target, false, "")
+		st.TargetService = target
+		st.SourceService = p.SourceService
+		st.Effect = shared.SyncEffectRead
+		return st, planErr(err)
 	}
 	if p.Name == "" {
 		p.Name = page.Title
@@ -528,7 +742,11 @@ func (r *convergeRunner) runPlaylistStep(ctx context.Context, p convergeJobPaylo
 			// Counters stay unmutated on failure so a retry cannot
 			// double-count. Placement is create-or-append, so the retry is
 			// safe — and never deletes.
-			return r.step(p, target, false, ""), planErr(perr)
+			st := r.step(p, target, false, "")
+			st.TargetService = target
+			st.SourceService = p.SourceService
+			st.Effect = shared.SyncEffectWrite
+			return st, planErr(perr)
 		}
 		copied, skips = res.Copied, len(res.Skips)
 	}
@@ -536,8 +754,12 @@ func (r *convergeRunner) runPlaylistStep(ctx context.Context, p convergeJobPaylo
 	p.Planned += page.Items.Len()
 	p.Copied += copied
 	p.Skipped += alreadyHeld + skips
+	p.TargetPlanned += page.Items.Len()
+	p.TargetCopied += copied
+	p.TargetSkipped += alreadyHeld + skips
 	if conflicted && p.ItemCursor == "" {
 		p.Conflicts++ // once per member copy, counted on the first page
+		p.TargetConflicts++
 		// The rename is recorded for the admin's accept/reject decision
 		// (issue #365 phase 3) — reported and left alone until then.
 		s.recordConflict(SyncConflict{
@@ -555,7 +777,11 @@ func (r *convergeRunner) runPlaylistStep(ctx context.Context, p convergeJobPaylo
 
 	if page.Next != "" {
 		p.ItemCursor = page.Next
-		return r.step(p, target, false, ""), nil
+		st := r.step(p, target, false, "")
+		st.TargetService = target
+		st.SourceService = p.SourceService
+		st.Effect = shared.SyncEffectWrite
+		return st, nil
 	}
 
 	// Canonical source exhausted on this member: propagate the canonical
@@ -568,11 +794,16 @@ func (r *convergeRunner) runPlaylistStep(ctx context.Context, p convergeJobPaylo
 	if plan.OrderOps != nil && p.TargetID != "" {
 		probe, oerr := plan.OrderOps.Propagate(ctx, p.SourceService, target, p.SourceID, p.TargetID, p.OrderMark)
 		if oerr != nil {
-			return r.step(p, target, false, ""), planErr(oerr)
+			st := r.step(p, target, false, "")
+			st.TargetService = target
+			st.SourceService = p.SourceService
+			st.Effect = shared.SyncEffectWrite
+			return st, planErr(oerr)
 		}
 		orderMark = probe.Watermark
 		if probe.Moved {
 			p.Conflicts++
+			p.TargetConflicts++
 			s.recordConflict(SyncConflict{
 				Kind:        p.Kind,
 				Service:     target,
@@ -618,7 +849,11 @@ func (r *convergeRunner) runPlaylistStep(ctx context.Context, p convergeJobPaylo
 	p.PlaylistsDone++
 	p.resetPlaylistChain()
 	p.PlaylistIndex++
-	return r.step(p, target, false, ""), nil
+	st := r.step(p, target, false, "")
+	st.TargetService = target
+	st.SourceService = p.SourceService
+	st.Effect = shared.SyncEffectWrite
+	return st, nil
 }
 
 // pickPlaylist advances the playlist chain: picks the next canonical
@@ -678,8 +913,16 @@ func (r *convergeRunner) step(p convergeJobPayload, target string, done bool, no
 	if p.Kind == "" {
 		p.Kind = r.kind
 	}
+	eff := shared.SyncEffectWrite
+	if p.DryRun || note != "" || (len(p.Targets) == 0 && done) {
+		eff = shared.SyncEffectRead
+	}
 	s := SyncStep{
-		Done: done,
+		Done:          done,
+		Effect:        eff,
+		DryRun:        p.DryRun,
+		SourceService: p.SourceService,
+		TargetService: target,
 		Progress: map[string]any{
 			"kind":           p.Kind,
 			"source_service": p.SourceService,
@@ -693,7 +936,14 @@ func (r *convergeRunner) step(p convergeJobPayload, target string, done bool, no
 			"skipped":        p.Skipped,
 			"conflicts":      p.Conflicts,
 			"truncated":      p.Truncated,
+			"effect":         eff,
+			"dry_run":        p.DryRun,
+			"examined":       p.Planned,
+			"created":        0,
 		},
+	}
+	if !p.DryRun {
+		s.Progress["created"] = p.Copied
 	}
 	if note != "" {
 		s.Progress["note"] = note
@@ -703,6 +953,7 @@ func (r *convergeRunner) step(p convergeJobPayload, target string, done bool, no
 		s.Progress["dry_run"] = true
 		s.Progress["matched"] = p.Matched
 		s.Progress["created"] = p.Created
+		s.Progress["would_create"] = p.Created
 		s.Progress["would_conflict"] = p.WouldConflict
 	}
 	if b, err := json.Marshal(p); err == nil {

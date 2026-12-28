@@ -53,6 +53,8 @@ func TestAPIRouteAllowed(t *testing.T) {
 		// Admin tier.
 		{http.MethodGet, "/v1/admin/summary"},
 		{http.MethodGet, "/v1/admin"},
+		{http.MethodGet, "/v1/admin/sync/operations"},
+		{http.MethodGet, "/v1/admin/sync/summary"},
 		{http.MethodGet, "/v1/admin/hygiene/checks"},
 		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check"},
 		{http.MethodPost, "/v1/admin/hygiene/checks/svc/dup-check/run"},
@@ -67,6 +69,7 @@ func TestAPIRouteAllowed(t *testing.T) {
 		{http.MethodGet, "/library"},
 		{http.MethodGet, "/services"},
 		{http.MethodGet, "/hygiene"},
+		{http.MethodGet, "/sync"},
 		{http.MethodGet, "/advanced"},
 		{http.MethodGet, "/v1/apps/authorize"},
 		{http.MethodPost, "/v1/apps/authorize"},
@@ -112,6 +115,12 @@ func TestAPIAllowlistGate_UnlistedRoutes404(t *testing.T) {
 	mux.HandleFunc("/v1/admin/hygiene/opportunities/opp1/approve", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
+	mux.HandleFunc("/v1/admin/sync/operations", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/v1/admin/sync/summary", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
 	mux.HandleFunc("/me/playlists", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -123,7 +132,10 @@ func TestAPIAllowlistGate_UnlistedRoutes404(t *testing.T) {
 		{http.MethodGet, "/v1/admin/summary"},
 		{http.MethodGet, "/v1/admin/hygiene/checks"},
 		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve"},
+		{http.MethodGet, "/v1/admin/sync/operations"},
+		{http.MethodGet, "/v1/admin/sync/summary"},
 		{http.MethodGet, "/hygiene"},
+		{http.MethodGet, "/sync"},
 	} {
 		w := httptest.NewRecorder()
 		gate.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
@@ -225,12 +237,15 @@ func TestAdminMiddleware_ExternalAPI_NotFound(t *testing.T) {
 	srv := testServerWithBase(&Config{}, "https://aegis.example.com")
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/v1/admin/summary"},
+		{http.MethodGet, "/v1/admin/sync/operations"},
+		{http.MethodGet, "/v1/admin/sync/summary"},
 		{http.MethodGet, "/v1/admin/hygiene/checks"},
 		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check"},
 		{http.MethodPost, "/v1/admin/hygiene/opportunities/approve"},
 		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve"},
 		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss"},
 		{http.MethodGet, "/hygiene"},
+		{http.MethodGet, "/sync"},
 	} {
 		called := false
 		h := srv.AdminMiddleware(func(w http.ResponseWriter, r *http.Request) {

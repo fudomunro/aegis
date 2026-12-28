@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/core/mail"
 	"github.com/fudomunro/aegis/internal/shared"
+	"github.com/fudomunro/aegis/internal/syncjobs"
 )
 
 func (h *Handlers) requireMailArchive(w http.ResponseWriter) *mail.Archive {
@@ -119,12 +121,21 @@ func (h *Handlers) handleMailSyncPayload(w http.ResponseWriter, r *http.Request,
 	// (issue #227): the mechanics live in doMailIngest so the route and the
 	// queue cannot drift. Path/query/reset are per-source knobs the ingest
 	// interprets (issue #286).
+	startedAt := time.Now().UTC()
 	result, err := h.Host.RunMailIngest(r.Context(), req.Service, shared.MailIngestOptions{
 		MaxMessages: req.MaxMessages,
 		Query:       req.Query,
 		Path:        req.Path,
 		ResetCursor: req.ResetCursor,
 	})
+	finishedAt := time.Now().UTC()
+	if h.SyncJobs != nil && h.SyncJobs.Enabled() && !errors.Is(err, shared.ErrMailConfig) {
+		jobType := syncjobs.SyncJobTypeIngest
+		if req.Service == connectors.TakeoutServiceID {
+			jobType = syncjobs.SyncJobTypeImport
+		}
+		h.SyncJobs.RecordMailIngestOperation(req.Service, jobType, result, err, startedAt, finishedAt)
+	}
 	if errors.Is(err, shared.ErrMailConfig) {
 		// Missing or rejected ingest location is a client error, not a
 		// fail-open result.

@@ -101,6 +101,7 @@ func duplicateContactsCheckSpec(serviceID, serviceName, label, description strin
 		Label:                  label,
 		Description:            description,
 		CanApply:               true,
+		Effect:                 shared.SyncEffectWriteDelete,
 		SupportsCanonicalRename: true,
 		DefaultEverySeconds:    0,
 		Rules:                  duplicateContactsRuleFields(),

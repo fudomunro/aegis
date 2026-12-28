@@ -7,6 +7,38 @@ issue numbers; this file is where that context lives.
 
 ### Added
 
+- **Sync activity log and summaries (issue #443).** Added a durable, append-only
+  `sync_operations` table co-located in the sync SQLite database
+  (`copy_ledger.db` / `sync_jobs.db`, fail-open on write, 30-day default
+  retention pruned during worker housekeeping) so recorded **sync operations**
+  survive queue re-enqueues and 7-day `sync_jobs` pruning. Standardized a
+  provider-free upstream-effect vocabulary (`read`, `write`, `delete`,
+  `write_delete`) and bounded mutation counters (`examined`, `created`, `updated`,
+  `deleted`, `skipped`, `failed`, `merged`, `renamed`) in `internal/shared`
+  (`sync.go`, `hygiene.go`) and declared hygiene connectors (`ynab_hygiene.go`,
+  `contacts_hygiene.go`, `google_hygiene.go`, `microsoft_hygiene.go`,
+  `carddav_hygiene.go`). Wired operation recording across `SyncWorker`
+  completion/failure/cancel hooks, per-target fan-out inside `convergeRunner`
+  (eliminating blank-service rows for multi-target converge), `hygiene_check`
+  (`read`), `hygiene_apply` (dry runs and already-applied no-ops as `read`, live
+  applies as `delete` / `write` / `write_delete`), `mirror`/`repair`, mail ingest,
+  `freshness_check`, `canary`, and conflict resolution (`ResolveConflict` with
+  `conflict_accept` / `conflict_reject`). Exposed strictly admin-only,
+  in-tailnet APIs `GET /v1/admin/sync/operations` (filtering by service, library
+  kind, job type, effect, outcome, time window / `since` / `until`, and
+  pagination with generic facets) and `GET /v1/admin/sync/summary` (`24h` /
+  `7d` / `30d` / `all` totals, queue brief, breakdowns by service, library kind,
+  and job type, and recent external mutations), excluded from the published API
+  listener allowlist. Promoted sync activity to a durable admin UI route `/sync`
+  (top navigation tab with subtle recent-failure badge, summary KPI cards and
+  breakdowns, multi-axis filterable operations table, live queue controls,
+  recurring schedules, and copy freshness) while keeping `/advanced#section-sync`
+  working, and added a compact **Sync & external changes** strip on **Home** (`/`)
+  and a **Recent hygiene operations** feed on **Data hygiene** (`/hygiene`) with
+  cross-links into `/sync`. Added **Sync operation** and **Sync activity** to
+  `docs/glossary.md` and updated `docs/api.md`, `docs/configuration.md`,
+  `docs/observability.md`, and `docs/data-hygiene.md`.
+
 - **Contacts deduplication hygiene checks for Google Contacts, Microsoft Contacts, and CardDAV (issue #437).**
   Hygiene Phase 5 adds shared within-service contact duplicate grouping,
   confidence tiering (`high` for email/phone/handle/durable vCard UID vs `review`

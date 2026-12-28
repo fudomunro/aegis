@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+
+	"github.com/fudomunro/aegis/internal/shared"
 )
 
 // Freshness-check runner (issue #227 phase 2). One runner per library kind,
@@ -52,11 +54,31 @@ func (r *freshnessRunner) Run(ctx context.Context, job SyncJob) (SyncStep, error
 		return SyncStep{}, err
 	}
 
+	counts := shared.SyncOperationCounts{
+		Examined: batch.Checked + batch.Skipped,
+		Skipped:  batch.Skipped,
+	}
+	if batch.InSync > 0 || batch.Stale > 0 || batch.Missing > 0 {
+		counts.Extra = map[string]int{}
+		if batch.InSync > 0 {
+			counts.Extra["in_sync"] = batch.InSync
+		}
+		if batch.Stale > 0 {
+			counts.Extra["stale"] = batch.Stale
+		}
+		if batch.Missing > 0 {
+			counts.Extra["missing"] = batch.Missing
+		}
+	}
 	step := SyncStep{
-		Done: batch.Done,
+		Done:   batch.Done,
+		Effect: shared.SyncEffectRead,
+		Counts: &counts,
 		Progress: map[string]any{
 			"kind":       batch.Kind,
+			"effect":     shared.SyncEffectRead,
 			"checked":    batch.Checked,
+			"examined":   batch.Checked + batch.Skipped,
 			"in_sync":    batch.InSync,
 			"stale":      batch.Stale,
 			"missing":    batch.Missing,

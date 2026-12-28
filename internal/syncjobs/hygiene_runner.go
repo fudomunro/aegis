@@ -45,12 +45,24 @@ type HygieneApplyJobPayload struct {
 	ModifiedIDs    []string `json:"modified_ids,omitempty"`
 	LastMessage    string   `json:"last_message,omitempty"`
 	AlreadyApplied bool     `json:"already_applied,omitempty"`
+	Created        int      `json:"created,omitempty"`
+	Updated        int      `json:"updated,omitempty"`
+	Deleted        int      `json:"deleted,omitempty"`
+	Merged         int      `json:"merged,omitempty"`
+	Renamed        int      `json:"renamed,omitempty"`
+	Skipped        int      `json:"skipped,omitempty"`
+	Effect         string   `json:"effect,omitempty"`
 }
 
 // EnqueueHygieneCheck enqueues an idempotent hygiene_check job for (service,
-// checkID). The idempotency key is (kind, "hygiene_check", service, checkID)
-// so overlapping manual or scheduled triggers do not stack duplicate scans.
+// checkID) triggered manually.
 func EnqueueHygieneCheck(jobs *JobStore, kind, service, checkID string) (SyncJob, error) {
+	return EnqueueHygieneCheckWithTrigger(jobs, kind, service, checkID, shared.SyncTriggerManual)
+}
+
+// EnqueueHygieneCheckWithTrigger enqueues an idempotent hygiene_check job for
+// (service, checkID) with an explicit trigger source (e.g. manual or schedule).
+func EnqueueHygieneCheckWithTrigger(jobs *JobStore, kind, service, checkID, trigger string) (SyncJob, error) {
 	service = strings.TrimSpace(service)
 	checkID = strings.TrimSpace(checkID)
 	if service == "" || checkID == "" {
@@ -64,6 +76,7 @@ func EnqueueHygieneCheck(jobs *JobStore, kind, service, checkID string) (SyncJob
 		Kind:      jobKind,
 		JobType:   SyncJobTypeHygieneCheck,
 		Service:   service,
+		Trigger:   shared.NormalizeSyncTrigger(trigger),
 		EntityKey: checkID,
 		Payload: map[string]any{
 			"service":  service,
@@ -125,6 +138,7 @@ func approvedHygieneApplyEnqueue(kind string, opp shared.CleanupOpportunity, exp
 		Kind:      jobKind,
 		JobType:   SyncJobTypeHygieneApply,
 		Service:   opp.Service,
+		Trigger:   shared.SyncTriggerApproval,
 		EntityKey: entityKey,
 		Payload:   payload,
 		approved:  true,
@@ -352,16 +366,23 @@ func (r *hygieneCheckRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 	cfg, hasCfg := hygStore.GetCheckConfig(p.Service, p.CheckID)
 	if !hasCfg || !cfg.Enabled {
 		return SyncStep{
-			Done: true,
+			Done:          true,
+			Effect:        shared.SyncEffectRead,
+			TargetService: p.Service,
+			CheckID:       p.CheckID,
+			Counts:        &shared.SyncOperationCounts{Skipped: 1},
+			Summary:       "Hygiene check disabled — skipped",
 			Progress: map[string]any{
 				"service":               p.Service,
 				"check_id":              p.CheckID,
 				"kind":                  spec.Kind,
+				"effect":                shared.SyncEffectRead,
 				"opportunities_found":   0,
 				"opportunities_new":     0,
 				"opportunities_cleared": 0,
 				"skipped":               true,
 				"reason":                "hygiene check is disabled",
+				"summary":               "Hygiene check disabled — skipped",
 			},
 		}, nil
 	}
@@ -436,15 +457,42 @@ func (r *hygieneCheckRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 
 	_, _ = hygStore.RecordCheckRun(p.Service, p.CheckID, time.Now().UTC(), "", job.ID)
 
+	summary := fmt.Sprintf("Found %d open (%d new, %d cleared)", foundCount, newCount, clearedCount)
+	counts := shared.SyncOperationCounts{
+		Examined: foundCount + clearedCount,
+	}
+	if foundCount > 0 {
+		counts.Extra = map[string]int{"opportunities_found": foundCount}
+	}
+	if newCount > 0 {
+		if counts.Extra == nil {
+			counts.Extra = map[string]int{}
+		}
+		counts.Extra["opportunities_new"] = newCount
+	}
+	if clearedCount > 0 {
+		if counts.Extra == nil {
+			counts.Extra = map[string]int{}
+		}
+		counts.Extra["opportunities_cleared"] = clearedCount
+	}
+
 	return SyncStep{
-		Done: true,
+		Done:          true,
+		Effect:        shared.SyncEffectRead,
+		TargetService: p.Service,
+		CheckID:       p.CheckID,
+		Counts:        &counts,
+		Summary:       summary,
 		Progress: map[string]any{
 			"service":               p.Service,
 			"check_id":              p.CheckID,
 			"kind":                  spec.Kind,
+			"effect":                shared.SyncEffectRead,
 			"opportunities_found":   foundCount,
 			"opportunities_new":     newCount,
 			"opportunities_cleared": clearedCount,
+			"summary":               summary,
 		},
 	}, nil
 }
@@ -537,15 +585,25 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 		case shared.HygieneStatusApplied:
 			// Idempotent success when an approved apply for this exact revision
 			// already completed.
+			noopSummary := "Already applied upstream (no changes made)"
+			noopCounts := shared.SyncOperationCounts{Examined: len(opp.Items)}
 			return SyncStep{
-				Done: true,
+				Done:          true,
+				Effect:        shared.SyncEffectRead,
+				DryRun:        false,
+				TargetService: opp.Service,
+				CheckID:       opp.CheckID,
+				Counts:        &noopCounts,
+				Summary:       noopSummary,
 				Progress: map[string]any{
 					"opportunity_id":  opp.ID,
 					"service":         opp.Service,
 					"check_id":        opp.CheckID,
 					"kind":            oppKind,
+					"effect":          shared.SyncEffectRead,
 					"status":          shared.HygieneStatusApplied,
 					"already_applied": true,
+					"summary":         noopSummary,
 				},
 			}, nil
 		default:
@@ -607,7 +665,7 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 		if errors.Is(applyErr, connectors.ErrHygieneReadOnly) {
 			_, _ = hygStore.RestoreOpportunityPending(opp.ID)
 			r.auditApplyOutcome(opp, oppKind, false)
-			return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, connectors.ErrHygieneReadOnly)
+			return SyncStep{TargetService: opp.Service, CheckID: opp.CheckID}, fmt.Errorf("%w: %w", ErrSyncTerminal, connectors.ErrHygieneReadOnly)
 		}
 		terminal, retryAfter, wrapped := classifyHygieneError(applyErr)
 		redacted := scrubSignalError(wrapped.Error())
@@ -618,11 +676,13 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 		if terminal || job.Attempts >= maxAttempts {
 			_, _ = hygStore.MarkOpportunityFailed(opp.ID, redacted)
 			r.auditApplyOutcome(opp, oppKind, false)
-			return SyncStep{}, redactHygieneSyncError(wrapped, redacted)
+			return SyncStep{TargetService: opp.Service, CheckID: opp.CheckID}, redactHygieneSyncError(wrapped, redacted)
 		}
 		_, _ = hygStore.RecordOpportunityApplyingError(opp.ID, redacted)
-		return SyncStep{RetryAfter: retryAfter}, redactHygieneSyncError(wrapped, redacted)
+		return SyncStep{RetryAfter: retryAfter, TargetService: opp.Service, CheckID: opp.CheckID}, redactHygieneSyncError(wrapped, redacted)
 	}
+
+	defaultEffect := shared.DefaultHygieneEffect(spec)
 
 	// Bounded multi-step apply chain: persist cursor and accumulated progress
 	// so long runs resume cleanly after restarts and honor Retry-After pacing.
@@ -637,20 +697,58 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 		if applyRes.AlreadyApplied {
 			p.AlreadyApplied = true
 		}
+		p.Created += applyRes.Created
+		p.Updated += applyRes.Updated
+		p.Deleted += applyRes.Deleted
+		p.Merged += applyRes.Merged
+		p.Renamed += applyRes.Renamed
+		p.Skipped += applyRes.Skipped
+		stepCounts := shared.SyncOperationCounts{
+			Examined: len(opp.Items),
+			Created:  p.Created,
+			Updated:  p.Updated,
+			Deleted:  p.Deleted,
+			Merged:   p.Merged,
+			Renamed:  p.Renamed,
+			Skipped:  p.Skipped,
+		}
+		if !p.AlreadyApplied && stepCounts.Created == 0 && stepCounts.Updated == 0 && stepCounts.Deleted == 0 && stepCounts.Merged == 0 && stepCounts.Renamed == 0 && len(p.ModifiedIDs) > 0 {
+			fillFallbackHygieneCounts(&stepCounts, len(p.ModifiedIDs), applyRes.Effect, defaultEffect)
+			p.Updated = stepCounts.Updated
+			p.Deleted = stepCounts.Deleted
+			p.Merged = stepCounts.Merged
+		}
+		stepEffect := shared.DeriveSyncEffect(applyRes.Effect, false, stepCounts, defaultEffect)
+		if p.AlreadyApplied && stepCounts.Created == 0 && stepCounts.Updated == 0 && stepCounts.Deleted == 0 && stepCounts.Merged == 0 && stepCounts.Renamed == 0 {
+			stepEffect = shared.SyncEffectRead
+		}
+		p.Effect = stepEffect
 		nextPayload, _ := json.Marshal(p)
 		return SyncStep{
-			Done:       false,
-			Payload:    nextPayload,
-			RetryAfter: applyRes.RetryAfter,
+			Done:          false,
+			Payload:       nextPayload,
+			RetryAfter:    applyRes.RetryAfter,
+			Effect:        stepEffect,
+			DryRun:        false,
+			TargetService: opp.Service,
+			CheckID:       opp.CheckID,
+			Counts:        &stepCounts,
 			Progress: map[string]any{
 				"opportunity_id":  opp.ID,
 				"service":         opp.Service,
 				"check_id":        opp.CheckID,
 				"kind":            oppKind,
+				"effect":          stepEffect,
 				"status":          shared.HygieneStatusApplying,
 				"steps_done":      p.StepsDone,
 				"applied_steps":   p.AppliedSteps,
 				"modified_count":  len(p.ModifiedIDs),
+				"created":         stepCounts.Created,
+				"updated":         stepCounts.Updated,
+				"deleted":         stepCounts.Deleted,
+				"merged":          stepCounts.Merged,
+				"renamed":         stepCounts.Renamed,
+				"skipped":         stepCounts.Skipped,
 				"already_applied": p.AlreadyApplied,
 				"done":            false,
 			},
@@ -671,7 +769,7 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 			}
 			if job.Attempts < maxAttempts {
 				_, _ = hygStore.RecordOpportunityApplyingError(opp.ID, redacted)
-				return SyncStep{RetryAfter: applyRes.RetryAfter}, &SyncRetryAfter{
+				return SyncStep{RetryAfter: applyRes.RetryAfter, TargetService: opp.Service, CheckID: opp.CheckID}, &SyncRetryAfter{
 					Err:   errors.New(redacted),
 					After: applyRes.RetryAfter,
 				}
@@ -679,7 +777,7 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 		}
 		_, _ = hygStore.MarkOpportunityFailed(opp.ID, redacted)
 		r.auditApplyOutcome(opp, oppKind, false)
-		return SyncStep{}, fmt.Errorf("%w: %s", ErrSyncTerminal, redacted)
+		return SyncStep{TargetService: opp.Service, CheckID: opp.CheckID}, fmt.Errorf("%w: %s", ErrSyncTerminal, redacted)
 	}
 
 	allModified := mergeUniqueStrings(p.ModifiedIDs, applyRes.ModifiedIDs)
@@ -707,15 +805,49 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 	}
 	r.auditApplyOutcome(opp, oppKind, true)
 
+	totalCounts := shared.SyncOperationCounts{
+		Examined: len(opp.Items),
+		Created:  p.Created + applyRes.Created,
+		Updated:  p.Updated + applyRes.Updated,
+		Deleted:  p.Deleted + applyRes.Deleted,
+		Merged:   p.Merged + applyRes.Merged,
+		Renamed:  p.Renamed + applyRes.Renamed,
+		Skipped:  p.Skipped + applyRes.Skipped,
+	}
+	if !alreadyApplied && totalCounts.Created == 0 && totalCounts.Updated == 0 && totalCounts.Deleted == 0 && totalCounts.Merged == 0 && totalCounts.Renamed == 0 && len(allModified) > 0 {
+		fillFallbackHygieneCounts(&totalCounts, len(allModified), applyRes.Effect, defaultEffect)
+	}
+
+	var finalEffect string
+	if alreadyApplied && totalCounts.Created == 0 && totalCounts.Updated == 0 && totalCounts.Deleted == 0 && totalCounts.Merged == 0 && totalCounts.Renamed == 0 {
+		finalEffect = shared.SyncEffectRead
+		if message == "" {
+			message = "Already applied upstream (no changes made)"
+		}
+	} else {
+		declared := applyRes.Effect
+		if declared == "" {
+			declared = p.Effect
+		}
+		finalEffect = shared.DeriveSyncEffect(declared, false, totalCounts, defaultEffect)
+	}
+
 	progress := map[string]any{
 		"opportunity_id":  opp.ID,
 		"service":         opp.Service,
 		"check_id":        opp.CheckID,
 		"kind":            oppKind,
+		"effect":          finalEffect,
 		"status":          shared.HygieneStatusApplied,
 		"steps_done":      p.StepsDone + 1,
 		"applied_steps":   p.AppliedSteps + 1,
 		"modified_count":  len(allModified),
+		"created":         totalCounts.Created,
+		"updated":         totalCounts.Updated,
+		"deleted":         totalCounts.Deleted,
+		"merged":          totalCounts.Merged,
+		"renamed":         totalCounts.Renamed,
+		"skipped":         totalCounts.Skipped,
 		"already_applied": alreadyApplied,
 	}
 	if len(allModified) > 0 {
@@ -723,11 +855,50 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 	}
 	if message != "" {
 		progress["message"] = message
+		progress["summary"] = message
 	}
-	return SyncStep{Done: true, Progress: progress}, nil
+	return SyncStep{
+		Done:          true,
+		Effect:        finalEffect,
+		DryRun:        false,
+		TargetService: opp.Service,
+		CheckID:       opp.CheckID,
+		Counts:        &totalCounts,
+		Summary:       message,
+		Progress:      progress,
+	}, nil
+}
+
+func fillFallbackHygieneCounts(c *shared.SyncOperationCounts, modified int, resultEffect, defaultEffect string) {
+	if modified <= 0 {
+		return
+	}
+	eff := resultEffect
+	if !shared.IsValidSyncEffect(eff) {
+		eff = defaultEffect
+	}
+	switch shared.NormalizeSyncEffect(eff) {
+	case shared.SyncEffectDelete:
+		c.Deleted += modified
+		c.Merged += modified
+	case shared.SyncEffectWriteDelete:
+		c.Updated += 1
+		if modified > 1 {
+			c.Deleted += modified - 1
+			c.Merged += modified - 1
+		}
+	default:
+		c.Updated += modified
+	}
 }
 
 func (r *hygieneApplyRunner) runDryApplyStep(ctx context.Context, p HygieneApplyJobPayload, opp shared.CleanupOpportunity, oppKind string, provider connectors.HygieneProvider) (SyncStep, error) {
+	dryErrStep := SyncStep{
+		Effect:        shared.SyncEffectRead,
+		DryRun:        true,
+		TargetService: opp.Service,
+		CheckID:       opp.CheckID,
+	}
 	dryOpp := opp
 	if cname := strings.TrimSpace(p.CanonicalName); cname != "" {
 		ctx = shared.WithHygieneCanonicalDisplayName(ctx, cname)
@@ -746,10 +917,11 @@ func (r *hygieneApplyRunner) runDryApplyStep(ctx context.Context, p HygieneApply
 			terminal, retryAfter, wrapped := classifyHygieneError(err)
 			redacted := scrubSignalError(wrapped.Error())
 			redactedErr := redactHygieneSyncError(wrapped, redacted)
+			dryErrStep.RetryAfter = retryAfter
 			if terminal {
-				return SyncStep{}, redactedErr
+				return dryErrStep, redactedErr
 			}
-			return SyncStep{RetryAfter: retryAfter}, redactedErr
+			return dryErrStep, redactedErr
 		}
 		if res.NextCursor != "" && !res.Done {
 			p.StepsDone++
@@ -759,19 +931,26 @@ func (r *hygieneApplyRunner) runDryApplyStep(ctx context.Context, p HygieneApply
 				p.LastMessage = strings.TrimSpace(res.Message)
 			}
 			nextPayload, _ := json.Marshal(p)
+			wouldCounts := shared.SyncOperationCounts{Examined: len(p.ModifiedIDs)}
 			return SyncStep{
-				Done:       false,
-				Payload:    nextPayload,
-				RetryAfter: res.RetryAfter,
+				Done:          false,
+				Payload:       nextPayload,
+				RetryAfter:    res.RetryAfter,
+				Effect:        shared.SyncEffectRead,
+				DryRun:        true,
+				TargetService: opp.Service,
+				CheckID:       opp.CheckID,
+				Counts:        &wouldCounts,
 				Progress: map[string]any{
 					"opportunity_id": opp.ID,
 					"service":        opp.Service,
 					"check_id":       opp.CheckID,
 					"kind":           oppKind,
+					"effect":         shared.SyncEffectRead,
 					"status":         opp.Status,
 					"dry_run":        true,
 					"steps_done":     p.StepsDone,
-					"would_modify":  len(p.ModifiedIDs),
+					"would_modify":   len(p.ModifiedIDs),
 					"done":           false,
 				},
 			}, nil
@@ -787,17 +966,26 @@ func (r *hygieneApplyRunner) runDryApplyStep(ctx context.Context, p HygieneApply
 	if msg == "" {
 		msg = p.LastMessage
 	}
+	summary := "Dry run: validated cleanup plan"
+	if msg != "" {
+		summary = "Dry run: " + msg
+	} else if opp.ActionLabel != "" {
+		summary = "Dry run: " + opp.ActionLabel
+	}
 	progress := map[string]any{
 		"opportunity_id": opp.ID,
 		"service":        opp.Service,
 		"check_id":       opp.CheckID,
 		"kind":           oppKind,
+		"effect":         shared.SyncEffectRead,
 		"status":         opp.Status,
 		"dry_run":        true,
 		"would_apply":    true,
 		"would_modify":   wouldModify,
+		"examined":       wouldModify,
 		"applied":        false,
 		"steps_done":     p.StepsDone + 1,
+		"summary":        summary,
 	}
 	if opp.ActionLabel != "" {
 		progress["action_label"] = opp.ActionLabel
@@ -808,7 +996,17 @@ func (r *hygieneApplyRunner) runDryApplyStep(ctx context.Context, p HygieneApply
 	if len(allModified) > 0 {
 		progress["would_modify_ids"] = allModified
 	}
-	return SyncStep{Done: true, Progress: progress}, nil
+	dryCounts := shared.SyncOperationCounts{Examined: wouldModify}
+	return SyncStep{
+		Done:          true,
+		Effect:        shared.SyncEffectRead,
+		DryRun:        true,
+		TargetService: opp.Service,
+		CheckID:       opp.CheckID,
+		Counts:        &dryCounts,
+		Summary:       summary,
+		Progress:      progress,
+	}, nil
 }
 
 func (r *hygieneApplyRunner) auditApplyOutcome(opp shared.CleanupOpportunity, oppKind string, succeeded bool) {

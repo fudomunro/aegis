@@ -127,6 +127,45 @@ Services backed by the drift-injection harness are annotated so their
 deliberately low stability reads as test activity. Open `index.html` in a
 browser, or publish the directory as static files.
 
+### Sync activity log
+
+Durable, append-only **sync operation** log stored in the `sync_operations`
+table co-located with `sync_jobs` and `copy_ledger.db` (or `-sync-jobs`). Unlike
+the mutable `sync_jobs` queue — which deduplicates on `idempotency_key`, resets
+progress on re-enqueue, and prunes finished rows after 7 days — each **sync
+operation** survives re-enqueues and 7-day job pruning and is retained for 30
+days by default (configurable on the store, pruned during worker housekeeping).
+
+Each record carries structured, provider-neutral, redacted metadata: timestamps
+and `duration_ms`, optional `job_id`, `trigger` (`schedule`, `manual`,
+`approval`, `conflict_resolve`, `sync_now`, `system`), concrete target `service`
+(including per-target fan-out records emitted by `converge`) and optional
+`source_service`, library `kind`, `job_type`, optional `check_id`, upstream
+`effect` (`read`, `write`, `delete`, or `write_delete`), `outcome` (`succeeded`,
+`partial`, `failed`, `canceled`), `dry_run`, bounded numeric `counts`
+(`examined`, `created`, `updated`, `deleted`, `skipped`, `failed`, `merged`,
+`renamed`, and runner-declared summary counters), a concise redacted `summary`,
+and optional redacted `error` / `error_class`. Dry-run executions
+(`dry_run: true`) are always classified as `effect: "read"`.
+
+- **Fail-open:** operation-log write errors never block sync execution or
+  library reads.
+- **Redacted only:** raw upstream HTTP bodies, OAuth tokens, secrets, and full
+  financial or contact payloads are never stored.
+- **Admin-only access:** exposed exclusively on the in-tailnet admin listener
+  (`GET /v1/admin/sync/operations` and `GET /v1/admin/sync/summary`, plus the
+  `/sync` admin UI) and excluded from the published API listener allowlist.
+  Distinct from Prometheus `/metrics`, `audit_log.db`, and
+  `/v1/admin/maintenance/signals`, which remain separate operational surfaces.
+
+```bash
+# Recent external writes and deletes over the last 7 days
+curl -H "Authorization: Bearer $ADMIN_KEY" "$AEGIS/v1/admin/sync/operations?window=7d&effect=mutating"
+
+# 24-hour rolled-up sync activity summary
+curl -H "Authorization: Bearer $ADMIN_KEY" "$AEGIS/v1/admin/sync/summary?window=24h"
+```
+
 ### Access audit log
 
 Durable, append-only record of allowed and denied data access. Stored in
