@@ -95,7 +95,9 @@ func TestHandleAdmin_FriendlyShellPaths(t *testing.T) {
 		"/home",
 		"/library",
 		"/services",
+		"/hygiene",
 		"/advanced",
+		"/hygiene/",
 		"/library/",
 		"/v1/admin",
 		"/v1/admin/",
@@ -211,7 +213,10 @@ func TestAdminRoutes_AuthRequired(t *testing.T) {
 	// Every admin route requires admin credentials (issues #98, #181).
 	for _, p := range []struct{ method, path string }{
 		{"GET", "/v1/admin/"},
+		{"GET", "/hygiene"},
 		{"GET", "/v1/admin/summary"},
+		{"GET", "/v1/admin/hygiene/checks"},
+		{"GET", "/v1/admin/hygiene/opportunities"},
 		{"POST", "/v1/admin/cache/clear"},
 		{"GET", "/v1/admin/library/playlists"},
 	} {
@@ -223,13 +228,20 @@ func TestAdminRoutes_AuthRequired(t *testing.T) {
 		}
 	}
 
-	// With admin credentials the HTML shell serves.
+	// With admin credentials the HTML shell and hygiene API serve.
 	req := httptest.NewRequest("GET", "/v1/admin/", nil)
 	req.Header.Set("X-Api-Key", "test-key")
 	w := httptest.NewRecorder()
 	dispatchAdmin(srv, w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("html shell with auth = %d, want 200", w.Code)
+	}
+	req = httptest.NewRequest("GET", "/hygiene", nil)
+	req.Header.Set("X-Api-Key", "test-key")
+	w = httptest.NewRecorder()
+	dispatchAdmin(srv, w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `id="tab-hygiene"`) || !strings.Contains(w.Body.String(), `/v1/admin/hygiene/checks`) {
+		t.Fatalf("/hygiene shell with auth = %d", w.Code)
 	}
 
 	// Unknown path with auth.
@@ -464,5 +476,53 @@ func TestHandleAdminSummary_ProviderJSONFlags(t *testing.T) {
 	}
 	if !summary.Services[0].HasOAuth || summary.Services[0].Action != "inject" {
 		t.Fatalf("spotify flags = %+v", summary.Services[0])
+	}
+}
+
+// TestAdminHygieneShellAndRoutes_NotOnPublishedAPIListener verifies the
+// /hygiene SPA route and every /v1/admin/hygiene/* API route stay strictly on
+// the in-tailnet admin listener and return 404 on the published API listener.
+func TestAdminHygieneShellAndRoutes_NotOnPublishedAPIListener(t *testing.T) {
+	srv := adminSplitServer(t)
+	probes := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/hygiene"},
+		{http.MethodGet, "/hygiene/"},
+		{http.MethodGet, "/v1/admin/hygiene/checks"},
+		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check"},
+		{http.MethodPost, "/v1/admin/hygiene/checks/svc/dup-check/run"},
+		{http.MethodGet, "/v1/admin/hygiene/opportunities"},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/approve"},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve"},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss"},
+	}
+
+	mux := http.NewServeMux()
+	registerAdminRoutes(mux, srv)
+	published := apiAllowlistGate(srv.AdminMiddleware(mux.ServeHTTP))
+
+	for _, tc := range probes {
+		if apiRouteAllowed(tc.method, tc.path) {
+			t.Errorf("apiRouteAllowed(%s %s) = true, want false", tc.method, tc.path)
+		}
+
+		req := withExternalAPI(httptest.NewRequest(tc.method, tc.path, strings.NewReader(`{}`)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer admin-key")
+		w := httptest.NewRecorder()
+		published.ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Errorf("published API listener %s %s = %d, want 404", tc.method, tc.path, w.Code)
+		}
+
+		// Agent key on the in-tailnet admin listener must be refused (403).
+		reqAgent := adminRequest(tc.method, tc.path, "agent-key", `{}`)
+		wAgent := httptest.NewRecorder()
+		mux.ServeHTTP(wAgent, reqAgent)
+		if wAgent.Code != http.StatusForbidden {
+			t.Errorf("agent key on admin listener %s %s = %d, want 403", tc.method, tc.path, wAgent.Code)
+		}
 	}
 }

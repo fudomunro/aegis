@@ -24,6 +24,8 @@ func TestAdminHTML_UICleanup(t *testing.T) {
 		`id="panel-home"`,
 		`id="tab-services"`,
 		`id="tab-library"`,
+		`id="tab-hygiene"`,
+		`id="panel-hygiene"`,
 		`id="tab-advanced"`,
 		`id="panel-advanced"`,
 		// Aperture setup lives under Advanced (issue #150), not a top-level tab
@@ -53,6 +55,7 @@ func TestAdminHTML_UICleanup(t *testing.T) {
 		`"home"`,
 		`"library"`,
 		`"services"`,
+		`"hygiene"`,
 		`"advanced"`,
 		`id="services-help"`,
 		`id="map-libraries"`,
@@ -308,5 +311,75 @@ func TestAdminHTML_ConflictsPanel(t *testing.T) {
 	// admin write.
 	if !strings.Contains(body, `encodeURIComponent(id) + "/" + (accept ? "accept" : "reject")`) {
 		t.Fatal("conflict buttons must post accept/reject by id")
+	}
+}
+
+// TestAdminHTML_HygienePanel pins the Data hygiene admin surface: dedicated SPA
+// route, declaration-driven check & rule-fields rendering, cleanup opportunity
+// queue controls, Library pending count badge, and admin-only API paths.
+func TestAdminHTML_HygienePanel(t *testing.T) {
+	srv := testServerWithBase(&Config{}, "https://aegis.example.com")
+	req := httptest.NewRequest("GET", "/v1/admin", nil)
+	w := httptest.NewRecorder()
+	srv.admin().HandleAdmin(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	body := w.Body.String()
+
+	for _, want := range []string{
+		`id="tab-hygiene"`,
+		`id="panel-hygiene"`,
+		`id="library-hygiene-badge"`,
+		`id="hygiene-tab-badge"`,
+		`id="library-hygiene-hint"`,
+		`id="hygiene-checks"`,
+		`id="hygiene-opportunities"`,
+		`id="hygiene-filter-service"`,
+		`id="hygiene-filter-kind"`,
+		`id="hygiene-status-filter"`,
+		`id="hygiene-batch-bar"`,
+		`id="hygiene-batch-approve"`,
+		`id="hygiene-batch-dismiss"`,
+		`id="hygiene-select-all"`,
+		`id="hygiene-store-notice"`,
+		`id="hygiene-queue-notice"`,
+		`id="toc-hygiene"`,
+		`hygiene: "/hygiene"`,
+		`"/hygiene"`,
+		"/v1/admin/hygiene/checks",
+		"/v1/admin/hygiene/opportunities",
+		"loadHygieneTab",
+		"loadHygieneBadge",
+		"applyHygieneBadges",
+		"hygieneRuleFieldHTML",
+		`data-hyg-type="bool"`,
+		`data-hyg-type="int"`,
+		`data-hyg-type="string"`,
+		`data-hyg-type="string[]"`,
+		`data-hyg-check-toggle`,
+		`data-hyg-check-save`,
+		`data-hyg-check-run`,
+		`data-hyg-cadence`,
+		`data-hyg-opp-approve`,
+		`data-hyg-opp-confirm-approve`,
+		`data-hyg-opp-dry-run`,
+		`data-hyg-opp-dismiss`,
+		`data-hyg-opp-select`,
+		`data-hyg-cancel-job`,
+		"Confirm upstream change",
+		"This connector cannot apply changes automatically",
+		"isSafeHttpUrl",
+		"hygHasRealTime",
+		`rel="noopener noreferrer"`,
+		"Dry run passed",
+		"Sync job queue is disabled",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("admin HTML missing hygiene UI marker %q", want)
+		}
+	}
+	if strings.Contains(body, "/me/hygiene") {
+		t.Fatal("admin HTML must not reference agent-facing /me/hygiene paths")
 	}
 }

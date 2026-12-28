@@ -111,6 +111,8 @@ func registerAdminRoutes(mux *http.ServeMux, srv *Server) {
 		"/library/{$}",
 		"/services",
 		"/services/{$}",
+		"/hygiene",
+		"/hygiene/{$}",
 		"/advanced",
 		"/advanced/{$}",
 	} {

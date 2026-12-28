@@ -30,7 +30,7 @@ the shared word “agent”.
 
 | Surface | Path | Audiences | Notes |
 |---------|------|-----------|-------|
-| Admin SPA | `internal/core/web/admin.html` (served `/`, `/library`, `/services`, `/advanced`) | End user (admin), Human ops | Checklist-driven; never shows OAuth secrets. Issue numbers appear in copy (`#76`, `#39`, …). |
+| Admin SPA | `internal/admin/web/admin.html` (served `/`, `/library`, `/services`, `/hygiene`, `/advanced`) | End user (admin), Human ops | Checklist-driven; never shows OAuth secrets or agent-facing hygiene controls. No issue numbers in visible copy. |
 | App consent | `internal/core/web/app_authorize.html` (`/v1/apps/authorize`) | End user (admin), Third-party app user | Cautious consent; scoped app credential ≠ provider OAuth token. |
 | Connect demo | `internal/core/web/third_party_demo.html` (`/demo/third-party`) | End user, Developer integrator | Free/busy story; “minimal consent”. |
 | Marketing site | `site/index.html` (+ `style.css`, `site.js`) | Prospective adopter | Metaphor-heavy (jellyfish). Not served by the binary; claims must match README/SECURITY. |
@@ -64,7 +64,7 @@ the shared word “agent”.
 | `/me/{kind}` | Runtime LLM agent | Third-party apps (scoped), admin Library tab | Neutral fields (`sources[]`, `canonical`, `truncated`, `entity_id`, `match`). Actionable `EmptyMsg`/`DenyMsg`/`FailMsg`. |
 | `/v1/services/{id}/…` | Runtime LLM agent (content/ingest) | Human ops (imports) | Boundary errors: “content/ingest only”. |
 | `/v1/auth/*`, `/v1/apps/*` | End user (browser), Third-party app | Human ops | Short OAuth machine strings; human success pages. |
-| `/v1/admin/*` | Admin UI | Human ops curl, Security auditor | Diagnostic + prescriptive `fix` strings (hook-health is best-in-class). |
+| `/v1/admin/*` | Admin UI | Human ops curl, Security auditor | Diagnostic + prescriptive `fix` strings (hook-health is best-in-class). Includes declaration-driven data hygiene checks and cleanup opportunity review (`/hygiene`, `/v1/admin/hygiene/*`). |
 | `/healthz`, `/readyz`, `/metrics` | Supervisors, Ops/Prometheus | — | Deliberately free of config detail; metrics never label agent identities. |
 | Audit log | Security auditor, Human ops | — | `agent`, `surface`, `target`, `data_type`, `decision`, `reason`. |
 
@@ -110,7 +110,7 @@ Built in `HandlePreRequest` and delivered as system/developer instructions.
 **Gaps:** no single in-runtime agent API doc (OpenAPI is step-4 follow-up).
 
 ### B. End user (tailnet admin)
-**Surfaces:** admin.html (Home/Services/Library/Advanced + Immich wizard), app authorize, OAuth login pages, README Quick Start + Connecting Services, `aegis.example.json`, marketing `site/`.
+**Surfaces:** admin.html (Home/Services/Library/Data hygiene/Advanced + connector-declared setup flows), app authorize, OAuth login pages, README Quick Start + Connecting Services, `aegis.example.json`, marketing `site/`.
 
 **Strengths:** setup path is real; secrets never displayed.
 

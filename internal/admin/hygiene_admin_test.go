@@ -1113,3 +1113,183 @@ func TestHandleAdminHygiene_UnknownPathsAndMethods(t *testing.T) {
 	}
 	_ = errors.New
 }
+
+type fakeHygieneDryConnector struct {
+	*fakeHygieneConnector
+}
+
+func (f *fakeHygieneDryConnector) DryRunHygiene(_ context.Context, opp shared.CleanupOpportunity) (shared.HygieneApplyResult, error) {
+	return shared.HygieneApplyResult{Applied: false, Message: "dry ok"}, nil
+}
+
+var _ connectors.HygieneDryRunner = (*fakeHygieneDryConnector)(nil)
+
+func TestHandleAdminHygiene_EnrichedUIReadModels(t *testing.T) {
+	h, _, _, _ := newHygieneTestHandlers(t)
+	// Add a dry-run capable connector and set service display names.
+	h.Connectors["svc-write"] = &fakeHygieneDryConnector{fakeHygieneConnector: h.Connectors["svc-write"].(*fakeHygieneConnector)}
+	host := h.Host.(*fakeAdminHost)
+	h.Host = &namedAdminHost{
+		fakeAdminHost: host,
+		names: map[string]string{
+			"svc-write": "Write Service",
+			"svc-ro":    "Read-Only Service",
+		},
+	}
+
+	// 1. Enable svc-write/dup-payees with daily cadence (86400) so schedule next_run_at is populated.
+	w := httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPut, "/v1/admin/hygiene/checks/svc-write/dup-payees",
+		`{"enabled":true,"rules":{"threshold":90},"every_seconds":86400}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("enable = %d %s", w.Code, w.Body.String())
+	}
+
+	// Record a run job on the check and run it to completion so last_job_state is populated.
+	job, err := syncjobs.EnqueueHygieneCheck(h.SyncJobs, "records", "svc-write", "dup-payees")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Hygiene.UpdateCheckLastJob("svc-write", "dup-payees", job.ID)
+	runQueuedJobs(t, h)
+
+	// Seed pending opportunities (including one for the read-only check) and run a dry-run apply on writeOpp.
+	writeOpp, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees",
+		Fingerprint: "fp-ui-1", Summary: "Duplicate record pair",
+		Reason: "exact match", Items: []shared.HygieneItemRef{{ID: "r1", Label: "Alpha"}},
+		ActionLabel: "Merge pair",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roOpp, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-ro", Kind: "people", CheckID: "dup-contacts",
+		Fingerprint: "fp-ui-ro", Summary: "Read-only candidate",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := syncjobs.EnqueueHygieneApply(h.SyncJobs, "records", writeOpp, writeOpp.Revision, true); err != nil {
+		t.Fatal(err)
+	}
+	runQueuedJobs(t, h)
+
+	// 2. GET /v1/admin/hygiene/checks returns enriched display names, job state, next_run_at, and envelope metadata.
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodGet, "/v1/admin/hygiene/checks", ""))
+	if w.Code != http.StatusOK {
+		t.Fatalf("list checks = %d %s", w.Code, w.Body.String())
+	}
+	var checksResp struct {
+		Checks               []HygieneCheckView `json:"checks"`
+		SyncQueueEnabled     bool               `json:"sync_queue_enabled"`
+		SyncSchedulesEnabled bool               `json:"sync_schedules_enabled"`
+		PendingTotal         int                `json:"pending_total"`
+		PendingByKind        map[string]int     `json:"pending_by_kind"`
+		PendingByService     map[string]int     `json:"pending_by_service"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &checksResp); err != nil {
+		t.Fatal(err)
+	}
+	if !checksResp.SyncQueueEnabled || !checksResp.SyncSchedulesEnabled || checksResp.PendingTotal != 2 {
+		t.Fatalf("checks envelope = %+v", checksResp)
+	}
+	if checksResp.PendingByKind["records"] != 1 || checksResp.PendingByKind["people"] != 1 {
+		t.Fatalf("pending_by_kind = %+v", checksResp.PendingByKind)
+	}
+	if checksResp.PendingByService["svc-write"] != 1 || checksResp.PendingByService["svc-ro"] != 1 {
+		t.Fatalf("pending_by_service = %+v", checksResp.PendingByService)
+	}
+	var foundWrite, foundRO bool
+	for _, c := range checksResp.Checks {
+		if c.Service == "svc-write" && c.CheckID == "dup-payees" {
+			foundWrite = true
+			if c.ServiceName != "Write Service" || c.LastJobState != syncjobs.SyncJobSucceeded || c.NextRunAt.IsZero() {
+				t.Fatalf("write check view = %+v", c)
+			}
+		}
+		if c.Service == "svc-ro" && c.CheckID == "dup-contacts" {
+			foundRO = true
+			if c.ServiceName != "Read-Only Service" || c.CanApply {
+				t.Fatalf("ro check view = %+v", c)
+			}
+		}
+	}
+	if !foundWrite || !foundRO {
+		t.Fatalf("missing expected checks: write=%v ro=%v", foundWrite, foundRO)
+	}
+
+	// 3. GET /v1/admin/hygiene/opportunities returns declared check metadata + dry-run progress.
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodGet, "/v1/admin/hygiene/opportunities", ""))
+	if w.Code != http.StatusOK {
+		t.Fatalf("list opps = %d %s", w.Code, w.Body.String())
+	}
+	var oppsResp struct {
+		Opportunities   []HygieneOpportunityView `json:"opportunities"`
+		SyncQueueEnabled bool                    `json:"sync_queue_enabled"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &oppsResp); err != nil {
+		t.Fatal(err)
+	}
+	if !oppsResp.SyncQueueEnabled || len(oppsResp.Opportunities) != 2 {
+		t.Fatalf("oppsResp = %+v", oppsResp)
+	}
+	for _, o := range oppsResp.Opportunities {
+		switch o.ID {
+		case writeOpp.ID:
+			if o.ServiceName != "Write Service" || o.CheckLabel != "Duplicate payees" || !o.CanApply || o.ReadOnly || !o.SupportsDryRun || !o.HasConnectorDryRun {
+				t.Fatalf("write opp view = %+v", o)
+			}
+			if o.DryRunState != syncjobs.SyncJobSucceeded || len(o.DryRunProgress) == 0 {
+				t.Fatalf("write opp dry run state/progress = %q %s", o.DryRunState, string(o.DryRunProgress))
+			}
+		case roOpp.ID:
+			if o.ServiceName != "Read-Only Service" || o.CheckLabel != "Duplicate contacts" || o.CanApply || !o.ReadOnly || o.SupportsDryRun {
+				t.Fatalf("ro opp view = %+v", o)
+			}
+		default:
+			t.Fatalf("unexpected opp %+v", o)
+		}
+	}
+
+	// 4. Orphaned applying opportunity recovers back to pending on list.
+	orphan, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees",
+		Fingerprint: "fp-ui-orphan", Summary: "Orphaned applying candidate",
+	})
+	_, _ = h.Hygiene.ClaimOpportunityApplying(orphan.ID, orphan.Revision)
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodGet, "/v1/admin/hygiene/opportunities", ""))
+	var afterOrphan struct {
+		Opportunities []HygieneOpportunityView `json:"opportunities"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &afterOrphan)
+	recovered := false
+	for _, o := range afterOrphan.Opportunities {
+		if o.ID == orphan.ID && o.Status == shared.HygieneStatusPending {
+			recovered = true
+		}
+	}
+	if !recovered {
+		t.Fatalf("expected orphaned applying opp to recover to pending: %+v", afterOrphan.Opportunities)
+	}
+}
+
+type namedAdminHost struct {
+	*fakeAdminHost
+	names map[string]string
+}
+
+func (n *namedAdminHost) ServiceRow(id string) (ServiceFacts, bool) {
+	f, ok := n.fakeAdminHost.ServiceRow(id)
+	if name, exists := n.names[id]; exists {
+		if !ok {
+			return ServiceFacts{ID: id, Name: name}, true
+		}
+		f.Name = name
+		return f, true
+	}
+	return f, ok
+}

@@ -30,11 +30,14 @@ import (
 const maxHygieneBatchApprove = 200
 
 // HygieneCheckView is one connector-declared hygiene check merged with its
-// persisted configuration and pending cleanup opportunity count.
+// persisted configuration, schedule/job status, and pending cleanup
+// opportunity count.
 type HygieneCheckView struct {
 	Service             string                     `json:"service"`
+	ServiceName         string                     `json:"service_name,omitempty"`
 	CheckID             string                     `json:"check_id"`
 	Kind                string                     `json:"kind"`
+	KindLabel           string                     `json:"kind_label,omitempty"`
 	Label               string                     `json:"label"`
 	Description         string                     `json:"description,omitempty"`
 	CanApply            bool                       `json:"can_apply"`
@@ -46,7 +49,29 @@ type HygieneCheckView struct {
 	LastRunAt           time.Time                  `json:"last_run_at,omitempty"`
 	LastError           string                     `json:"last_error,omitempty"`
 	LastJobID           string                     `json:"last_job_id,omitempty"`
+	LastJobState        string                     `json:"last_job_state,omitempty"`
+	NextRunAt           time.Time                  `json:"next_run_at,omitempty"`
 	PendingCount        int                        `json:"pending_count"`
+}
+
+// HygieneOpportunityView wraps shared.CleanupOpportunity with declared check
+// metadata and live apply/dry-run job state so the admin UI renders each
+// opportunity generically from declarations without restating provider copy.
+type HygieneOpportunityView struct {
+	shared.CleanupOpportunity
+	ServiceName        string          `json:"service_name,omitempty"`
+	KindLabel          string          `json:"kind_label,omitempty"`
+	CheckLabel         string          `json:"check_label,omitempty"`
+	CanApply           bool            `json:"can_apply"`
+	ReadOnly           bool            `json:"read_only"`
+	SupportsDryRun     bool            `json:"supports_dry_run,omitempty"`
+	HasConnectorDryRun bool            `json:"has_connector_dry_run,omitempty"`
+	ApplyJobState      string          `json:"apply_job_state,omitempty"`
+	ApplyJobID         string          `json:"apply_job_id,omitempty"`
+	ApplyProgress      json.RawMessage `json:"apply_progress,omitempty"`
+	DryRunState        string          `json:"dry_run_state,omitempty"`
+	DryRunJobID        string          `json:"dry_run_job_id,omitempty"`
+	DryRunProgress     json.RawMessage `json:"dry_run_progress,omitempty"`
 }
 
 // HygieneCheckUpdateRequest is the PUT /v1/admin/hygiene/checks/{service}/{check_id}
@@ -209,7 +234,12 @@ func (h *Handlers) handleHygieneListChecks(w http.ResponseWriter) {
 	}
 	pendingCounts := h.Hygiene.PendingCountsByCheck()
 
+	queueEnabled := h.SyncJobs != nil && h.SyncJobs.Enabled()
+	schedEnabled := h.SyncSchedules != nil && h.SyncSchedules.Enabled()
 	views := make([]HygieneCheckView, 0, len(declared))
+	totalPending := 0
+	pendingByKind := map[string]int{}
+	pendingByService := map[string]int{}
 	for _, spec := range declared {
 		if h.isServiceBlocked(spec.Service) {
 			continue
@@ -225,9 +255,32 @@ func (h *Handlers) handleHygieneListChecks(w http.ResponseWriter) {
 				EverySeconds: spec.DefaultEverySeconds,
 			}
 		}
-		views = append(views, buildHygieneCheckView(spec, cfg, pendingCounts[key]))
+		pending := pendingCounts[key]
+		view := h.buildHygieneCheckView(spec, cfg, pending)
+		views = append(views, view)
+		totalPending += pending
+		if pending > 0 {
+			if spec.Kind != "" {
+				pendingByKind[spec.Kind] += pending
+			}
+			if spec.Service != "" {
+				pendingByService[spec.Service] += pending
+			}
+		}
 	}
-	shared.WriteJSON(w, map[string]any{"checks": views})
+	var paused []string
+	if queueEnabled {
+		paused = h.SyncJobs.Paused()
+	}
+	shared.WriteJSON(w, map[string]any{
+		"checks":                 views,
+		"sync_queue_enabled":     queueEnabled,
+		"sync_schedules_enabled": schedEnabled,
+		"paused":                 paused,
+		"pending_total":          totalPending,
+		"pending_by_kind":        pendingByKind,
+		"pending_by_service":     pendingByService,
+	})
 }
 
 func (h *Handlers) handleHygieneUpdateCheck(w http.ResponseWriter, r *http.Request, service, checkID string) {
@@ -310,7 +363,7 @@ func (h *Handlers) handleHygieneUpdateCheck(w http.ResponseWriter, r *http.Reque
 		"enabled", saved.Enabled, "every_seconds", saved.EverySeconds)
 	h.auditAdminAction(r, service+"/"+checkID, spec.Kind, "hygiene.check.update")
 
-	view := buildHygieneCheckView(spec, saved, h.Hygiene.PendingCount(service, checkID))
+	view := h.buildHygieneCheckView(spec, saved, h.Hygiene.PendingCount(service, checkID))
 	shared.WriteJSON(w, map[string]any{"check": view, "status": "saved"})
 }
 
@@ -390,10 +443,18 @@ func (h *Handlers) handleHygieneListOpportunities(w http.ResponseWriter, r *http
 		CheckID: checkID,
 		Status:  status,
 	})
-	if opps == nil {
-		opps = []shared.CleanupOpportunity{}
+	queueEnabled := h.SyncJobs != nil && h.SyncJobs.Enabled()
+	views := make([]HygieneOpportunityView, 0, len(opps))
+	for _, opp := range opps {
+		if opp.Status == shared.HygieneStatusApplying {
+			h.reconcileOrphanedApplyingOpportunity(&opp)
+		}
+		views = append(views, h.buildHygieneOpportunityView(opp, queueEnabled))
 	}
-	shared.WriteJSON(w, map[string]any{"opportunities": opps})
+	shared.WriteJSON(w, map[string]any{
+		"opportunities":      views,
+		"sync_queue_enabled": queueEnabled,
+	})
 }
 
 func (h *Handlers) handleHygieneApproveOpportunity(w http.ResponseWriter, r *http.Request, id string) {
@@ -646,11 +707,13 @@ func dedupeHygieneIDs(raw []string) []string {
 	return out
 }
 
-func buildHygieneCheckView(spec shared.HygieneCheckSpec, cfg shared.HygieneCheckConfig, pending int) HygieneCheckView {
-	return HygieneCheckView{
+func (h *Handlers) buildHygieneCheckView(spec shared.HygieneCheckSpec, cfg shared.HygieneCheckConfig, pending int) HygieneCheckView {
+	view := HygieneCheckView{
 		Service:             spec.Service,
+		ServiceName:         h.serviceDisplayName(spec.Service),
 		CheckID:             spec.ID,
 		Kind:                spec.Kind,
+		KindLabel:           h.kindDisplayLabel(spec.Kind),
 		Label:               spec.Label,
 		Description:         spec.Description,
 		CanApply:            spec.CanApply,
@@ -664,6 +727,124 @@ func buildHygieneCheckView(spec shared.HygieneCheckSpec, cfg shared.HygieneCheck
 		LastJobID:           cfg.LastJobID,
 		PendingCount:        pending,
 	}
+	if h.SyncJobs != nil && h.SyncJobs.Enabled() && strings.TrimSpace(cfg.LastJobID) != "" {
+		if job, err := h.SyncJobs.GetByID(cfg.LastJobID); err == nil {
+			view.LastJobState = job.State
+		}
+	}
+	if cfg.Enabled && cfg.EverySeconds > 0 && h.SyncSchedules != nil && h.SyncSchedules.Enabled() {
+		if sc, ok := h.SyncSchedules.GetByKey(spec.Kind, syncjobs.SyncJobTypeHygieneCheck, spec.Service, spec.ID); ok && sc.Enabled {
+			view.NextRunAt = sc.NextRunAt
+		}
+	}
+	return view
+}
+
+func (h *Handlers) buildHygieneOpportunityView(opp shared.CleanupOpportunity, queueEnabled bool) HygieneOpportunityView {
+	view := HygieneOpportunityView{
+		CleanupOpportunity: opp,
+		ServiceName:        h.serviceDisplayName(opp.Service),
+		KindLabel:          h.kindDisplayLabel(opp.Kind),
+		CanApply:           false,
+		ReadOnly:           true,
+	}
+
+	jobKind := hygieneJobLookupKind(opp.Kind)
+	if spec, provider, ok := connectors.FindHygieneCheck(h.Connectors, opp.Service, opp.CheckID); ok {
+		view.CheckLabel = spec.Label
+		view.CanApply = spec.CanApply && !h.isServiceBlocked(opp.Service)
+		view.ReadOnly = !view.CanApply
+		view.SupportsDryRun = view.CanApply && queueEnabled
+		if _, ok := provider.(connectors.HygieneDryRunner); ok {
+			view.HasConnectorDryRun = true
+		}
+	}
+
+	if queueEnabled {
+		oppID := strings.TrimSpace(opp.ID)
+		if oppID != "" {
+			approvedJobID := ""
+			if h.Hygiene != nil && h.Hygiene.Enabled() {
+				if _, jid, ok := h.Hygiene.GetOpportunityApproval(oppID); ok {
+					approvedJobID = strings.TrimSpace(jid)
+				}
+			}
+			var applyJob syncjobs.SyncJob
+			var hasApplyJob bool
+			if approvedJobID != "" {
+				if job, err := h.SyncJobs.GetByID(approvedJobID); err == nil && !syncjobs.ParseHygieneApplyPayload(job.Payload).DryRun {
+					applyJob = job
+					hasApplyJob = true
+				}
+			}
+			if !hasApplyJob {
+				if job, ok := h.SyncJobs.GetByKey(jobKind, syncjobs.SyncJobTypeHygieneApply, opp.Service, "opp:"+oppID); ok && !syncjobs.ParseHygieneApplyPayload(job.Payload).DryRun {
+					applyJob = job
+					hasApplyJob = true
+				}
+			}
+			if hasApplyJob {
+				view.ApplyJobID = applyJob.ID
+				view.ApplyJobState = applyJob.State
+				if hasNonEmptyJSON(applyJob.Progress) {
+					view.ApplyProgress = append(json.RawMessage(nil), applyJob.Progress...)
+				}
+			}
+
+			if dryJob, ok := h.SyncJobs.GetByKey(jobKind, syncjobs.SyncJobTypeHygieneApply, opp.Service, "opp:"+oppID+":dry_run"); ok {
+				view.DryRunJobID = dryJob.ID
+				view.DryRunState = dryJob.State
+				if hasNonEmptyJSON(dryJob.Progress) {
+					view.DryRunProgress = append(json.RawMessage(nil), dryJob.Progress...)
+				}
+			}
+		}
+	}
+	return view
+}
+
+func (h *Handlers) serviceDisplayName(serviceID string) string {
+	serviceID = strings.TrimSpace(serviceID)
+	if serviceID == "" {
+		return ""
+	}
+	if h.Host != nil {
+		if svc, ok := h.Host.ServiceRow(serviceID); ok && strings.TrimSpace(svc.Name) != "" {
+			return svc.Name
+		}
+	}
+	if name, ok := connectors.ServiceName(serviceID); ok && strings.TrimSpace(name) != "" {
+		return name
+	}
+	return ""
+}
+
+func (h *Handlers) kindDisplayLabel(kindID string) string {
+	kindID = strings.TrimSpace(kindID)
+	if kindID == "" {
+		return ""
+	}
+	if h.KindCatalog != nil {
+		if regKind, ok := h.KindCatalog.RegistryKind(kindID); ok && regKind != nil {
+			if label := strings.TrimSpace(regKind.Def().Label); label != "" {
+				return label
+			}
+		}
+	}
+	return ""
+}
+
+func hygieneJobLookupKind(kind string) string {
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		return shared.HygieneKindScope
+	}
+	return kind
+}
+
+func hasNonEmptyJSON(raw json.RawMessage) bool {
+	s := strings.TrimSpace(string(raw))
+	return s != "" && s != "{}" && s != "null"
 }
 
 func (h *Handlers) isServiceBlocked(service string) bool {

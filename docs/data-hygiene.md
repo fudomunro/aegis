@@ -1,13 +1,14 @@
 # Data hygiene
 
-Status: **Phase 2 landed** — shared seam vocabulary (`internal/shared/hygiene.go`),
+Status: **Phase 3 landed** — shared seam vocabulary (`internal/shared/hygiene.go`),
 the connector-declared `HygieneProvider` and optional `HygieneDryRunner`
 seams (`internal/connectors/hygiene.go`), shared deduplication primitives
 (`internal/kinds`), the durable SQLite store (`internal/core/hygiene`),
 durable queued execution and recurring scheduling through `internal/syncjobs`
-(`internal/syncjobs/hygiene_runner.go`), and the admin-only `/v1/admin/hygiene/*`
-HTTP API (`internal/admin/hygiene_admin.go`). Admin UI panels (Phase 3) and
-concrete connector checks (Phases 4–5) follow on this contract.
+(`internal/syncjobs/hygiene_runner.go`), the admin-only `/v1/admin/hygiene/*`
+HTTP API (`internal/admin/hygiene_admin.go`), and the declaration-driven admin
+UI (`internal/admin/web/admin.html`, served at `/hygiene`). Concrete upstream
+connector checks (Phases 4–5) follow on this contract.
 
 Related product rules: named-service connectors; admin listener stays in-tailnet
 and never published; Aegis does not store media (canonical content stays on the
@@ -270,3 +271,45 @@ listener (see [`api.md`](api.md)):
 | `/v1/admin/hygiene/opportunities/approve` | `POST` | Batch approve (`{"ids":[...],"revisions":{...}}`) — requires a client-supplied reviewed revision per ID, validates each item, and queues one `hygiene_apply` job per approved opportunity |
 | `/v1/admin/hygiene/opportunities/{id}/approve` | `POST` | Approve a reviewed cleanup opportunity (`{"revision":"..."}`, optional `dry_run: true`), transition status to `applying`, and enqueue an idempotent `hygiene_apply` job (`400` for read-only checks, `409` on revision mismatch, `503` when the sync queue is disabled) |
 | `/v1/admin/hygiene/opportunities/{id}/dismiss` | `POST` | Dismiss a pending or failed cleanup opportunity and record an audit entry |
+
+---
+
+## Admin UI
+
+Data hygiene lives on the admin management surface at the durable SPA route
+`/hygiene` (served by `internal/admin/web/admin.html` behind `AdminMiddleware`
+and excluded from the published API listener allowlist):
+
+- **Navigation and visibility.** Reachable from the top **Data hygiene** tab
+  (`/hygiene`), the **Advanced** table of contents, and a subtle pending-count
+  badge and review hint on the **Library** tab (plus per-library-kind count chips
+  on the Library switcher) shown only when pending cleanup opportunities exist.
+  When everything is clean or hygiene storage is disabled, the Library tab shows
+  no hygiene badge or clutter.
+- **Declaration-driven hygiene checks.** The checks panel loads
+  `GET /v1/admin/hygiene/checks`, groups checks by service, and renders each
+  check's rule inputs generically from its declared `rules` (`bool`, `int`,
+  `string`, and `string[]` with declared labels, descriptions, placeholders, and
+  defaults). Operators can enable or disable each check, save rules and schedule
+  cadence (manual / hourly / daily / weekly), and trigger **Run check now** with
+  live job status polling showing last run time, last error, next scheduled run,
+  and pending opportunity count. Clear empty and disabled notices appear when no
+  connector declares checks yet, when hygiene storage is disabled, or when the
+  sync job queue is disabled.
+- **Cleanup opportunities review queue.** Loads
+  `GET /v1/admin/hygiene/opportunities` with service, library kind, and status
+  (`pending`, `applying`, `applied`, `dismissed`, `failed`, or all) filters. Each
+  card renders service, library kind, declared check label, `summary`, `reason`,
+  `items[]` (with validated `http://`/`https://` upstream deep links opening in
+  a new tab), and declared `action_label`. Apply-capable opportunities
+  (`can_apply: true`) offer inline confirmation before **Approve**, optional
+  **Dry run** preview (`dry_run: true`), and **Dismiss**, while showing inline
+  queued/running apply job state and dry-run results. Read-only checks
+  (`can_apply: false`) show a clear note that the connector cannot apply changes
+  automatically plus any declared upstream deep link instead of an Approve
+  button. Multi-select checkboxes with **Approve selected** and **Dismiss
+  selected** support working through duplicate groups in batch while echoing
+  reviewed revisions on every approval.
+- **Declare, don't render.** `admin.html` contains no provider-specific hygiene
+  check copy, provider names in the hygiene panel, or built-in library kind
+  branches. `TestAdminHTML_RestatesNoHygieneCopy` enforces this contract.
