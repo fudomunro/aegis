@@ -299,3 +299,4 @@ After the overlap call-outs above, the stable concepts.
 - Threat model for auditors: [`threat-model.md`](threat-model.md)
 - CalDAV/CardDAV setup: [`caldav-carddav.md`](caldav-carddav.md)
 - User-defined kinds: [`user-defined-kinds.md`](user-defined-kinds.md)
+- Data hygiene: [`data-hygiene.md`](data-hygiene.md)

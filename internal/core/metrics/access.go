@@ -11,6 +11,8 @@ const (
 	MetricSurfaceLibrary = "library"
 	// MetricSurfaceAuth is used for authentication denials (issue #105).
 	MetricSurfaceAuth = "auth"
+	// MetricSurfaceAdmin is used for admin-surface audit records (issue #433).
+	MetricSurfaceAdmin = "admin"
 )
 
 // Cache outcome recorded with an access event.

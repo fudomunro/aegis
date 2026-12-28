@@ -166,6 +166,14 @@ func registerAdminRoutes(mux *http.ServeMux, srv *Server) {
 	}
 	mux.HandleFunc("/v1/admin/udk", adminOnly(srv.admin().HandleAdminUDK))
 	mux.HandleFunc("/v1/admin/udk/{path...}", adminOnly(srv.admin().HandleAdminUDK))
+	// Data hygiene (issue #433): strictly admin-gated, excluded from the API
+	// listener allowlist in listener.go.
+	mux.HandleFunc("/v1/admin/hygiene/checks", adminOnly(srv.admin().HandleAdminHygiene))
+	mux.HandleFunc("/v1/admin/hygiene/checks/{service}/{check_id}", adminOnly(srv.admin().HandleAdminHygiene))
+	mux.HandleFunc("/v1/admin/hygiene/checks/{service}/{check_id}/run", adminOnly(srv.admin().HandleAdminHygiene))
+	mux.HandleFunc("/v1/admin/hygiene/opportunities", adminOnly(srv.admin().HandleAdminHygiene))
+	mux.HandleFunc("/v1/admin/hygiene/opportunities/{id}/approve", adminOnly(srv.admin().HandleAdminHygiene))
+	mux.HandleFunc("/v1/admin/hygiene/opportunities/{id}/dismiss", adminOnly(srv.admin().HandleAdminHygiene))
 
 	// Fallback: unlisted /v1/admin/* paths answer 404 (the former
 	// handleAdminRoutes default case). Pattern specificity ensures every

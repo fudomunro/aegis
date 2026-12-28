@@ -231,6 +231,12 @@ func TestWriteRoutes_CrossOriginFormAndTextPlain(t *testing.T) {
 		{http.MethodPost, "/v1/admin/cache/clear", "text/plain", `{}`, true},
 		{http.MethodPost, "/v1/admin/mail/sync", "text/plain", `{"max_messages":1}`, true},
 		{http.MethodPost, "/v1/admin/udk/sources", "text/plain", `{"id":"x"}`, true},
+		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check", "text/plain", `{"enabled":true}`, true},
+		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check", "application/json", `{"enabled":true}`, true},
+		{http.MethodPost, "/v1/admin/hygiene/checks/svc/dup-check/run", "text/plain", `{}`, true},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve", "text/plain", `{}`, true},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss", "text/plain", `{}`, true},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss", "application/json", `{}`, true},
 		{http.MethodPost, "/me/photos/share", "text/plain", `{}`, true},
 		{http.MethodDelete, "/me/links/abc", "application/json", `{}`, true},
 	}
@@ -546,6 +552,53 @@ func TestIsHookPath(t *testing.T) {
 		r := httptest.NewRequest("POST", c.path, nil)
 		if got := isHookPath(r); got != c.want {
 			t.Errorf("isHookPath(%q) = %v, want %v", c.path, got, c.want)
+		}
+	}
+}
+
+func TestCSRFGuard_HygieneWrites(t *testing.T) {
+	srv := adminSplitServer(t)
+	srv.authMode = AuthModeTailnet
+	srv.identity = fakeIdentity{login: "admin@example.com"}
+
+	for _, rt := range []struct{ method, path, body string }{
+		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check", `{"enabled":true}`},
+		{http.MethodPost, "/v1/admin/hygiene/checks/svc/dup-check/run", `{}`},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve", `{}`},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss", `{}`},
+	} {
+		// Tailnet same-origin JSON passes CSRF (503 disabled store proves it reached the handler).
+		req := httptest.NewRequest(rt.method, rt.path, strings.NewReader(rt.body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "https://aegis.example.com")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		w := httptest.NewRecorder()
+		dispatchAdmin(srv, w, req)
+		if w.Code == http.StatusForbidden || w.Code == http.StatusUnauthorized {
+			t.Fatalf("same-origin tailnet %s %s rejected by perimeter/CSRF: %d %s",
+				rt.method, rt.path, w.Code, w.Body.String())
+		}
+
+		// Tailnet cross-origin write must be rejected with 403 by csrfGuard.
+		req = httptest.NewRequest(rt.method, rt.path, strings.NewReader(rt.body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", "https://evil.example.com")
+		w = httptest.NewRecorder()
+		dispatchAdmin(srv, w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("cross-origin tailnet %s %s = %d, want 403; body=%s",
+				rt.method, rt.path, w.Code, w.Body.String())
+		}
+
+		// Unsupported Content-Type (text/plain) rejected even with admin API key.
+		req = httptest.NewRequest(rt.method, rt.path, strings.NewReader(rt.body))
+		req.Header.Set("Content-Type", "text/plain")
+		req.Header.Set("X-Api-Key", "admin-key")
+		w = httptest.NewRecorder()
+		dispatchAdmin(srv, w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("text/plain %s %s = %d, want 403; body=%s",
+				rt.method, rt.path, w.Code, w.Body.String())
 		}
 	}
 }

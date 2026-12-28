@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -95,6 +96,90 @@ func TestKindLiterals_HubNeverNamesAKind(t *testing.T) {
 	}
 	if len(failures) > 0 {
 		t.Fatalf("core must not name a built-in kind (AGENTS.md non-negotiables):\n%s",
+			strings.Join(failures, "\n"))
+	}
+}
+
+// hygieneForbiddenProviderLiterals are concrete connector providers whose names
+// must never appear as string literals in core or in the generic data-hygiene
+// seam/store/admin files (issue #433).
+var hygieneForbiddenProviderLiterals = []string{
+	"ynab",
+	"YNAB",
+	"google-contacts",
+	"Google Contacts",
+	"microsoft-contacts",
+	"Microsoft Contacts",
+	"carddav",
+	"CardDAV",
+	"caldav",
+	"CalDAV",
+}
+
+func TestHygieneCoreAndAdmin_ProviderAndKindFree(t *testing.T) {
+	root := repoRoot(t)
+	kindIDs := map[string]bool{}
+	for _, k := range kinds.BuiltinLibraryKinds {
+		kindIDs[k.ID] = true
+	}
+
+	// 1. Hub non-test Go files must never name any hygiene provider.
+	hubDir := filepath.Join(root, "internal", "core")
+	entries, err := os.ReadDir(hubDir)
+	if err != nil {
+		t.Fatalf("read internal/core: %v", err)
+	}
+	fset := token.NewFileSet()
+	var failures []string
+
+	scanFile := func(rel string, checkKinds bool) {
+		f, err := parser.ParseFile(fset, filepath.Join(root, filepath.FromSlash(rel)), nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", rel, err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			val, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				return true
+			}
+			if checkKinds && kindIDs[val] {
+				failures = append(failures, rel+": built-in kind literal "+lit.Value+" — keep hygiene plumbing kind-agnostic")
+			}
+			for _, bad := range hygieneForbiddenProviderLiterals {
+				if strings.Contains(val, bad) {
+					failures = append(failures, rel+": provider literal "+strconv.Quote(bad)+" in "+lit.Value+" — connectors own provider checks")
+				}
+			}
+			return true
+		})
+	}
+
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		scanFile("internal/core/"+name, false)
+	}
+
+	// 2. Dedicated hygiene seam, dedupe, store, and admin files stay both
+	// provider-free and built-in-kind-free.
+	for _, rel := range []string{
+		"internal/shared/hygiene.go",
+		"internal/connectors/hygiene.go",
+		"internal/kinds/hygiene_dedupe.go",
+		"internal/core/hygiene/store.go",
+		"internal/admin/hygiene_admin.go",
+	} {
+		scanFile(rel, true)
+	}
+
+	if len(failures) > 0 {
+		t.Fatalf("hygiene plumbing must stay provider-free and kind-agnostic:\n%s",
 			strings.Join(failures, "\n"))
 	}
 }

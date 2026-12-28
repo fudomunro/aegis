@@ -1,9 +1,9 @@
 // Package admin is the management surface: the `/v1/admin/*` handlers, the
 // admin UI shell, setup flows, admin-owned writes (data grants, apps, data
-// scopes, UDK overlay, connections, ownership), and the admin read models
-// over sync jobs, search, mail, metrics, and maintenance. The hub constructs
-// Handlers, mounts its routes behind the admin perimeter, and implements
-// Host (issue #358).
+// scopes, UDK overlay, connections, ownership, data hygiene), and the admin
+// read models over sync jobs, search, mail, metrics, and maintenance. The hub
+// constructs Handlers, mounts its routes behind the admin perimeter, and
+// implements Host (issue #358).
 package admin
 
 import (
@@ -114,4 +114,9 @@ type Host interface {
 	InvalidateService(serviceID string)
 	// InvalidateLibraryKind drops cached aggregates for one library kind.
 	InvalidateLibraryKind(kindID string)
+
+	// AuditAdminAction records an admin-surface state change in the durable
+	// audit log (fail-open when disabled). Identifiers only — never rule values
+	// or request bodies.
+	AuditAdminAction(r *http.Request, target, kind, action string)
 }

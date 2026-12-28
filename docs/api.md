@@ -842,6 +842,12 @@ GET /v1/admin/apps/{id} — inspect an app
 PATCH /v1/admin/apps/{id} — update {"name","scopes","disabled"}
 DELETE /v1/admin/apps/{id} — revoke an app
 POST /v1/admin/apps/{id}/rotate — issue a new token; the old one dies
+GET /v1/admin/hygiene/checks — list declared hygiene checks merged with persisted config and pending opportunity counts
+PUT /v1/admin/hygiene/checks/{service}/{check_id} — enable/disable a hygiene check and update its validated rules and cadence
+POST /v1/admin/hygiene/checks/{service}/{check_id}/run — trigger an on-demand hygiene check run
+GET /v1/admin/hygiene/opportunities — list cleanup opportunities (?service=&kind=&check_id=&status=)
+POST /v1/admin/hygiene/opportunities/{id}/approve {"revision":"…"} — approve a pending cleanup opportunity (requires reviewed revision; 409 on mismatch; refused for read-only checks)
+POST /v1/admin/hygiene/opportunities/{id}/dismiss — dismiss a pending cleanup opportunity
 POST /me/photos/share — publish one photo to a share target (admin; see connect/bluesky.md)
 ```
 

@@ -201,3 +201,15 @@ mean in prose:
   synonyms: “user-defined type”, “UDT”, “type pack”. Wire names follow the
   concept (`/v1/admin/udk`, `user_kinds_dir`), as do the on-disk names —
   `user_kinds.json`, `user-kinds/`, `AEGIS_USER_KINDS_DIR`.
+
+---
+
+## Data hygiene
+
+| Prefer | Means | Notes |
+|--------|-------|-------|
+| **Data hygiene** | Keeping data on connected services clean and consistent (such as merging duplicate payees or duplicate contacts) through connector-declared checks and admin-approved fixes | Distinct from **convergence** (keeping copies aligned across services) and **sync maintenance** (monitoring connector reliability) |
+| **Hygiene check** | One connector-declared rule-based check a user can enable and configure on a connected service to detect cleanup candidates | Owned by the service's **connector** via `HygieneProvider`, not by the hub or `syncjobs`. May be apply-capable (`can_apply: true`) or detection-only (`can_apply: false`) |
+| **Cleanup opportunity** | One candidate fix produced by running an enabled **hygiene check**, stored durably until an **admin principal** approves or dismisses it | Keyed by a deterministic **fingerprint** per `(service, check_id)` so re-runs do not duplicate opportunities or resurrect dismissed ones |
+
+See [`data-hygiene.md`](data-hygiene.md) for the seam contract, single-service-first scope, admin-only write perimeter, and read-only posture.

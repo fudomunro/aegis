@@ -21,6 +21,7 @@ import (
 	"github.com/fudomunro/aegis/internal/core/audit"
 	"github.com/fudomunro/aegis/internal/core/copies"
 	"github.com/fudomunro/aegis/internal/core/hookhealth"
+	"github.com/fudomunro/aegis/internal/core/hygiene"
 	"github.com/fudomunro/aegis/internal/core/mail"
 	"github.com/fudomunro/aegis/internal/core/metrics"
 	"github.com/fudomunro/aegis/internal/core/ownership"
@@ -386,6 +387,26 @@ func Run() {
 		}
 	}
 
+	// Data-hygiene configs and cleanup opportunities (issue #433): co-located
+	// with sync_jobs.db / copy_ledger.db when enabled, disabled when empty.
+	var hygieneDB *sql.DB
+	hygienePath := paths.SyncJobs
+	if syncStore != nil && syncStore.Enabled() {
+		hygieneDB = syncStore.DB()
+	} else if copyLedger != nil && copyLedger.Enabled() {
+		hygieneDB = copyLedger.DB()
+		hygienePath = paths.CopyLedger
+	}
+	hygieneStore, err := hygiene.OpenStore(hygieneDB, hygienePath)
+	if err != nil {
+		slog.Error("failed to open hygiene store", "path", hygienePath, "error", err)
+		os.Exit(1)
+	}
+	if hygieneStore != nil {
+		defer hygieneStore.Close()
+		slog.Info("hygiene store ready", "path", hygieneStore.Path(), "enabled", hygieneStore.Enabled())
+	}
+
 	mailArchive, err := mail.Open(paths.MailArchive)
 	if err != nil {
 		slog.Error("failed to open mail archive", "path", paths.MailArchive, "error", err)
@@ -475,6 +496,7 @@ func Run() {
 		syncJobs:      syncStore,
 		syncSchedules: scheduleStore,
 		syncConflicts: conflictsStore,
+		hygiene:       hygieneStore,
 		mail:          mailArchive,
 		search:        searchIndex,
 		localStores:   localStores,

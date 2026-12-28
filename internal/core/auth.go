@@ -15,6 +15,7 @@ import (
 	"github.com/fudomunro/aegis/internal/core/audit"
 	"github.com/fudomunro/aegis/internal/core/copies"
 	"github.com/fudomunro/aegis/internal/core/hookhealth"
+	"github.com/fudomunro/aegis/internal/core/hygiene"
 	"github.com/fudomunro/aegis/internal/core/mail"
 	"github.com/fudomunro/aegis/internal/core/metrics"
 	"github.com/fudomunro/aegis/internal/core/ownership"
@@ -114,6 +115,9 @@ type Server struct {
 	// detected non-hub edits awaiting an accept/reject decision. May be
 	// disabled.
 	syncConflicts *syncjobs.ConflictStore
+	// hygiene stores data-hygiene check configs and cleanup opportunities
+	// (issue #433). Co-located with sync/copy state when enabled; may be disabled.
+	hygiene *hygiene.Store
 	// mail is the optional local compressed mail archive (the messages
 	// kind's local source).
 	mail *mail.Archive
