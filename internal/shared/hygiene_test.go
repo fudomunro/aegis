@@ -530,6 +530,24 @@ func TestHygieneApplyCursorContext(t *testing.T) {
 	}
 }
 
+func TestHygieneCanonicalDisplayNameContext(t *testing.T) {
+	ctx := context.Background()
+	if got := HygieneCanonicalDisplayName(ctx); got != "" {
+		t.Fatalf("empty ctx name = %q", got)
+	}
+	var nilCtx context.Context
+	if got := HygieneCanonicalDisplayName(nilCtx); got != "" {
+		t.Fatalf("nil ctx name = %q", got)
+	}
+	if got := HygieneCanonicalDisplayName(WithHygieneCanonicalDisplayName(ctx, "   ")); got != "" {
+		t.Fatalf("blank name = %q", got)
+	}
+	ctx = WithHygieneCanonicalDisplayName(ctx, "  Blue Bottle Coffee  ")
+	if got := HygieneCanonicalDisplayName(ctx); got != "Blue Bottle Coffee" {
+		t.Fatalf("name = %q, want Blue Bottle Coffee", got)
+	}
+}
+
 func TestHygieneApplyResult_MultiStepAndAlreadyAppliedJSON(t *testing.T) {
 	res := HygieneApplyResult{
 		Applied:        true,

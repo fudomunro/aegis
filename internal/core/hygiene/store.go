@@ -860,6 +860,15 @@ WHERE id=? AND status IN (?, ?)
 // is no longer pending/failed, and ErrRevisionMismatch if the opportunity's
 // current revision or content differs from expectedRevision.
 func (s *Store) ClaimOpportunityApplying(id, expectedRevision string) (shared.CleanupOpportunity, error) {
+	return s.ClaimOpportunityApplyingWithPayload(id, expectedRevision, nil)
+}
+
+// ClaimOpportunityApplyingWithPayload atomically verifies expectedRevision and
+// claims a pending or failed opportunity for applying. When updatedPayload is
+// non-nil, it replaces the opportunity's action_payload in the same transaction
+// and folds the change into both revision and approved_revision so the worker
+// executes the exact reviewed proposal plus the admin's explicit override.
+func (s *Store) ClaimOpportunityApplyingWithPayload(id, expectedRevision string, updatedPayload map[string]any) (shared.CleanupOpportunity, error) {
 	if !s.Enabled() {
 		return shared.CleanupOpportunity{}, ErrStoreDisabled
 	}
@@ -873,7 +882,7 @@ func (s *Store) ClaimOpportunityApplying(id, expectedRevision string) (shared.Cl
 			_ = tx.Rollback()
 		}
 	}()
-	claimed, err := s.ClaimOpportunityApplyingTx(tx, id, expectedRevision, s.clock())
+	claimed, err := s.ClaimOpportunityApplyingWithPayloadTx(tx, id, expectedRevision, updatedPayload, s.clock())
 	if err != nil {
 		return shared.CleanupOpportunity{}, err
 	}
@@ -888,6 +897,14 @@ func (s *Store) ClaimOpportunityApplying(id, expectedRevision string) (shared.Cl
 // pending or failed opportunity for applying within an existing SQLite
 // transaction, persisting approved_revision and clearing approved_job_id.
 func (s *Store) ClaimOpportunityApplyingTx(tx *sql.Tx, id, expectedRevision string, now time.Time) (shared.CleanupOpportunity, error) {
+	return s.ClaimOpportunityApplyingWithPayloadTx(tx, id, expectedRevision, nil, now)
+}
+
+// ClaimOpportunityApplyingWithPayloadTx atomically verifies expectedRevision
+// and claims a pending or failed opportunity for applying within an existing
+// SQLite transaction. When updatedPayload is non-nil, it updates
+// action_payload_json and recomputes revision and approved_revision atomically.
+func (s *Store) ClaimOpportunityApplyingWithPayloadTx(tx *sql.Tx, id, expectedRevision string, updatedPayload map[string]any, now time.Time) (shared.CleanupOpportunity, error) {
 	if tx == nil {
 		return shared.CleanupOpportunity{}, ErrStoreDisabled
 	}
@@ -914,6 +931,35 @@ func (s *Store) ClaimOpportunityApplyingTx(tx *sql.Tx, id, expectedRevision stri
 	}
 
 	nowS := formatHygieneTime(now)
+	if updatedPayload != nil {
+		cur.ActionPayload = shared.CloneHygieneMap(updatedPayload)
+		newRevision := shared.HygieneOpportunityRevision(cur)
+		payloadJSON, err := marshalOpportunityActionPayload(cur.ActionPayload)
+		if err != nil {
+			return shared.CleanupOpportunity{}, err
+		}
+		res, err := tx.Exec(`
+UPDATE cleanup_opportunities SET status=?, action_payload_json=?, revision=?, error='', approved_revision=?, approved_job_id='', updated_at=?
+WHERE id=? AND status IN (?, ?) AND revision=?
+`, shared.HygieneStatusApplying, payloadJSON, newRevision, newRevision, nowS, id,
+			shared.HygieneStatusPending, shared.HygieneStatusFailed, expectedRevision)
+		if err != nil {
+			return shared.CleanupOpportunity{}, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return shared.CleanupOpportunity{}, err
+		}
+		if n == 0 {
+			return shared.CleanupOpportunity{}, ErrRevisionMismatch
+		}
+		cur.Revision = newRevision
+		cur.Status = shared.HygieneStatusApplying
+		cur.Error = ""
+		cur.UpdatedAt = now.UTC()
+		return cur, nil
+	}
+
 	res, err := tx.Exec(`
 UPDATE cleanup_opportunities SET status=?, error='', approved_revision=?, approved_job_id='', updated_at=?
 WHERE id=? AND status IN (?, ?) AND revision=?
@@ -1356,6 +1402,17 @@ func randomOpportunityID() (string, error) {
 	return "hyg_" + hex.EncodeToString(buf[:]), nil
 }
 
+func marshalOpportunityActionPayload(payload map[string]any) (string, error) {
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	pb, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("marshal opportunity action payload: %w", err)
+	}
+	return string(pb), nil
+}
+
 func marshalOpportunityJSON(opp shared.CleanupOpportunity) (itemsJSON, payloadJSON string, err error) {
 	items := opp.Items
 	if items == nil {
@@ -1365,15 +1422,11 @@ func marshalOpportunityJSON(opp shared.CleanupOpportunity) (itemsJSON, payloadJS
 	if err != nil {
 		return "", "", fmt.Errorf("marshal opportunity items: %w", err)
 	}
-	payload := opp.ActionPayload
-	if payload == nil {
-		payload = map[string]any{}
-	}
-	pb, err := json.Marshal(payload)
+	pbStr, err := marshalOpportunityActionPayload(opp.ActionPayload)
 	if err != nil {
-		return "", "", fmt.Errorf("marshal opportunity action payload: %w", err)
+		return "", "", err
 	}
-	return string(ib), string(pb), nil
+	return string(ib), pbStr, nil
 }
 
 func scanOpportunity(sc interface{ Scan(...any) error }) (shared.CleanupOpportunity, error) {

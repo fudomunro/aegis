@@ -1589,3 +1589,63 @@ func (m *recordingSyncMetrics) ObserveSyncJob(jobType, service, state string, _ 
 func (m *recordingSyncMetrics) ObserveSyncRetry(string, string)         {}
 func (m *recordingSyncMetrics) SetSyncQueueDepth(SyncCounts)           {}
 func (m *recordingSyncMetrics) NoteSyncSuccess(string, string, time.Time) {}
+
+func TestHygieneApplyRunner_CanonicalNameOverrideRealAndDryRun(t *testing.T) {
+	env := newHygieneTestEnv(t, nil)
+	conn := &stubHygieneDryConnector{
+		stubHygieneConnector: stubHygieneConnector{
+			specs: []shared.HygieneCheckSpec{
+				{ID: "dup-items", Kind: "records", Label: "Duplicate items", CanApply: true},
+			},
+		},
+	}
+	var sawDryCanonical string
+	conn.dryRunFn = func(ctx context.Context, opp shared.CleanupOpportunity) (shared.HygieneApplyResult, error) {
+		sawDryCanonical = shared.HygieneCanonicalDisplayName(ctx)
+		return shared.HygieneApplyResult{Applied: false, Done: true, Message: "dry checked"}, nil
+	}
+	env.addConnector("svc-write", conn)
+
+	opp, err := env.hyg.UpsertOpportunity(shared.CleanupOpportunity{
+		Service:       "svc-write",
+		Kind:          "records",
+		CheckID:       "dup-items",
+		Fingerprint:   "fp-cname-1",
+		Summary:       "Merge duplicates",
+		ActionPayload: map[string]any{"keeper_id": "k1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Dry-run with canonical_name passes override in memory without mutating stored opp.
+	dryJob, err := EnqueueHygieneApplyWithCanonicalName(env.store, "records", opp, opp.Revision, true, "Clean Dry Name")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !env.worker.RunOnce(context.Background(), "w1") {
+		t.Fatal("expected dry-run job to run")
+	}
+	if sawDryCanonical != "Clean Dry Name" {
+		t.Fatalf("dry-run canonical name = %q, want Clean Dry Name", sawDryCanonical)
+	}
+	afterDry, _ := env.hyg.GetOpportunity(opp.ID)
+	if afterDry.Revision != opp.Revision || afterDry.ActionPayload[shared.HygieneCanonicalDisplayNameKey] != nil {
+		t.Fatalf("dry-run must not mutate stored opp: %+v", afterDry)
+	}
+	_ = dryJob
+
+	// 2. Real approve with updatedPayload passes override into ApplyHygiene and updates approved revision.
+	updated := shared.CloneHygieneMap(opp.ActionPayload)
+	updated[shared.HygieneCanonicalDisplayNameKey] = "Clean Real Name"
+	_, _, err = ApproveAndEnqueueHygieneApplyWithPayload(env.hyg, env.store, "records", opp, opp.Revision, updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !env.worker.RunOnce(context.Background(), "w1") {
+		t.Fatal("expected real apply job to run")
+	}
+	if len(conn.lastApplied.ActionPayload) == 0 || conn.lastApplied.ActionPayload[shared.HygieneCanonicalDisplayNameKey] != "Clean Real Name" {
+		t.Fatalf("lastApplied payload = %+v", conn.lastApplied.ActionPayload)
+	}
+}

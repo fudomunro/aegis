@@ -88,10 +88,13 @@ type HygieneRunRequest struct{}
 // HygieneApproveRequest is the JSON body for POST .../approve. The caller must
 // echo the revision returned when the opportunity was reviewed so a concurrent
 // re-run cannot swap the action between review and execution. DryRun queues a
-// validation dry run without changing the opportunity's status.
+// validation dry run without changing the opportunity's status. CanonicalName
+// optionally supplies a custom clean display name for the surviving item,
+// folded into action_payload and the approved revision before execution.
 type HygieneApproveRequest struct {
-	Revision string `json:"revision"`
-	DryRun   bool   `json:"dry_run,omitempty"`
+	Revision      string `json:"revision"`
+	DryRun        bool   `json:"dry_run,omitempty"`
+	CanonicalName string `json:"canonical_name,omitempty"`
 }
 
 // HygieneBatchApproveRequest is the JSON body for
@@ -467,6 +470,11 @@ func (h *Handlers) handleHygieneApproveOpportunity(w http.ResponseWriter, r *htt
 		shared.WriteJSONError(w, http.StatusBadRequest, hygiene.ErrRevisionRequired.Error())
 		return
 	}
+	canonicalName := strings.TrimSpace(req.CanonicalName)
+	if len(canonicalName) > shared.MaxHygieneCanonicalNameLen {
+		shared.WriteJSONError(w, http.StatusBadRequest, "canonical_name is too long")
+		return
+	}
 
 	opp, ok := h.Hygiene.GetOpportunity(id)
 	if !ok {
@@ -504,14 +512,23 @@ func (h *Handlers) handleHygieneApproveOpportunity(w http.ResponseWriter, r *htt
 		return
 	}
 
+	var updatedPayload map[string]any
+	if canonicalName != "" {
+		updatedPayload = shared.CloneHygieneMap(opp.ActionPayload)
+		if updatedPayload == nil {
+			updatedPayload = map[string]any{}
+		}
+		updatedPayload[shared.HygieneCanonicalDisplayNameKey] = canonicalName
+	}
+
 	var target shared.CleanupOpportunity
 	var job syncjobs.SyncJob
 	var err error
 	if req.DryRun {
 		target = opp
-		job, err = syncjobs.EnqueueHygieneApply(h.SyncJobs, spec.Kind, target, revision, true)
+		job, err = syncjobs.EnqueueHygieneApplyWithCanonicalName(h.SyncJobs, spec.Kind, target, revision, true, canonicalName)
 	} else {
-		target, job, err = syncjobs.ApproveAndEnqueueHygieneApply(h.Hygiene, h.SyncJobs, spec.Kind, opp, revision)
+		target, job, err = syncjobs.ApproveAndEnqueueHygieneApplyWithPayload(h.Hygiene, h.SyncJobs, spec.Kind, opp, revision, updatedPayload)
 	}
 	if err != nil {
 		h.writeHygieneApplyError(w, err)

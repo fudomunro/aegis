@@ -38,6 +38,7 @@ type HygieneApplyJobPayload struct {
 	OpportunityID  string   `json:"opportunity_id"`
 	Revision       string   `json:"revision"`
 	DryRun         bool     `json:"dry_run,omitempty"`
+	CanonicalName  string   `json:"canonical_name,omitempty"`
 	Cursor         string   `json:"cursor,omitempty"`
 	StepsDone      int      `json:"steps_done,omitempty"`
 	AppliedSteps   int      `json:"applied_steps,omitempty"`
@@ -76,9 +77,18 @@ func EnqueueHygieneCheck(jobs *JobStore, kind, service, checkID string) (SyncJob
 // "opp:<id>:dry_run" so dry runs never collide with or reset an approved apply
 // job.
 func EnqueueHygieneApply(jobs *JobStore, kind string, opp shared.CleanupOpportunity, expectedRevision string, dryRun bool) (SyncJob, error) {
+	return EnqueueHygieneApplyWithCanonicalName(jobs, kind, opp, expectedRevision, dryRun, "")
+}
+
+// EnqueueHygieneApplyWithCanonicalName enqueues a hygiene_apply (or dry-run
+// hygiene_apply) job. When dryRun is true and canonicalName is non-empty, the
+// override rides in the dry-run job payload so dry-run previews can validate a
+// custom display name without mutating the stored opportunity.
+func EnqueueHygieneApplyWithCanonicalName(jobs *JobStore, kind string, opp shared.CleanupOpportunity, expectedRevision string, dryRun bool, canonicalName string) (SyncJob, error) {
 	opp.ID = strings.TrimSpace(opp.ID)
 	opp.Service = strings.TrimSpace(opp.Service)
 	expectedRevision = strings.TrimSpace(expectedRevision)
+	canonicalName = strings.TrimSpace(canonicalName)
 	if opp.ID == "" || opp.Service == "" {
 		return SyncJob{}, fmt.Errorf("hygiene apply job requires opportunity id and service")
 	}
@@ -91,10 +101,10 @@ func EnqueueHygieneApply(jobs *JobStore, kind string, opp shared.CleanupOpportun
 	if opp.Revision != expectedRevision || shared.HygieneOpportunityRevision(opp) != expectedRevision {
 		return SyncJob{}, hygiene.ErrRevisionMismatch
 	}
-	return jobs.Enqueue(approvedHygieneApplyEnqueue(kind, opp, expectedRevision, dryRun))
+	return jobs.Enqueue(approvedHygieneApplyEnqueue(kind, opp, expectedRevision, dryRun, canonicalName))
 }
 
-func approvedHygieneApplyEnqueue(kind string, opp shared.CleanupOpportunity, expectedRevision string, dryRun bool) SyncEnqueue {
+func approvedHygieneApplyEnqueue(kind string, opp shared.CleanupOpportunity, expectedRevision string, dryRun bool, canonicalName string) SyncEnqueue {
 	if strings.TrimSpace(kind) == "" {
 		kind = opp.Kind
 	}
@@ -107,6 +117,9 @@ func approvedHygieneApplyEnqueue(kind string, opp shared.CleanupOpportunity, exp
 	if dryRun {
 		entityKey = "opp:" + opp.ID + ":dry_run"
 		payload["dry_run"] = true
+		if cname := strings.TrimSpace(canonicalName); cname != "" {
+			payload["canonical_name"] = cname
+		}
 	}
 	return SyncEnqueue{
 		Kind:      jobKind,
@@ -131,6 +144,21 @@ func ApproveAndEnqueueHygieneApply(
 	kind string,
 	opp shared.CleanupOpportunity,
 	expectedRevision string,
+) (shared.CleanupOpportunity, SyncJob, error) {
+	return ApproveAndEnqueueHygieneApplyWithPayload(hygStore, jobs, kind, opp, expectedRevision, nil)
+}
+
+// ApproveAndEnqueueHygieneApplyWithPayload atomically claims a reviewed cleanup
+// opportunity (optionally folding admin-supplied payload overrides such as a
+// custom canonical display name into action_payload and revision) and enqueues
+// its hygiene_apply job pinned to the resulting approved revision.
+func ApproveAndEnqueueHygieneApplyWithPayload(
+	hygStore *hygiene.Store,
+	jobs *JobStore,
+	kind string,
+	opp shared.CleanupOpportunity,
+	expectedRevision string,
+	updatedPayload map[string]any,
 ) (shared.CleanupOpportunity, SyncJob, error) {
 	if hygStore == nil || !hygStore.Enabled() {
 		return shared.CleanupOpportunity{}, SyncJob{}, hygiene.ErrStoreDisabled
@@ -160,11 +188,11 @@ func ApproveAndEnqueueHygieneApply(
 				_ = tx.Rollback()
 			}
 		}()
-		claimed, err := hygStore.ClaimOpportunityApplyingTx(tx, opp.ID, expectedRevision, hygStore.Now())
+		claimed, err := hygStore.ClaimOpportunityApplyingWithPayloadTx(tx, opp.ID, expectedRevision, updatedPayload, hygStore.Now())
 		if err != nil {
 			return shared.CleanupOpportunity{}, SyncJob{}, err
 		}
-		job, err := jobs.enqueueTx(tx, approvedHygieneApplyEnqueue(kind, claimed, expectedRevision, false))
+		job, err := jobs.enqueueTx(tx, approvedHygieneApplyEnqueue(kind, claimed, claimed.Revision, false, ""))
 		if err != nil {
 			return shared.CleanupOpportunity{}, SyncJob{}, err
 		}
@@ -180,11 +208,11 @@ func ApproveAndEnqueueHygieneApply(
 
 	// Non-co-located stores: claim first, roll back on live enqueue error, and
 	// rely on ReconcileOrphanedApplying on reopen if the process exits in between.
-	claimed, err := hygStore.ClaimOpportunityApplying(opp.ID, expectedRevision)
+	claimed, err := hygStore.ClaimOpportunityApplyingWithPayload(opp.ID, expectedRevision, updatedPayload)
 	if err != nil {
 		return shared.CleanupOpportunity{}, SyncJob{}, err
 	}
-	job, err := jobs.Enqueue(approvedHygieneApplyEnqueue(kind, claimed, expectedRevision, false))
+	job, err := jobs.Enqueue(approvedHygieneApplyEnqueue(kind, claimed, claimed.Revision, false, ""))
 	if err != nil {
 		_, _ = hygStore.RestoreOpportunityPending(claimed.ID)
 		return shared.CleanupOpportunity{}, SyncJob{}, err
@@ -700,10 +728,20 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 }
 
 func (r *hygieneApplyRunner) runDryApplyStep(ctx context.Context, p HygieneApplyJobPayload, opp shared.CleanupOpportunity, oppKind string, provider connectors.HygieneProvider) (SyncStep, error) {
+	dryOpp := opp
+	if cname := strings.TrimSpace(p.CanonicalName); cname != "" {
+		ctx = shared.WithHygieneCanonicalDisplayName(ctx, cname)
+		payload := shared.CloneHygieneMap(opp.ActionPayload)
+		if payload == nil {
+			payload = map[string]any{}
+		}
+		payload[shared.HygieneCanonicalDisplayNameKey] = cname
+		dryOpp.ActionPayload = payload
+	}
 	var res shared.HygieneApplyResult
 	if dr, ok := provider.(connectors.HygieneDryRunner); ok {
 		var err error
-		res, err = dr.DryRunHygiene(ctx, opp)
+		res, err = dr.DryRunHygiene(ctx, dryOpp)
 		if err != nil {
 			terminal, retryAfter, wrapped := classifyHygieneError(err)
 			redacted := scrubSignalError(wrapped.Error())

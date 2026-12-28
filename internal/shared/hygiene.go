@@ -58,6 +58,15 @@ func (e *HygieneRetryAfter) Unwrap() error {
 }
 
 type hygieneApplyCursorKey struct{}
+type hygieneCanonicalDisplayNameKey struct{}
+
+// HygieneCanonicalDisplayNameKey is the generic action_payload key used when an
+// admin supplies a custom clean display name for the surviving item during
+// cleanup approval.
+const HygieneCanonicalDisplayNameKey = "canonical_display_name"
+
+// MaxHygieneCanonicalNameLen bounds admin-supplied canonical display names.
+const MaxHygieneCanonicalNameLen = 200
 
 // WithHygieneApplyCursor attaches the durable sub-step continuation cursor to
 // ctx for a chained ApplyHygiene or DryRunHygiene call without mutating the
@@ -77,6 +86,27 @@ func HygieneApplyCursor(ctx context.Context) string {
 		return ""
 	}
 	s, _ := ctx.Value(hygieneApplyCursorKey{}).(string)
+	return s
+}
+
+// WithHygieneCanonicalDisplayName attaches an admin-supplied canonical display
+// name override to ctx for in-memory dry-run previews without mutating the
+// stored opportunity.
+func WithHygieneCanonicalDisplayName(ctx context.Context, name string) context.Context {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, hygieneCanonicalDisplayNameKey{}, name)
+}
+
+// HygieneCanonicalDisplayName extracts an admin-supplied canonical display name
+// override from ctx, or "" when none was provided.
+func HygieneCanonicalDisplayName(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	s, _ := ctx.Value(hygieneCanonicalDisplayNameKey{}).(string)
 	return s
 }
 
