@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -218,17 +219,22 @@ func tokenSliceSimilarityAtLeast(ta, tb []string, minScore float64) (float64, bo
 	if len(tb) < minLen {
 		minLen = len(tb)
 	}
-	if maxPossible := (2 * float64(minLen)) / float64(len(ta)+len(tb)); maxPossible < minScore {
+	denom := float64(len(ta) + len(tb))
+	if maxPossible := (2 * float64(minLen)) / denom; maxPossible < minScore {
 		return 0, false
 	}
 	// Single-token fast path avoids pair-matching overhead and allocations.
+	// Both the configured minScore and the per-token 0.75 floor must hold.
 	if len(ta) == 1 && len(tb) == 1 {
 		req := minScore
 		if req < dedupeMinTokenEditThreshold {
 			req = dedupeMinTokenEditThreshold
 		}
 		sc := wordSimilarityAtLeast(ta[0], tb[0], req)
-		return sc, sc >= minScore
+		if sc < req {
+			return 0, false
+		}
+		return sc, true
 	}
 
 	// Greedy optimal pair matching (m, n for labels are tiny) using stack-backed
@@ -249,15 +255,29 @@ func tokenSliceSimilarityAtLeast(ta, tb []string, minScore float64) (float64, bo
 	if len(pairs) == 0 {
 		return 0, false
 	}
-	sort.Slice(pairs, func(a, b int) bool {
-		if pairs[a].score != pairs[b].score {
-			return pairs[a].score > pairs[b].score
-		}
-		if pairs[a].i != pairs[b].i {
-			return pairs[a].i < pairs[b].i
-		}
-		return pairs[a].j < pairs[b].j
-	})
+	if len(pairs) > 1 {
+		slices.SortFunc(pairs, func(a, b tokenPair) int {
+			if a.score != b.score {
+				if a.score > b.score {
+					return -1
+				}
+				return 1
+			}
+			if a.i != b.i {
+				if a.i < b.i {
+					return -1
+				}
+				return 1
+			}
+			if a.j < b.j {
+				return -1
+			}
+			if a.j > b.j {
+				return 1
+			}
+			return 0
+		})
+	}
 
 	var usedABuf, usedBBuf [8]bool
 	var usedA, usedB []bool
@@ -280,11 +300,14 @@ func tokenSliceSimilarityAtLeast(ta, tb []string, minScore float64) (float64, bo
 		usedB[p.j] = true
 		matchedSum += p.score
 	}
-	score := (2 * matchedSum) / float64(len(ta)+len(tb))
+	score := (2 * matchedSum) / denom
 	if score > 1.0 {
-		return 1.0, 1.0 >= minScore
+		score = 1.0
 	}
-	return score, score >= minScore
+	if score < minScore {
+		return 0, false
+	}
+	return score, true
 }
 
 func wordSimilarityAtLeast(a, b string, minSim float64) float64 {
@@ -348,7 +371,11 @@ func editSimilarityAtLeast(a, b string, minSim float64) float64 {
 		if dist >= maxLen {
 			return 0
 		}
-		return 1.0 - float64(dist)/float64(maxLen)
+		sim := 1.0 - float64(dist)/float64(maxLen)
+		if sim < minSim {
+			return 0
+		}
+		return sim
 	}
 
 	var bufA, bufB [32]rune
@@ -374,7 +401,11 @@ func editSimilarityAtLeast(a, b string, minSim float64) float64 {
 	if dist >= maxLen {
 		return 0
 	}
-	return 1.0 - float64(dist)/float64(maxLen)
+	sim := 1.0 - float64(dist)/float64(maxLen)
+	if sim < minSim {
+		return 0
+	}
+	return sim
 }
 
 func isASCIIString(s string) bool {

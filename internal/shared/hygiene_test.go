@@ -405,4 +405,89 @@ func TestHygieneOpportunityRevision(t *testing.T) {
 	if HygieneOpportunityRevision(reordered) == revA {
 		t.Fatal("item order change must change revision")
 	}
+
+	// Nested typed structs (declaration-ordered fields) normalize identically
+	// before and after JSON round-trip.
+	type zA struct {
+		Z string
+		A string
+	}
+	type yX struct {
+		Y int
+		X int
+	}
+	typed := CleanupOpportunity{
+		Service:     "example-svc",
+		Kind:        "records",
+		CheckID:     "duplicate-payees",
+		Fingerprint: "fp-typed",
+		Summary:     "Typed payload",
+		Items: []HygieneItemRef{{
+			ID:    "1",
+			Label: "Item",
+			Extra: map[string]any{"meta": zA{"mz", "ma"}, "num": 42},
+		}},
+		ActionLabel: "Apply typed fix",
+		ActionPayload: map[string]any{
+			"fix":    zA{"z", "a"},
+			"nested": []yX{{Y: 2, X: 1}},
+		},
+	}
+	revTyped := HygieneOpportunityRevision(typed)
+	rawTyped, err := json.Marshal(typed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedUseNum CleanupOpportunity
+	if err := DecodeHygieneJSON(rawTyped, &decodedUseNum); err != nil {
+		t.Fatal(err)
+	}
+	if got := HygieneOpportunityRevision(decodedUseNum); got != revTyped {
+		t.Fatalf("typed payload UseNumber round-trip revision drifted: %q vs %q", got, revTyped)
+	}
+	var decodedPlain CleanupOpportunity
+	if err := json.Unmarshal(rawTyped, &decodedPlain); err != nil {
+		t.Fatal(err)
+	}
+	if got := HygieneOpportunityRevision(decodedPlain); got != revTyped {
+		t.Fatalf("typed payload plain JSON round-trip revision drifted: %q vs %q", got, revTyped)
+	}
+
+	// 64-bit integers (>2^53) preserve exact precision through UseNumber decoding
+	// so distinct values beyond float64 mantissa hash differently.
+	typedBig := typed
+	typedBig.ActionPayload = map[string]any{
+		"fix":       zA{"z", "a"},
+		"nested":    []yX{{Y: 2, X: 1}},
+		"preciseID": int64(9007199254740993),
+	}
+	revBig := HygieneOpportunityRevision(typedBig)
+	rawBig, err := json.Marshal(typedBig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedBig CleanupOpportunity
+	if err := DecodeHygieneJSON(rawBig, &decodedBig); err != nil {
+		t.Fatal(err)
+	}
+	if got := HygieneOpportunityRevision(decodedBig); got != revBig {
+		t.Fatalf("64-bit UseNumber round-trip revision drifted: %q vs %q", got, revBig)
+	}
+	typedBigPlusOne := typed
+	typedBigPlusOne.ActionPayload = map[string]any{
+		"fix":       zA{"z", "a"},
+		"nested":    []yX{{Y: 2, X: 1}},
+		"preciseID": int64(9007199254740992),
+	}
+	if HygieneOpportunityRevision(typedBigPlusOne) == revBig {
+		t.Fatal("64-bit precision loss: 9007199254740993 and 9007199254740992 hashed identically")
+	}
+	// DecodeHygieneJSON preserves json.Number directly.
+	var m map[string]any
+	if err := DecodeHygieneJSON([]byte(`{"n":9007199254740993}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if n, ok := m["n"].(json.Number); !ok || n.String() != "9007199254740993" {
+		t.Fatalf("DecodeHygieneJSON precision = %#v", m["n"])
+	}
 }

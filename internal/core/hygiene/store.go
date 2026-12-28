@@ -1123,14 +1123,14 @@ func scanOpportunityRaw(sc interface{ Scan(...any) error }) (shared.CleanupOppor
 	}
 	if itemsJSON != "" && itemsJSON != "[]" {
 		var items []shared.HygieneItemRef
-		if err := json.Unmarshal([]byte(itemsJSON), &items); err != nil {
+		if err := shared.DecodeHygieneJSON([]byte(itemsJSON), &items); err != nil {
 			return shared.CleanupOpportunity{}, err
 		}
 		opp.Items = items
 	}
 	if payloadJSON != "" && payloadJSON != "{}" {
 		var payload map[string]any
-		if err := json.Unmarshal([]byte(payloadJSON), &payload); err != nil {
+		if err := shared.DecodeHygieneJSON([]byte(payloadJSON), &payload); err != nil {
 			return shared.CleanupOpportunity{}, err
 		}
 		opp.ActionPayload = payload

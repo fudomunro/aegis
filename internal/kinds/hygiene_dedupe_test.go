@@ -68,6 +68,11 @@ func TestTokenSimilarity_SymmetricAndBounded(t *testing.T) {
 		{"Jon Smith", "John Smith", 0.875},
 		{"Starbucks", "Starbcks", 1.0 - 1.0/9.0},
 		{"Starbucks", "Target", 0},
+		// Transpositions ("abcde" vs "bacde" / "axcye") have edit distance 2/5 = 0.6,
+		// below the 0.75 per-token edit floor, so both must return 0.
+		{"abcde", "bacde", 0},
+		{"abcde", "axcye", 0},
+		{"abcde shop", "bacde shop", 0.5},
 	}
 	for _, tc := range cases {
 		got := TokenSimilarity(tc.a, tc.b)
@@ -78,6 +83,24 @@ func TestTokenSimilarity_SymmetricAndBounded(t *testing.T) {
 		if absFloat(got-rev) > 1e-9 {
 			t.Errorf("asymmetric TokenSimilarity(%q, %q): %g vs %g", tc.a, tc.b, got, rev)
 		}
+	}
+}
+
+func TestTokenSimilarity_EnforcesTokenEditFloor(t *testing.T) {
+	if got := TokenSimilarity("abcde", "bacde"); got != 0 {
+		t.Fatalf("TokenSimilarity(abcde, bacde) = %g, want 0 (below 0.75 floor)", got)
+	}
+	if got := TokenSimilarity("abcde", "axcye"); got != 0 {
+		t.Fatalf("TokenSimilarity(abcde, axcye) = %g, want 0", got)
+	}
+	// A lower configured threshold in GroupDedupeCandidates must not group
+	// single-token pairs below the 0.75 per-token edit floor.
+	groups := GroupDedupeCandidates([]DedupeCandidate{
+		{ID: "1", Label: "abcde"},
+		{ID: "2", Label: "bacde"},
+	}, DedupeOptions{Threshold: 0.5})
+	if len(groups) != 0 {
+		t.Fatalf("lower threshold grouped pair below 0.75 token floor: %+v", groups)
 	}
 }
 
@@ -228,43 +251,90 @@ func sparseDedupeCandidates(n int) []DedupeCandidate {
 }
 
 func TestGroupDedupeCandidates_SparseLinearMemory(t *testing.T) {
-	opts := DedupeOptions{Threshold: 0.8}
-	measure := func(n int) (uint64, uint64) {
+	// 1. Multi-word pair similarity that populates and sorts matched pairs
+	// must allocate zero heap memory.
+	allocs := testing.AllocsPerRun(100, func() {
+		if _, ok := tokenSliceSimilarityAtLeast(
+			[]string{"abcde", "market", "shop"},
+			[]string{"fghij", "market", "shop"},
+			0.7,
+		); ok {
+			t.Fatal("unexpected match")
+		}
+	})
+	if allocs != 0 {
+		t.Fatalf("tokenSliceSimilarityAtLeast multi-word allocs/op = %g, want 0", allocs)
+	}
+
+	measure := func(n int, suffix string, threshold float64) (uint64, uint64) {
 		cands := sparseDedupeCandidates(n)
+		if suffix != "" {
+			for i := range cands {
+				cands[i].Label += suffix
+			}
+		}
+		opts := DedupeOptions{Threshold: threshold}
 		runtime.GC()
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
 		groups := GroupDedupeCandidates(cands, opts)
 		runtime.ReadMemStats(&after)
 		if len(groups) != 0 {
-			t.Fatalf("sparse distinct input (n=%d) yielded %d groups, want 0", n, len(groups))
+			t.Fatalf("sparse distinct input (n=%d suffix=%q thr=%g) yielded %d groups, want 0",
+				n, suffix, threshold, len(groups))
 		}
 		return after.TotalAlloc - before.TotalAlloc, after.Mallocs - before.Mallocs
 	}
 
-	bytes1k, allocs1k := measure(1000)
-	bytes2k, allocs2k := measure(2000)
+	for _, tc := range []struct {
+		name      string
+		suffix    string
+		threshold float64
+	}{
+		{"single-token", "", 0.8},
+		{"multi-token-market", " market", 0.95},
+		{"multi-token-sorted-pairs", " market shop", 0.7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bytes500, allocs500 := measure(500, tc.suffix, tc.threshold)
+			bytes1k, allocs1k := measure(1000, tc.suffix, tc.threshold)
 
-	// A quadratic edgeInfo matrix at n=2000 allocates ~96 MB; linear storage
-	// stays well under 4 MB.
-	const maxAllowed1kBytes = 2 << 20
-	const maxAllowed2kBytes = 4 << 20
-	if bytes1k > maxAllowed1kBytes {
-		t.Fatalf("GroupDedupeCandidates(1k sparse) allocated %d bytes (limit %d)", bytes1k, maxAllowed1kBytes)
-	}
-	if bytes2k > maxAllowed2kBytes {
-		t.Fatalf("GroupDedupeCandidates(2k sparse) allocated %d bytes (limit %d)", bytes2k, maxAllowed2kBytes)
-	}
-	// Doubling n from 1k to 2k should roughly double allocations (linear),
-	// not quadruple them (quadratic).
-	if allocs1k > 0 && allocs2k > allocs1k*3 {
-		t.Fatalf("allocations grew super-linearly: 1k=%d allocs, 2k=%d allocs", allocs1k, allocs2k)
+			// Linear storage/churn stays well below quadratic bounds (quadratic
+			// edgeInfo at 1k is 24 MB; quadratic multi-word GC churn was 204 MB at 1k).
+			const maxAllowed500Bytes = 2 << 20
+			const maxAllowed1kBytes = 4 << 20
+			if bytes500 > maxAllowed500Bytes {
+				t.Fatalf("%s (n=500) allocated %d bytes (limit %d)", tc.name, bytes500, maxAllowed500Bytes)
+			}
+			if bytes1k > maxAllowed1kBytes {
+				t.Fatalf("%s (n=1000) allocated %d bytes (limit %d)", tc.name, bytes1k, maxAllowed1kBytes)
+			}
+			if allocs500 > 0 && allocs1k > allocs500*3 {
+				t.Fatalf("%s allocations grew super-linearly: 500=%d allocs, 1000=%d allocs",
+					tc.name, allocs500, allocs1k)
+			}
+		})
 	}
 }
 
 func BenchmarkGroupDedupeCandidates_Sparse10k(b *testing.B) {
 	cands := sparseDedupeCandidates(10000)
 	opts := DedupeOptions{Threshold: 0.8}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if groups := GroupDedupeCandidates(cands, opts); len(groups) != 0 {
+			b.Fatalf("unexpected groups: %d", len(groups))
+		}
+	}
+}
+
+func BenchmarkGroupDedupeCandidates_SparseMultiToken1k(b *testing.B) {
+	cands := sparseDedupeCandidates(1000)
+	for i := range cands {
+		cands[i].Label += " market shop"
+	}
+	opts := DedupeOptions{Threshold: 0.7}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

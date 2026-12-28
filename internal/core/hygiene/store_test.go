@@ -2,6 +2,7 @@ package hygiene
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -696,6 +697,58 @@ func TestStore_ClaimOpportunityApplying_RevisionSafety(t *testing.T) {
 	}
 	if _, err := s.ClaimOpportunityApplying(opp2.ID, opp2.Revision); !errors.Is(err, ErrInvalidTransition) {
 		t.Fatalf("concurrent second claim err = %v, want ErrInvalidTransition", err)
+	}
+}
+
+func TestStore_ImmediateClaimWithNestedTypedPayload(t *testing.T) {
+	s := openTestStore(t)
+	type zA struct {
+		Z string
+		A string
+	}
+	type yX struct {
+		Y int
+		X int
+	}
+
+	// Sync an opportunity whose ActionPayload and Item.Extra contain nested
+	// typed structs (declaration-ordered fields) and 64-bit integers (>2^53).
+	synced, err := s.SyncCheckOpportunities("svc", "dup-payees", "records", []shared.CleanupOpportunity{
+		{
+			Fingerprint: "fp-typed",
+			Summary:     "Typed payload merge",
+			Items: []shared.HygieneItemRef{
+				{
+					ID:    "A",
+					Label: "Alpha",
+					Extra: map[string]any{"meta": zA{"mz", "ma"}, "big": int64(9007199254740993)},
+				},
+			},
+			ActionLabel: "Apply typed merge",
+			ActionPayload: map[string]any{
+				"fix":       zA{"z", "a"},
+				"nested":    []yX{{Y: 2, X: 1}},
+				"preciseID": int64(9007199254740993),
+			},
+		},
+	})
+	if err != nil || len(synced) != 1 {
+		t.Fatalf("sync = %+v err=%v", synced, err)
+	}
+	opp := synced[0]
+
+	// Immediate claim with the exact ID and revision returned by sync MUST succeed.
+	claimed, err := s.ClaimOpportunityApplying(opp.ID, opp.Revision)
+	if err != nil {
+		t.Fatalf("immediate claim with nested typed payload failed: %v", err)
+	}
+	if claimed.Status != shared.HygieneStatusApplying {
+		t.Fatalf("claimed status = %q, want applying", claimed.Status)
+	}
+	// Numeric precision (>2^53) is preserved across the SQLite round-trip.
+	gotNum, ok := claimed.ActionPayload["preciseID"].(json.Number)
+	if !ok || gotNum.String() != "9007199254740993" {
+		t.Fatalf("preciseID = %#v, want json.Number(9007199254740993)", claimed.ActionPayload["preciseID"])
 	}
 }
 

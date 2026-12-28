@@ -1,6 +1,7 @@
 package shared
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -321,11 +322,21 @@ func ValidateHygieneRules(spec HygieneCheckSpec, rules map[string]any) (map[stri
 	return out, nil
 }
 
+// DecodeHygieneJSON decodes a JSON byte slice into dst while preserving
+// numeric precision via json.Number (so 64-bit integers never round through
+// float64 during revision normalization or SQLite scans).
+func DecodeHygieneJSON(data []byte, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	return dec.Decode(dst)
+}
+
 // HygieneOpportunityRevision computes a deterministic SHA-256 hex digest over
 // every reviewed and executable field of opp (service, kind, check_id,
 // fingerprint, summary, reason, items, action_label, and action_payload).
-// Any change to the proposed fix, items, or payload produces a new revision,
-// even when Fingerprint stays stable for dismissal history.
+// Both typed in-memory values (such as structs with declaration-ordered fields)
+// and JSON-decoded maps are normalized through the same UseNumber JSON
+// representation before hashing so immediate claims match stored rows.
 func HygieneOpportunityRevision(opp CleanupOpportunity) string {
 	items := opp.Items
 	if items == nil {
@@ -361,6 +372,13 @@ func HygieneOpportunityRevision(opp CleanupOpportunity) string {
 		raw = []byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%s\x00%#v\x00%#v",
 			canon.Service, canon.Kind, canon.CheckID, canon.Fingerprint,
 			canon.Summary, canon.Reason, canon.ActionLabel, canon.Items, canon.ActionPayload))
+	} else {
+		var normalized any
+		if derr := DecodeHygieneJSON(raw, &normalized); derr == nil {
+			if normBytes, merr := json.Marshal(normalized); merr == nil {
+				raw = normBytes
+			}
+		}
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
