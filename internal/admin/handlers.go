@@ -10,6 +10,7 @@ import (
 	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/core/copies"
 	"github.com/fudomunro/aegis/internal/core/hookhealth"
+	"github.com/fudomunro/aegis/internal/core/hygiene"
 	"github.com/fudomunro/aegis/internal/core/mail"
 	"github.com/fudomunro/aegis/internal/core/metrics"
 	"github.com/fudomunro/aegis/internal/core/ownership"
@@ -51,6 +52,14 @@ type SearchStatus interface {
 	Enabled() bool
 	Path() string
 	CountsByKind() (map[string]int, error)
+}
+
+// HygieneRunner is the optional background-execution seam wired to
+// internal/syncjobs in Phase 2. When nil, on-demand admin hygiene routes run
+// the connector directly in-process.
+type HygieneRunner interface {
+	TriggerHygieneCheck(ctx context.Context, service, checkID string) (HygieneRunResult, error)
+	ApproveCleanupOpportunity(ctx context.Context, opp shared.CleanupOpportunity) (shared.CleanupOpportunity, shared.HygieneApplyResult, error)
 }
 
 // Handlers is the management surface. The hub constructs it once and mounts
@@ -95,6 +104,12 @@ type Handlers struct {
 	// Conflicts applies accept/reject decisions (wired to the sync
 	// domain's Runners).
 	Conflicts ConflictResolve
+	// Hygiene holds persisted hygiene check configs and cleanup opportunities
+	// (issue #433). Nil when disabled.
+	Hygiene *hygiene.Store
+	// HygieneRunner optionally runs hygiene checks and applies approved
+	// cleanups through internal/syncjobs (wired in Phase 2).
+	HygieneRunner HygieneRunner
 	// Metrics is the in-memory access ring buffer for the admin map.
 	Metrics *metrics.AccessMetrics
 	// Prom exports the Prometheus text view of the same series.

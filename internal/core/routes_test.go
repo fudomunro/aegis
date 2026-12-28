@@ -86,6 +86,12 @@ func TestAPIAllowlist_MatchesRoutes(t *testing.T) {
 		{"GET", "/v1/admin/data-scopes/scope1"},
 		{"GET", "/v1/admin/sync/schedules/1/enable"},
 		{"POST", "/v1/admin/sync/job1/cancel"},
+		{"GET", "/v1/admin/hygiene/checks"},
+		{"PUT", "/v1/admin/hygiene/checks/svc/dup-check"},
+		{"POST", "/v1/admin/hygiene/checks/svc/dup-check/run"},
+		{"GET", "/v1/admin/hygiene/opportunities"},
+		{"POST", "/v1/admin/hygiene/opportunities/opp1/approve"},
+		{"POST", "/v1/admin/hygiene/opportunities/opp1/dismiss"},
 		{"GET", "/"},
 		{"GET", "/home"},
 		{"GET", "/library"},
@@ -186,6 +192,8 @@ func TestRegisterRoutes_FullMuxNoPanic(t *testing.T) {
 		"/me/freebusy",
 		"/me/documents/svc/abc/text",
 		"/me/widgets",
+		"/v1/admin/hygiene/checks",
+		"/v1/admin/hygiene/opportunities",
 	} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		if _, pattern := mux.Handler(req); pattern == "" {

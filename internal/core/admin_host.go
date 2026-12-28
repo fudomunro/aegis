@@ -6,8 +6,11 @@ import (
 	"sort"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/admin"
+	"github.com/fudomunro/aegis/internal/core/audit"
+	"github.com/fudomunro/aegis/internal/core/metrics"
 	"github.com/fudomunro/aegis/internal/core/policy"
 	"github.com/fudomunro/aegis/internal/shared"
 	"github.com/fudomunro/aegis/internal/syncjobs"
@@ -43,6 +46,7 @@ func (s *Server) admin() *admin.Handlers {
 				SyncSchedules: s.syncSchedules,
 				SyncConflicts: s.syncConflicts,
 				Conflicts:     s.runners(),
+				Hygiene:       s.hygiene,
 				Metrics:       s.metrics,
 				Prom:          s.prom,
 				Connectors:    s.connectors,
@@ -295,6 +299,36 @@ func (s *Server) InvalidateService(serviceID string) { s.invalidateService(servi
 
 // InvalidateLibraryKind implements admin.Host.
 func (s *Server) InvalidateLibraryKind(kindID string) { s.invalidateLibraryKind(kindID) }
+
+// AuditAdminAction implements admin.Host — records a redacted admin-surface
+// state change in the durable audit log without inflating agent access maps.
+// Fail-open when audit logging is disabled.
+func (s *Server) AuditAdminAction(r *http.Request, target, kind, action string) {
+	if s == nil || s.audit == nil {
+		return
+	}
+	s.audit.Write(audit.Event{
+		At:       time.Now().UTC(),
+		Agent:    adminPrincipalForRequest(r),
+		Surface:  metrics.MetricSurfaceAdmin,
+		Target:   target,
+		Kind:     kind,
+		Decision: audit.DecisionAllow,
+		Reason:   action,
+		Method:   requestMethod(r),
+		Status:   http.StatusOK,
+		ClientIP: s.clientIPFor(r),
+	})
+}
+
+func adminPrincipalForRequest(r *http.Request) string {
+	if r != nil {
+		if id := PeerIdentityFrom(r); id != nil && id.LoginName != "" {
+			return id.LoginName
+		}
+	}
+	return "admin-api-key"
+}
 
 // WithSkipAccessMetrics implements admin.Host.
 func (s *Server) WithSkipAccessMetrics(r *http.Request) *http.Request {

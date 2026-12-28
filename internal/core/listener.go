@@ -78,11 +78,12 @@ func apiAllowlistGate(next http.Handler) http.Handler {
 }
 
 // apiRouteAllowed is the API listener allowlist (docs/external-access.md
-// "Model"). Everything else answers 404 there and is served only by the
+// "Model"). Everything else — including /v1/admin/hygiene/*, /v1/admin/*,
+// /me/review, and /me/copies — answers 404 there and is served only by the
 // admin listener. Library entries are read-only: writes (photo share,
-// entity-link mutations) stay admin-side even though they share the
-// /me prefix. Mail retrieval is part of the library surface (issue
-// #311); mail ingest stays admin-side.
+// entity-link mutations) stay admin-side even though they share the /me
+// prefix. Mail retrieval is part of the library surface (issue #311); mail
+// ingest stays admin-side.
 func apiRouteAllowed(method, path string) bool {
 	switch {
 	case path == "/healthz" || path == "/readyz":

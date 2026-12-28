@@ -53,6 +53,12 @@ func TestAPIRouteAllowed(t *testing.T) {
 		// Admin tier.
 		{http.MethodGet, "/v1/admin/summary"},
 		{http.MethodGet, "/v1/admin"},
+		{http.MethodGet, "/v1/admin/hygiene/checks"},
+		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check"},
+		{http.MethodPost, "/v1/admin/hygiene/checks/svc/dup-check/run"},
+		{http.MethodGet, "/v1/admin/hygiene/opportunities"},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve"},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss"},
 		{http.MethodGet, "/metrics"},
 		{http.MethodHead, "/metrics"},
 		{http.MethodGet, "/"},
@@ -98,6 +104,12 @@ func TestAPIAllowlistGate_UnlistedRoutes404(t *testing.T) {
 	mux.HandleFunc("/v1/admin/summary", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
+	mux.HandleFunc("/v1/admin/hygiene/checks", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/v1/admin/hygiene/opportunities/opp1/approve", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
 	mux.HandleFunc("/me/playlists", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
@@ -105,13 +117,19 @@ func TestAPIAllowlistGate_UnlistedRoutes404(t *testing.T) {
 
 	// A route the mux serves is still 404 on the API listener when it is
 	// not on the allowlist: registration cannot leak it onto the surface.
-	w := httptest.NewRecorder()
-	gate.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/admin/summary", nil))
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("admin route through gate: code=%d, want 404", w.Code)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/v1/admin/summary"},
+		{http.MethodGet, "/v1/admin/hygiene/checks"},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve"},
+	} {
+		w := httptest.NewRecorder()
+		gate.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("admin route %s %s through gate: code=%d, want 404", tc.method, tc.path, w.Code)
+		}
 	}
 
-	w = httptest.NewRecorder()
+	w := httptest.NewRecorder()
 	gate.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/me/playlists", nil))
 	if w.Code != http.StatusOK {
 		t.Fatalf("allowlisted route through gate: code=%d, want 200", w.Code)
@@ -202,17 +220,26 @@ func TestAuthMiddleware_ExternalAPI_TokensOnly(t *testing.T) {
 
 func TestAdminMiddleware_ExternalAPI_NotFound(t *testing.T) {
 	srv := testServerWithBase(&Config{}, "https://aegis.example.com")
-	called := false
-	h := srv.AdminMiddleware(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-	})
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/v1/admin/summary"},
+		{http.MethodGet, "/v1/admin/hygiene/checks"},
+		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check"},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve"},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss"},
+	} {
+		called := false
+		h := srv.AdminMiddleware(func(w http.ResponseWriter, r *http.Request) {
+			called = true
+		})
 
-	req := withExternalAPI(httptest.NewRequest(http.MethodGet, "/v1/admin/summary", nil))
-	req.Header.Set("Authorization", "Bearer test-key") // admin key even
-	w := httptest.NewRecorder()
-	h(w, req)
-	if called || w.Code != http.StatusNotFound {
-		t.Fatalf("admin surface on published bind must 404: code=%d called=%v", w.Code, called)
+		req := withExternalAPI(httptest.NewRequest(tc.method, tc.path, nil))
+		req.Header.Set("Authorization", "Bearer test-key") // admin key even
+		w := httptest.NewRecorder()
+		h(w, req)
+		if called || w.Code != http.StatusNotFound {
+			t.Fatalf("admin surface %s %s on published bind must 404: code=%d called=%v",
+				tc.method, tc.path, w.Code, called)
+		}
 	}
 }
 

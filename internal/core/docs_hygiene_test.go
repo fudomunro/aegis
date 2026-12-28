@@ -111,6 +111,7 @@ func TestUserFacingDocs_NoIssueRefs(t *testing.T) {
 		filepath.Join("docs", "api.md"),
 		filepath.Join("docs", "configuration.md"),
 		filepath.Join("docs", "observability.md"),
+		filepath.Join("docs", "data-hygiene.md"),
 	}
 	connectDir := filepath.Join(root, "docs", "connect")
 	entries, err := os.ReadDir(connectDir)
@@ -663,5 +664,51 @@ func TestAdminHTML_RestatesNoImportPanelCopy(t *testing.T) {
 	}
 	if len(seen) < 20 {
 		t.Fatalf("only %d distinct copy strings walked — the spec walk looks broken", len(seen))
+	}
+}
+
+// TestHygieneCopy_NoIssueRefsOrAvoidTerms guards user-facing data-hygiene copy
+// (docs/data-hygiene.md, shared seam error/status constants, and admin hygiene
+// route copy) against issue citations and retired glossary synonyms.
+func TestHygieneCopy_NoIssueRefsOrAvoidTerms(t *testing.T) {
+	root := repoRoot(t)
+	raw, err := os.ReadFile(filepath.Join(root, "docs", "data-hygiene.md"))
+	if err != nil {
+		t.Fatalf("read docs/data-hygiene.md: %v", err)
+	}
+	body := string(raw)
+	if issueRefRe.MatchString(body) {
+		t.Fatalf("docs/data-hygiene.md must not cite issues in prose")
+	}
+	lower := strings.ToLower(body)
+	for _, bad := range docsForbidden {
+		if strings.Contains(lower, bad) {
+			t.Fatalf("docs/data-hygiene.md contains forbidden term %q", bad)
+		}
+	}
+	// Required canonical glossary terms must appear in docs/data-hygiene.md.
+	for _, term := range []string{"data hygiene", "hygiene check", "cleanup opportunity"} {
+		if !strings.Contains(lower, term) {
+			t.Errorf("docs/data-hygiene.md missing canonical term %q", term)
+		}
+	}
+	for _, s := range []string{
+		connectors.ErrHygieneReadOnly.Error(),
+		connectors.ErrHygieneCheckNotFound.Error(),
+		shared.HygieneStatusPending,
+		shared.HygieneStatusApplying,
+		shared.HygieneStatusApplied,
+		shared.HygieneStatusDismissed,
+		shared.HygieneStatusFailed,
+	} {
+		if issueRefRe.MatchString(s) {
+			t.Errorf("hygiene string %q must not cite issues", s)
+		}
+		sl := strings.ToLower(s)
+		for _, bad := range docsForbidden {
+			if strings.Contains(sl, bad) {
+				t.Errorf("hygiene string %q contains forbidden term %q", s, bad)
+			}
+		}
 	}
 }

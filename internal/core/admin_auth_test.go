@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/fudomunro/aegis/internal/admin/apps"
+	"github.com/fudomunro/aegis/internal/admin/scopes"
 	"github.com/fudomunro/aegis/internal/shared"
 )
 
@@ -33,6 +34,10 @@ var adminWriteCases = []struct {
 	{"auth-revoke", http.MethodDelete, "/v1/auth/spotify", ""},
 	{"service-grant-limits", http.MethodPut, "/v1/admin/services/spotify/grant-limits", `{"tracks":"read"}`},
 	{"cache-clear", http.MethodPost, "/v1/admin/cache/clear", `{}`},
+	{"hygiene-check-update", http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check", `{"enabled":true}`},
+	{"hygiene-check-run", http.MethodPost, "/v1/admin/hygiene/checks/svc/dup-check/run", `{}`},
+	{"hygiene-opportunity-approve", http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve", `{}`},
+	{"hygiene-opportunity-dismiss", http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss", `{}`},
 }
 
 func adminSplitServer(t *testing.T) *Server {
@@ -153,6 +158,83 @@ func TestAdminMiddleware_AppTokenNeverAdmin(t *testing.T) {
 	srv.AdminMiddleware(handler)(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("app token = %d, want 403; body=%s", w.Code, w.Body.String())
+	}
+
+	// App tokens are equally refused on every /v1/admin/hygiene/* route.
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/v1/admin/hygiene/checks"},
+		{http.MethodGet, "/v1/admin/hygiene/opportunities"},
+		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check"},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve"},
+	} {
+		w = httptest.NewRecorder()
+		req = adminRequest(tc.method, tc.path, token, `{}`)
+		srv.AdminMiddleware(handler)(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("app token on %s %s = %d, want 403; body=%s", tc.method, tc.path, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestAdminHygiene_AgentInviteAndAppTokensRefused(t *testing.T) {
+	srv := adminSplitServer(t)
+	srv.apps = mustAppStore(t)
+	_, appToken, err := srv.apps.Create(apps.AppCreateRequest{
+		ID:     "ext-app",
+		Name:   "ext-app",
+		Scopes: shared.GrantMap{"contacts": shared.AccessRead},
+	})
+	if err != nil {
+		t.Fatalf("create app: %v", err)
+	}
+	scopePath := writeDataScopes(t, []scopes.Scope{
+		{ID: "ext-invite", Dataset: "", APIKey: "YOUR_INVITE_KEY", ReadOnly: true},
+	})
+	scopeStore, err := scopes.NewStore(scopePath)
+	if err != nil {
+		t.Fatalf("scopes: %v", err)
+	}
+	srv.scopes = scopeStore
+
+	hygieneRoutes := []struct{ method, path, body string }{
+		{http.MethodGet, "/v1/admin/hygiene/checks", ""},
+		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check", `{"enabled":true}`},
+		{http.MethodPost, "/v1/admin/hygiene/checks/svc/dup-check/run", `{}`},
+		{http.MethodGet, "/v1/admin/hygiene/opportunities", ""},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve", `{}`},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss", `{}`},
+	}
+
+	// On admin listener: agent key, invite token, and app token must ALL get 403; bare gets 401.
+	for _, rt := range hygieneRoutes {
+		for _, bad := range []struct{ name, key string }{
+			{"agent-key", "agent-key"},
+			{"invite-token", "YOUR_INVITE_KEY"},
+			{"app-token", appToken},
+		} {
+			w := httptest.NewRecorder()
+			dispatchAdmin(srv, w, adminRequest(rt.method, rt.path, bad.key, rt.body))
+			if w.Code != http.StatusForbidden {
+				t.Errorf("%s on %s %s (admin listener) = %d, want 403; body=%s",
+					bad.name, rt.method, rt.path, w.Code, w.Body.String())
+			}
+		}
+		w := httptest.NewRecorder()
+		dispatchAdmin(srv, w, adminRequest(rt.method, rt.path, "", rt.body))
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("unauthenticated on %s %s (admin listener) = %d, want 401", rt.method, rt.path, w.Code)
+		}
+
+		// On published API listener: EVERY credential — including admin key and invite token — gets 404.
+		for _, cred := range []string{"admin-key", "agent-key", "YOUR_INVITE_KEY", appToken} {
+			req := withExternalAPI(adminRequest(rt.method, rt.path, cred, rt.body))
+			w = httptest.NewRecorder()
+			srv.AdminMiddleware(srv.admin().HandleAdminHygiene)(w, req)
+			if w.Code != http.StatusNotFound {
+				t.Errorf("cred on %s %s (published API listener) = %d, want 404; body=%s",
+					rt.method, rt.path, w.Code, w.Body.String())
+			}
+		}
 	}
 }
 
