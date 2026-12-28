@@ -97,6 +97,7 @@ func TestAPIAllowlist_MatchesRoutes(t *testing.T) {
 		{"GET", "/home"},
 		{"GET", "/library"},
 		{"GET", "/services"},
+		{"GET", "/hygiene"},
 		{"GET", "/advanced"},
 		{"GET", "/v1/auth/spotify/login"},
 		{"GET", "/v1/auth/spotify/callback"},
@@ -195,6 +196,7 @@ func TestRegisterRoutes_FullMuxNoPanic(t *testing.T) {
 		"/me/widgets",
 		"/v1/admin/hygiene/checks",
 		"/v1/admin/hygiene/opportunities",
+		"/hygiene",
 	} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		if _, pattern := mux.Handler(req); pattern == "" {

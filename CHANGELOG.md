@@ -7,6 +7,29 @@ issue numbers; this file is where that context lives.
 
 ### Added
 
+- **Data hygiene admin UI (issue #435).** Hygiene Phase 3 adds the
+  declaration-driven **Data hygiene** surface to the admin SPA
+  (`internal/admin/web/admin.html`) at the durable admin-only route `/hygiene`
+  (wired into `TAB_ROUTES`, `FLOW_TABS`, `adminShellPaths`, and
+  `registerAdminRoutes`, excluded from the published API listener allowlist).
+  Operators can view connector-declared **hygiene checks** grouped by service,
+  render and edit typed rule inputs (`bool`, `int`, `string`, `string[]`)
+  generically from `/v1/admin/hygiene/checks`, configure schedule cadence, run
+  checks on demand with live status polling, and review **cleanup
+  opportunities** filtered by service, library kind, and status — with inline
+  confirmation before upstream **Approve** (echoing reviewed revisions),
+  **Dry run** preview, read-only connector guidance with upstream deep links,
+  and multi-select batch approve/dismiss. Subtle pending-count badges on the
+  Library tab, Data hygiene tab, and per-kind Library chips appear only when
+  pending cleanup opportunities exist, keeping clean or disabled instances
+  uncluttered. `GET /v1/admin/hygiene/checks` and
+  `GET /v1/admin/hygiene/opportunities` enrich responses backward-compatibly
+  with declared check metadata, service/kind display labels, schedule/job
+  state, and orphan-applying reconciliation. Added
+  `TestAdminHTML_RestatesNoHygieneCopy` plus admin UI and published-listener
+  isolation tests; updated `docs/audience-map.md`, `docs/api.md`,
+  `docs/data-hygiene.md`, and `docs/external-access.md`.
+
 - **Data hygiene sync runners, scheduling, cache invalidation, and audit (issue #434).**
   Hygiene Phase 2 wires connector-declared hygiene checks and admin-approved
   cleanup opportunities into the durable `internal/syncjobs` queue:

@@ -89,6 +89,7 @@ func adminAuthPathTests() []routeTestCase {
 		{"spa-home", "GET", "/home", true, false, dispatchAdmin},
 		{"spa-library", "GET", "/library", true, false, dispatchAdmin},
 		{"spa-services", "GET", "/services", true, false, dispatchAdmin},
+		{"spa-hygiene", "GET", "/hygiene", true, false, dispatchAdmin},
 		{"spa-advanced", "GET", "/advanced", true, false, dispatchAdmin},
 		// Auth routes.
 		{"auth-status", "GET", "/v1/auth/status", true, false, dispatchAuth},

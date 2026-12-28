@@ -449,10 +449,179 @@
   .map-recent ul { margin: 0; padding-left: 1.1rem; color: var(--dim); font-size: 0.8rem; }
   .map-recent li { margin-bottom: 0.2rem; }
   .map-recent code { font-size: 0.75rem; }
+  /* Data hygiene panel, tab badges, and Library hint */
+  .tab-badge {
+    display: inline-block; margin-left: 0.35rem; padding: 0.05rem 0.42rem;
+    border-radius: 999px; background: rgba(210,153,34,0.22); color: var(--orange);
+    font-size: 0.7rem; font-weight: 650; font-variant-numeric: tabular-nums;
+    vertical-align: middle;
+  }
+  .tab-badge[hidden] { display: none; }
+  .hyg-chip {
+    display: inline-block; margin-left: 0.3rem; padding: 0 0.38rem;
+    border-radius: 999px; background: rgba(210,153,34,0.22); color: var(--orange);
+    font-size: 0.68rem; font-weight: 650; font-variant-numeric: tabular-nums;
+  }
+  .hygiene-banner {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.75rem;
+    padding: 0.55rem 0.85rem; margin-bottom: 0.75rem; border-radius: 8px;
+    background: rgba(210,153,34,0.08); border: 1px solid rgba(210,153,34,0.35);
+    font-size: 0.86rem; color: var(--text);
+  }
+  .hygiene-banner[hidden] { display: none; }
+  .hygiene-notice {
+    background: rgba(210,153,34,0.1); border: 1px solid rgba(210,153,34,0.42);
+    border-radius: 8px; padding: 0.8rem 1rem; margin-bottom: 1rem;
+    font-size: 0.88rem; line-height: 1.5; color: var(--text);
+  }
+  .hygiene-notice[hidden] { display: none; }
+  .link-btn {
+    background: none; border: none; padding: 0; color: var(--accent);
+    font: inherit; font-weight: 600; cursor: pointer; text-decoration: none;
+  }
+  .link-btn:hover { text-decoration: underline; }
+  .link-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+  .hygiene-service-heading {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.45rem 0.6rem;
+    font-size: 0.95rem; margin: 1rem 0 0.55rem; color: var(--text);
+  }
+  .hygiene-service-heading:first-child { margin-top: 0.35rem; }
+  .hygiene-check-card { padding: 1rem 1.15rem; margin-bottom: 0.85rem; }
+  .hygiene-check-header {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.6rem;
+    margin-bottom: 0.45rem;
+  }
+  .hygiene-check-title { font-size: 1rem; font-weight: 650; margin: 0; }
+  .hygiene-check-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+  .hygiene-check-switch { margin-left: auto; }
+  .hygiene-check-desc { margin-bottom: 0.65rem; }
+  .hygiene-rule-grid {
+    display: grid; gap: 0.65rem; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    padding: 0.75rem 0.85rem; background: var(--surface2); border: 1px solid var(--border);
+    border-radius: 8px; margin-bottom: 0.75rem;
+  }
+  .hygiene-rule-field { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
+  .hygiene-rule-field label { font-size: 0.84rem; font-weight: 600; color: var(--text); }
+  .hygiene-rule-field .hyg-rule-bool-label {
+    display: inline-flex; align-items: center; gap: 0.45rem; cursor: pointer;
+  }
+  .hygiene-rule-field input[type="text"],
+  .hygiene-rule-field input[type="number"],
+  .hygiene-rule-field select,
+  .hygiene-filters select {
+    width: 100%; background: var(--surface); border: 1px solid var(--border); color: var(--text);
+    border-radius: 6px; padding: 0.45rem 0.65rem; font: inherit; font-size: 0.86rem;
+  }
+  .hygiene-rule-field input:focus-visible,
+  .hygiene-rule-field select:focus-visible,
+  .hygiene-filters select:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent);
+  }
+  .hyg-rule-default { font-size: 0.76rem; color: var(--dim); }
+  .hyg-rule-pills { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-bottom: 0.3rem; }
+  .hyg-rule-pills:empty { display: none; }
+  .hyg-pill {
+    display: inline-flex; align-items: center; gap: 0.3rem;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 999px;
+    padding: 0.15rem 0.5rem; font-size: 0.78rem; color: var(--text);
+  }
+  .hyg-pill button {
+    background: none; border: none; color: var(--dim); cursor: pointer;
+    font: inherit; font-size: 0.85rem; line-height: 1; padding: 0 0.1rem;
+  }
+  .hyg-pill button:hover { color: var(--red); }
+  .hyg-rule-list-add { display: flex; gap: 0.35rem; }
+  .hyg-rule-list-add input[type="text"] { flex: 1; min-width: 0; }
+  .hyg-rule-list-add .btn { padding: 0.35rem 0.65rem; font-size: 0.8rem; flex-shrink: 0; }
+  .hygiene-check-controls {
+    display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.55rem 0.75rem;
+  }
+  .hygiene-cadence-box { display: flex; flex-direction: column; gap: 0.2rem; min-width: 180px; }
+  .hygiene-cadence-box label { font-size: 0.8rem; font-weight: 600; color: var(--dim); }
+  .hygiene-cadence-box select {
+    background: var(--surface2); border: 1px solid var(--border); color: var(--text);
+    border-radius: 6px; padding: 0.42rem 0.6rem; font: inherit; font-size: 0.85rem;
+  }
+  .hygiene-check-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
+  .hygiene-check-status {
+    margin-top: 0.65rem; padding-top: 0.6rem; border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.84rem; color: var(--dim);
+  }
+  .hygiene-check-status-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.6rem; }
+  .hygiene-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
+  .hygiene-filters select { width: auto; min-width: 145px; }
+  .hygiene-batch-bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem;
+    padding: 0.6rem 0.85rem; margin-bottom: 0.75rem;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    font-size: 0.85rem;
+  }
+  .hygiene-batch-bar[hidden] { display: none; }
+  .hygiene-batch-select-all {
+    display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; color: var(--text); font-weight: 600;
+  }
+  .hygiene-batch-select-all input[type="checkbox"],
+  .hygiene-opp-select input[type="checkbox"] {
+    width: 16px; height: 16px; cursor: pointer; accent-color: var(--accent);
+  }
+  .hygiene-batch-actions { display: inline-flex; flex-wrap: wrap; gap: 0.45rem; margin-left: auto; }
+  .hygiene-confirm-box {
+    margin-top: 0.65rem; padding: 0.75rem 0.9rem; border-radius: 8px;
+    background: var(--surface2); border: 1px solid rgba(88,166,255,0.45);
+    font-size: 0.86rem; line-height: 1.45;
+  }
+  .hygiene-confirm-box h4 { font-size: 0.9rem; color: var(--text); margin-bottom: 0.35rem; }
+  .hygiene-opp-card { padding: 1rem 1.15rem; margin-bottom: 0.75rem; }
+  .hygiene-opp-header {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.55rem;
+    margin-bottom: 0.45rem;
+  }
+  .hygiene-opp-select { display: inline-flex; align-items: center; margin-right: 0.15rem; }
+  .hygiene-opp-title { font-size: 0.98rem; font-weight: 650; color: var(--text); margin: 0; }
+  .hygiene-opp-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; margin-left: auto; }
+  .hygiene-opp-reason { margin-bottom: 0.5rem; color: var(--dim); font-size: 0.86rem; }
+  .hygiene-opp-action {
+    margin: 0.5rem 0; padding: 0.5rem 0.7rem; border-radius: 6px;
+    background: var(--surface2); border: 1px solid var(--border);
+    font-size: 0.85rem; color: var(--text);
+  }
+  .hyg-items { list-style: none; margin: 0.45rem 0; padding: 0; display: grid; gap: 0.3rem; }
+  .hyg-item-row {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.55rem;
+    padding: 0.35rem 0.55rem; background: var(--surface2); border-radius: 6px;
+    font-size: 0.84rem;
+  }
+  .hyg-item-label { font-weight: 600; color: var(--text); }
+  .hyg-item-meta { color: var(--dim); font-size: 0.8rem; }
+  .hyg-item-link { margin-left: auto; font-size: 0.8rem; white-space: nowrap; }
+  .hyg-job-banner {
+    margin-top: 0.55rem; padding: 0.5rem 0.75rem; border-radius: 6px;
+    background: rgba(88,166,255,0.1); border: 1px solid rgba(88,166,255,0.35);
+    font-size: 0.84rem; color: var(--text);
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.65rem;
+  }
+  .hyg-job-banner.ok { background: rgba(63,185,80,0.1); border-color: rgba(63,185,80,0.4); }
+  .hyg-job-banner.err { background: rgba(248,81,73,0.1); border-color: rgba(248,81,73,0.45); color: #ffb1ad; }
+  .hyg-readonly-note {
+    margin-top: 0.6rem; padding: 0.5rem 0.75rem; border-radius: 6px;
+    background: var(--surface2); border: 1px solid var(--border);
+    font-size: 0.84rem; color: var(--dim);
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.65rem;
+  }
+  .hyg-dryrun-box {
+    margin-top: 0.55rem; padding: 0.55rem 0.75rem; border-radius: 6px;
+    background: var(--surface2); border: 1px solid var(--border);
+    font-size: 0.84rem; line-height: 1.45;
+  }
+  .hyg-dryrun-box.ok { border-color: rgba(63,185,80,0.4); }
+  .hyg-dryrun-box.err { border-color: rgba(248,81,73,0.45); color: #ffb1ad; }
+  .hygiene-action-feedback { margin-bottom: 0.75rem; }
+  .hygiene-action-feedback[hidden] { display: none; }
   @media (max-width: 560px) {
     .wrap { padding: 1rem 0.85rem 2rem; }
     th:nth-child(3), td:nth-child(3) { display: none; }
     .perm-row { grid-template-columns: 1fr; gap: 0.25rem; }
+    .hygiene-opp-badges { margin-left: 0; }
   }
 </style>
 </head>
@@ -479,7 +648,8 @@
     <nav role="tablist" aria-label="Admin sections">
       <button class="tab" role="tab" id="tab-home" aria-controls="panel-home" aria-selected="true">Home</button>
       <button class="tab" role="tab" id="tab-services" aria-controls="panel-services" aria-selected="false">Services</button>
-      <button class="tab" role="tab" id="tab-library" aria-controls="panel-library" aria-selected="false">Library</button>
+      <button class="tab" role="tab" id="tab-library" aria-controls="panel-library" aria-selected="false">Library<span class="tab-badge" id="library-hygiene-badge" hidden></span></button>
+      <button class="tab" role="tab" id="tab-hygiene" aria-controls="panel-hygiene" aria-selected="false">Data hygiene<span class="tab-badge" id="hygiene-tab-badge" hidden></span></button>
       <button class="tab" role="tab" id="tab-advanced" aria-controls="panel-advanced" aria-selected="false">Advanced</button>
     </nav>
 
@@ -572,11 +742,61 @@
         </div>
         <button class="btn" id="reload-library" type="button">Reload from services</button>
       </div>
+      <div id="library-hygiene-hint" class="hygiene-banner" hidden></div>
       <div id="library-conflicts" class="source-overview" hidden></div>
       <div id="library-sources" class="source-overview" hidden></div>
       <div id="library-meta" class="meta" style="margin-bottom:0.75rem"></div>
       <div id="library-list"><div class="empty">Loading library…</div></div>
       <div id="library-pager" class="pager" hidden></div>
+    </section>
+
+    <section id="panel-hygiene" class="panel" role="tabpanel" aria-labelledby="tab-hygiene" hidden>
+      <div class="toolbar">
+        <span class="meta" id="hygiene-overview-meta">Manage data hygiene checks and review cleanup opportunities</span>
+        <div class="grow"></div>
+        <button class="btn" id="hygiene-refresh-all" type="button">Refresh</button>
+      </div>
+
+      <div id="hygiene-store-notice" class="hygiene-notice" hidden></div>
+      <div id="hygiene-queue-notice" class="hygiene-notice" hidden></div>
+
+      <h2 class="section-heading" id="hygiene-checks-heading">Hygiene checks</h2>
+      <div id="hygiene-checks"><div class="empty">Loading hygiene checks…</div></div>
+
+      <h2 class="section-heading" id="hygiene-opportunities-heading" style="margin-top:1.5rem">Cleanup opportunities</h2>
+      <div class="hygiene-filters">
+        <select id="hygiene-filter-service" aria-label="Filter by service">
+          <option value="">All services</option>
+        </select>
+        <select id="hygiene-filter-kind" aria-label="Filter by library kind">
+          <option value="">All kinds</option>
+        </select>
+        <div class="copy-filter kind-switch" role="group" aria-label="Cleanup opportunity status filter" id="hygiene-status-filter">
+          <button type="button" class="kind-btn" data-hygiene-status="pending" aria-pressed="true">Pending</button>
+          <button type="button" class="kind-btn" data-hygiene-status="applying" aria-pressed="false">Applying</button>
+          <button type="button" class="kind-btn" data-hygiene-status="applied" aria-pressed="false">Applied</button>
+          <button type="button" class="kind-btn" data-hygiene-status="dismissed" aria-pressed="false">Dismissed</button>
+          <button type="button" class="kind-btn" data-hygiene-status="failed" aria-pressed="false">Failed</button>
+          <button type="button" class="kind-btn" data-hygiene-status="" aria-pressed="false">All</button>
+        </div>
+        <div class="grow"></div>
+        <button class="btn" id="hygiene-opportunities-refresh" type="button">Refresh queue</button>
+      </div>
+      <div id="hygiene-batch-bar" class="hygiene-batch-bar" hidden>
+        <label class="hygiene-batch-select-all">
+          <input type="checkbox" id="hygiene-select-all">
+          <span>Select all actionable</span>
+        </label>
+        <span class="meta" id="hygiene-selection-meta">0 selected</span>
+        <div class="hygiene-batch-actions">
+          <button class="btn btn-primary" id="hygiene-batch-approve" type="button" disabled>Approve selected</button>
+          <button class="btn" id="hygiene-batch-dismiss" type="button" disabled>Dismiss selected</button>
+        </div>
+      </div>
+      <div id="hygiene-batch-confirm"></div>
+      <div id="hygiene-action-feedback" class="hygiene-action-feedback" hidden></div>
+      <div id="hygiene-opportunities"><div class="empty">Loading cleanup opportunities…</div></div>
+      <div id="hygiene-opportunities-pager" class="pager" hidden></div>
     </section>
 
     <section id="panel-advanced" class="panel" role="tabpanel" aria-labelledby="tab-advanced" hidden>
@@ -589,6 +809,7 @@
         <span id="toc-import-stores"></span>
         <a href="#section-user-kinds">User-defined kinds</a>
         <a href="#section-sync">Data sync</a>
+        <a href="/hygiene" id="toc-hygiene" data-nav-tab="hygiene">Data hygiene</a>
         <a href="#section-copies">Copy ledger</a>
         <a href="#section-cache">Cache</a>
         <a href="#section-runtime">Runtime</a>
@@ -2714,6 +2935,7 @@
     if (d) btn.insertAdjacentHTML("afterbegin", iconHTML(d, 14, "type-icon"));
     btn.addEventListener("click", () => setLibraryKind(st.kind));
     group.parentElement.appendChild(btn);
+    if (typeof applyHygieneBadges === "function") applyHygieneBadges();
   }
 
   let libraryKind = "playlists";
@@ -3820,7 +4042,7 @@
         '<div class="card-header"><h3>Endpoints</h3></div>' +
         '<div class="meta">Agents use <code>/me/playlists</code>, <code>/me/tracks</code>, <code>/me/albums</code>, <code>/me/artists</code>, <code>/me/contacts</code>, <code>/me/photos</code>, <code>/me/events</code>, <code>/me/messages</code>, <code>/me/transactions</code>, and <code>/v1/services/{id}/…</code>. Add <code>?q=…</code> to a library endpoint to full-text search it.</div>' +
         '<div class="meta">Hook: <code>POST /v1/pre-request</code> · Admin: <code>/v1/admin</code></div>' +
-        '<div class="meta">Admin APIs: <code>/v1/admin/summary</code>, <code>/v1/admin/flow</code>, <code>/v1/admin/cache</code>, <code>/v1/admin/library/{kind}</code> (preview; does not count as Home access), <code>/v1/admin/search/status</code>, <code>/v1/admin/immich/*</code> (setup), <code>/v1/admin/setup/ynab</code>, <code>/v1/admin/{store}/*</code> (local import stores), <code>/v1/admin/mail/status</code>, <code>/v1/admin/mail/sync</code></div>' +
+        '<div class="meta">Admin APIs: <code>/v1/admin/summary</code>, <code>/v1/admin/flow</code>, <code>/v1/admin/cache</code>, <code>/v1/admin/library/{kind}</code> (preview; does not count as Home access), <code>/v1/admin/search/status</code>, <code>/v1/admin/hygiene/*</code>, <code>/v1/admin/immich/*</code> (setup), <code>/v1/admin/setup/ynab</code>, <code>/v1/admin/{store}/*</code> (local import stores), <code>/v1/admin/mail/status</code>, <code>/v1/admin/mail/sync</code></div>' +
       "</article>";
   }
 
@@ -3850,20 +4072,23 @@
     }
   }
 
-  const FLOW_TABS = ["home", "services", "library", "advanced"];
-  // Issue #150: simple, durable SPA paths. Server serves the admin shell for
-  // these routes so a refresh keeps the same section.
+  const FLOW_TABS = ["home", "services", "library", "hygiene", "advanced"];
+  // Durable SPA paths: server serves the admin shell for these routes so a
+  // refresh keeps the same section.
   const TAB_ROUTES = {
     home: "/",
     library: "/library",
     services: "/services",
+    hygiene: "/hygiene",
     advanced: "/advanced"
   };
+  let activeTab = "home";
 
   function tabFromPath(pathname) {
     const p = (pathname || "/").replace(/\/+$/, "") || "/";
     if (p === "/library") return "library";
     if (p === "/services") return "services";
+    if (p === "/hygiene") return "hygiene";
     if (p === "/advanced") return "advanced";
     // "/", "/home", and legacy "/v1/admin" all land on Home.
     return "home";
@@ -4006,6 +4231,11 @@
 
 function selectTab(name, opts) {
     if (!TAB_ROUTES[name]) name = "home";
+    const prevTab = activeTab;
+    activeTab = name;
+    if (prevTab === "hygiene" && name !== "hygiene" && typeof stopHygienePoll === "function") {
+      stopHygienePoll();
+    }
     const push = !opts || opts.push !== false;
     FLOW_TABS.forEach((id) => {
       const tab = $("tab-" + id);
@@ -4024,6 +4254,9 @@ function selectTab(name, opts) {
       loadAllLibraryKinds();
       loadSearchStatus();
     }
+    if (name === "hygiene" && typeof loadHygieneTab === "function") {
+      loadHygieneTab();
+    }
     if (name === "advanced") {
       loadCache();
       loadMailArchive();
@@ -4031,7 +4264,10 @@ function selectTab(name, opts) {
       loadCopies();
       loadApertureSetup();
     }
-    // Honor /advanced#section-… deep links after the panel is visible.
+    if (typeof loadHygieneBadge === "function") {
+      loadHygieneBadge();
+    }
+    // Honor hash deep links after the panel is visible.
     if (location.hash) {
       const target = document.getElementById(location.hash.slice(1));
       if (target) target.scrollIntoView();
@@ -4133,7 +4369,7 @@ function selectTab(name, opts) {
       loadFlow();
     });
   });
-  $("reload-library").addEventListener("click", () => { loadAllLibraryKinds(); loadOwnership(); loadSyncConflicts(); });
+  $("reload-library").addEventListener("click", () => { loadAllLibraryKinds(); loadOwnership(); loadSyncConflicts(); loadHygieneBadge(); });
   $("reload-cache").addEventListener("click", () => loadCache());
   $("reload-mail-archive").addEventListener("click", () => loadMailArchive());
   $("sync-mail-archive").addEventListener("click", () => runMailArchiveSync({ reset: false }));
@@ -4642,6 +4878,1442 @@ function selectTab(name, opts) {
   document.querySelectorAll("[data-setup-service]").forEach((host) => loadSetupPanel(host));
   loadImportStores();
 
+  // --- Data hygiene admin UI ---
+  // Renders connector-declared hygiene checks, generic rule forms, and the
+  // cleanup opportunities review queue strictly from /v1/admin/hygiene/* APIs.
+  // No provider names, check labels, or built-in kind branches live here.
+
+  let hygieneBadgeState = { total: 0, byKind: {} };
+  const hygieneKindLabels = {};
+  const hygieneServiceNames = {};
+  let hygieneChecks = [];
+  let hygieneOpportunities = [];
+  let hygieneStoreDisabled = false;
+  let hygieneSyncQueueEnabled = true;
+  let hygieneSyncSchedulesEnabled = false;
+  let hygienePausedScopes = [];
+  let hygieneFilters = { service: "", kind: "", status: "pending" };
+  let hygieneOppPage = 1;
+  const hygieneSelectedIds = new Set();
+  const hygieneFormDrafts = {};
+  const hygieneCheckNotices = {};
+  let hygieneConfirmApproveId = "";
+  let hygieneBatchConfirmMode = "";
+  let hygieneFeedback = null;
+  const hygienePendingCheckRuns = new Set();
+  const hygienePendingApplyIds = new Set();
+  let hygienePollTimer = null;
+  let hygienePollCount = 0;
+  const hygienePrevJobStates = {};
+
+  function isSafeHttpUrl(raw) {
+    if (!raw || typeof raw !== "string") return false;
+    return /^https?:\/\//i.test(raw.trim());
+  }
+
+  function hygHasRealTime(raw) {
+    if (!raw || typeof raw !== "string") return false;
+    const s = raw.trim();
+    if (!s || s.indexOf("0001-01-01") === 0) return false;
+    try {
+      const d = new Date(s);
+      return !isNaN(d.getTime()) && d.getUTCFullYear() > 1970;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function hygFormatTime(raw) {
+    if (!hygHasRealTime(raw)) return "";
+    try {
+      const d = new Date(raw);
+      return d.toLocaleString();
+    } catch (_) {
+      return String(raw);
+    }
+  }
+
+  function hygFormatCadence(seconds) {
+    const s = Number(seconds) || 0;
+    if (s <= 0) return "Manual only";
+    if (s === 3600) return "Every hour";
+    if (s === 86400) return "Daily";
+    if (s === 604800) return "Weekly";
+    if (s < 3600) return "Every " + Math.max(1, Math.round(s / 60)) + " min";
+    if (s < 86400) return "Every " + (Math.round((s / 3600) * 10) / 10) + " h";
+    const days = Math.round((s / 86400) * 10) / 10;
+    return "Every " + days + (days === 1 ? " day" : " days");
+  }
+
+  function hygCheckKey(service, checkId) {
+    return String(service || "") + "::" + String(checkId || "");
+  }
+
+  function hygIsActiveJobState(state) {
+    return state === "queued" || state === "running" || state === "paused";
+  }
+
+  function hygIsActionableOpp(opp) {
+    return !!(opp && (opp.status === "pending" || opp.status === "failed"));
+  }
+
+  function hygCanApplyOpp(opp) {
+    if (!opp) return false;
+    if (opp.can_apply !== undefined) return !!opp.can_apply;
+    return !opp.read_only;
+  }
+
+  function hygServiceLabel(serviceId) {
+    if (!serviceId) return "";
+    if (hygieneServiceNames[serviceId]) return hygieneServiceNames[serviceId];
+    if (summary && Array.isArray(summary.services)) {
+      for (let i = 0; i < summary.services.length; i++) {
+        const svc = summary.services[i];
+        if (svc && svc.id === serviceId && svc.name) return svc.name;
+      }
+    }
+    return serviceId;
+  }
+
+  function hygKindLabel(kindId) {
+    if (!kindId) return "";
+    if (hygieneKindLabels[kindId]) return hygieneKindLabels[kindId];
+    if (ownershipByKind && ownershipByKind[kindId] && ownershipByKind[kindId].label) {
+      return ownershipByKind[kindId].label;
+    }
+    if (DATA_TYPE_LABELS && DATA_TYPE_LABELS[kindId]) return DATA_TYPE_LABELS[kindId];
+    return kindId;
+  }
+
+  function hygRecordLabels(checks, opps) {
+    (checks || []).forEach((chk) => {
+      if (!chk) return;
+      if (chk.service && chk.service_name) hygieneServiceNames[chk.service] = chk.service_name;
+      if (chk.kind && chk.kind_label) hygieneKindLabels[chk.kind] = chk.kind_label;
+    });
+    (opps || []).forEach((opp) => {
+      if (!opp) return;
+      if (opp.service && opp.service_name) hygieneServiceNames[opp.service] = opp.service_name;
+      if (opp.kind && opp.kind_label) hygieneKindLabels[opp.kind] = opp.kind_label;
+    });
+  }
+
+  function hygStatusBadge(status) {
+    switch (status) {
+      case "pending":
+        return '<span class="badge badge-orange">Pending</span>';
+      case "applying":
+        return '<span class="badge badge-blue">Applying</span>';
+      case "applied":
+        return '<span class="badge badge-green">Applied</span>';
+      case "dismissed":
+        return '<span class="badge badge-gray">Dismissed</span>';
+      case "failed":
+        return '<span class="badge badge-red">Failed</span>';
+      default:
+        return '<span class="badge badge-gray">' + escapeHtml(status || "unknown") + "</span>";
+    }
+  }
+
+  function hygJobStateBadge(state) {
+    switch (state) {
+      case "queued":
+        return '<span class="badge badge-blue">Queued</span>';
+      case "running":
+        return '<span class="badge badge-blue">Running…</span>';
+      case "paused":
+        return '<span class="badge badge-orange">Paused</span>';
+      case "succeeded":
+        return '<span class="badge badge-green">Succeeded</span>';
+      case "failed":
+        return '<span class="badge badge-red">Failed</span>';
+      case "canceled":
+        return '<span class="badge badge-gray">Canceled</span>';
+      default:
+        return "";
+    }
+  }
+
+  async function loadHygieneBadge() {
+    try {
+      const data = await api("/v1/admin/hygiene/checks");
+      const checks = (data && data.checks) || [];
+      hygRecordLabels(checks, []);
+      let total = 0;
+      const byKind = {};
+      if (data && typeof data.pending_total === "number") {
+        total = data.pending_total;
+      } else {
+        checks.forEach((chk) => { total += Number(chk && chk.pending_count) || 0; });
+      }
+      if (data && data.pending_by_kind && typeof data.pending_by_kind === "object") {
+        Object.keys(data.pending_by_kind).forEach((k) => {
+          const n = Number(data.pending_by_kind[k]) || 0;
+          if (n > 0) byKind[k] = n;
+        });
+      } else {
+        checks.forEach((chk) => {
+          const n = Number(chk && chk.pending_count) || 0;
+          if (n > 0 && chk.kind) byKind[chk.kind] = (byKind[chk.kind] || 0) + n;
+        });
+      }
+      hygieneBadgeState = { total: total, byKind: byKind };
+    } catch (err) {
+      if (err && err.status === 401) return;
+      hygieneBadgeState = { total: 0, byKind: {} };
+    }
+    applyHygieneBadges();
+  }
+
+  function applyHygieneBadges() {
+    const total = Number(hygieneBadgeState && hygieneBadgeState.total) || 0;
+    const label = total + " pending cleanup " + (total === 1 ? "opportunity" : "opportunities");
+    ["library-hygiene-badge", "hygiene-tab-badge"].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      if (total > 0) {
+        el.textContent = String(total);
+        el.title = label;
+        el.setAttribute("aria-label", label);
+        el.hidden = false;
+      } else {
+        el.textContent = "";
+        el.hidden = true;
+      }
+    });
+
+    const hint = $("library-hygiene-hint");
+    if (hint) {
+      if (total > 0) {
+        hint.innerHTML =
+          '<span class="badge badge-orange">' + escapeHtml(label) + "</span>" +
+          '<button type="button" class="link-btn" data-nav-tab="hygiene">Review in Data hygiene →</button>';
+        hint.hidden = false;
+      } else {
+        hint.hidden = true;
+        hint.innerHTML = "";
+      }
+    }
+
+    const byKind = (hygieneBadgeState && hygieneBadgeState.byKind) || {};
+    document.querySelectorAll("[data-library-kind]").forEach((btn) => {
+      const old = btn.querySelector(".hyg-chip");
+      if (old) old.remove();
+      const kind = btn.getAttribute("data-library-kind");
+      const n = Number(byKind[kind]) || 0;
+      if (n > 0) {
+        const chip = document.createElement("span");
+        chip.className = "hyg-chip";
+        chip.title = n + " pending cleanup " + (n === 1 ? "opportunity" : "opportunities");
+        chip.textContent = String(n);
+        btn.appendChild(chip);
+      }
+    });
+  }
+
+  function stopHygienePoll() {
+    if (hygienePollTimer) {
+      clearTimeout(hygienePollTimer);
+      hygienePollTimer = null;
+    }
+    hygienePollCount = 0;
+  }
+
+  function hygHasActiveWork() {
+    for (let i = 0; i < hygieneChecks.length; i++) {
+      const chk = hygieneChecks[i];
+      const key = hygCheckKey(chk.service, chk.check_id);
+      if (hygIsActiveJobState(chk.last_job_state) || hygienePendingCheckRuns.has(key)) return true;
+    }
+    for (let i = 0; i < hygieneOpportunities.length; i++) {
+      const opp = hygieneOpportunities[i];
+      if (!opp) continue;
+      if (opp.status === "applying") return true;
+      if (hygIsActiveJobState(opp.apply_job_state) || hygIsActiveJobState(opp.dry_run_state)) return true;
+      if (hygienePendingApplyIds.has(opp.id)) return true;
+    }
+    return false;
+  }
+
+  function maybeScheduleHygienePoll() {
+    if (activeTab !== "hygiene" || hygieneStoreDisabled || !hygHasActiveWork()) {
+      stopHygienePoll();
+      return;
+    }
+    if (hygienePollCount >= 40) {
+      stopHygienePoll();
+      return;
+    }
+    if (hygienePollTimer) return;
+    hygienePollTimer = setTimeout(async () => {
+      hygienePollTimer = null;
+      if (activeTab !== "hygiene") return;
+      hygienePollCount++;
+      await refreshHygieneTabData({ silent: true });
+    }, 1500);
+  }
+
+  function hygTrackJobTransitions() {
+    let anyAppliedDone = false;
+    const activeCheckKeys = new Set();
+    hygieneChecks.forEach((chk) => {
+      const key = hygCheckKey(chk.service, chk.check_id);
+      if (hygIsActiveJobState(chk.last_job_state)) {
+        activeCheckKeys.add(key);
+        hygienePendingCheckRuns.delete(key);
+      } else if (hygienePendingCheckRuns.has(key) && chk.last_run_at) {
+        hygienePendingCheckRuns.delete(key);
+      }
+    });
+
+    const activeApplyIds = new Set();
+    hygieneOpportunities.forEach((opp) => {
+      if (!opp || !opp.id) return;
+      if (opp.status === "applying" || hygIsActiveJobState(opp.apply_job_state) || hygIsActiveJobState(opp.dry_run_state)) {
+        activeApplyIds.add(opp.id);
+      } else if (hygienePendingApplyIds.has(opp.id)) {
+        hygienePendingApplyIds.delete(opp.id);
+      }
+      const prev = hygienePrevJobStates[opp.id] || {};
+      if (prev.apply === "running" || prev.apply === "queued") {
+        if (opp.apply_job_state === "succeeded" || opp.status === "applied") {
+          anyAppliedDone = true;
+        }
+      }
+      hygienePrevJobStates[opp.id] = {
+        apply: opp.apply_job_state || opp.status || "",
+        dry: opp.dry_run_state || "",
+      };
+    });
+    if (anyAppliedDone && typeof libraryDataByKind === "object" && libraryDataByKind) {
+      Object.keys(libraryDataByKind).forEach((k) => { libraryDataByKind[k] = null; });
+    }
+  }
+
+  function hygResolveRuleValue(check, field) {
+    const vals = check && check.rule_values ? check.rule_values : null;
+    if (vals && Object.prototype.hasOwnProperty.call(vals, field.key) && vals[field.key] !== undefined && vals[field.key] !== null) {
+      return vals[field.key];
+    }
+    if (field.default !== undefined && field.default !== null) {
+      return field.default;
+    }
+    if (field.type === "bool") return false;
+    if (field.type === "string[]") return [];
+    if (field.type === "int") return "";
+    return "";
+  }
+
+  function hygGetCheckDraft(check) {
+    const key = hygCheckKey(check.service, check.check_id);
+    let draft = hygieneFormDrafts[key];
+    if (!draft) {
+      draft = { rules: {}, cadence: check.every_seconds || 0 };
+      (check.rules || []).forEach((f) => {
+        const val = hygResolveRuleValue(check, f);
+        if (f.type === "string[]") {
+          draft.rules[f.key] = Array.isArray(val) ? val.map((v) => String(v)) : [];
+        } else {
+          draft.rules[f.key] = val;
+        }
+      });
+      hygieneFormDrafts[key] = draft;
+    }
+    return draft;
+  }
+
+  function hygRenderListPills(values) {
+    return (values || []).map((item, idx) =>
+      '<span class="hyg-pill">' + escapeHtml(item) +
+      '<button type="button" data-hyg-pill-remove="' + idx + '" aria-label="Remove ' + escapeHtml(item) + '">×</button></span>'
+    ).join("");
+  }
+
+  function hygieneRuleFieldHTML(check, field, draftVal) {
+    const keyAttr = escapeHtml(field.key);
+    const labelText = field.label || field.key;
+    const descHtml = field.description ? '<div class="meta">' + escapeHtml(field.description) + "</div>" : "";
+    const defaultHint = (field.default !== undefined && field.default !== null && field.default !== "")
+      ? '<div class="hyg-rule-default">Default: ' + escapeHtml(Array.isArray(field.default) ? field.default.join(", ") || "(empty)" : String(field.default)) + "</div>"
+      : "";
+
+    if (field.type === "bool") {
+      const checked = !!draftVal;
+      return (
+        '<div class="hygiene-rule-field">' +
+        '<label class="hyg-rule-bool-label">' +
+        '<input type="checkbox" data-hyg-rule="' + keyAttr + '" data-hyg-type="bool"' + (checked ? " checked" : "") + ">" +
+        "<span>" + escapeHtml(labelText) + "</span></label>" +
+        descHtml + defaultHint +
+        "</div>"
+      );
+    }
+
+    if (field.type === "int") {
+      const valStr = (draftVal === "" || draftVal === undefined || draftVal === null) ? "" : String(draftVal);
+      const ph = field.placeholder ? field.placeholder : (field.default !== undefined && field.default !== null ? String(field.default) : "");
+      return (
+        '<div class="hygiene-rule-field">' +
+        '<label>' + escapeHtml(labelText) + "</label>" +
+        '<input type="number" step="1" data-hyg-rule="' + keyAttr + '" data-hyg-type="int"' +
+        (ph ? ' placeholder="' + escapeHtml(ph) + '"' : "") +
+        ' value="' + escapeHtml(valStr) + '">' +
+        descHtml + defaultHint +
+        "</div>"
+      );
+    }
+
+    if (field.type === "string[]") {
+      const arr = Array.isArray(draftVal) ? draftVal : [];
+      const ph = field.placeholder || "Add item…";
+      return (
+        '<div class="hygiene-rule-field" data-hyg-list-field="' + keyAttr + '">' +
+        '<label>' + escapeHtml(labelText) + "</label>" +
+        '<div class="hyg-rule-pills" data-hyg-pills="' + keyAttr + '">' + hygRenderListPills(arr) + "</div>" +
+        '<div class="hyg-rule-list-add">' +
+        '<input type="text" data-hyg-list-input="' + keyAttr + '" data-hyg-type="string[]" placeholder="' + escapeHtml(ph) + '">' +
+        '<button type="button" class="btn" data-hyg-list-add="' + keyAttr + '">Add</button>' +
+        "</div>" +
+        descHtml + defaultHint +
+        '<div class="hyg-rule-default">Separate items with commas or press Enter.</div>' +
+        "</div>"
+      );
+    }
+
+    const valStr = draftVal === undefined || draftVal === null ? "" : String(draftVal);
+    return (
+      '<div class="hygiene-rule-field">' +
+      '<label>' + escapeHtml(labelText) + "</label>" +
+      '<input type="text" data-hyg-rule="' + keyAttr + '" data-hyg-type="string"' +
+      (field.placeholder ? ' placeholder="' + escapeHtml(field.placeholder) + '"' : "") +
+      ' value="' + escapeHtml(valStr) + '">' +
+      descHtml + defaultHint +
+      "</div>"
+    );
+  }
+
+  function hygCadenceOptionsHTML(currentSeconds, defaultSeconds) {
+    const presets = [
+      { value: 0, label: "Manual only" },
+      { value: 3600, label: "Every hour" },
+      { value: 86400, label: "Daily" },
+      { value: 604800, label: "Weekly" },
+    ];
+    const cur = Number(currentSeconds) || 0;
+    const def = Number(defaultSeconds) || 0;
+    const seen = new Set(presets.map((p) => p.value));
+    if (!seen.has(cur) && cur > 0) {
+      presets.push({ value: cur, label: hygFormatCadence(cur) + " (current)" });
+      seen.add(cur);
+    }
+    if (!seen.has(def) && def > 0) {
+      presets.push({ value: def, label: hygFormatCadence(def) + " (default)" });
+      seen.add(def);
+    }
+    return presets.map((opt) =>
+      '<option value="' + opt.value + '"' + (opt.value === cur ? " selected" : "") + ">" + escapeHtml(opt.label) + "</option>"
+    ).join("");
+  }
+
+  function hygCheckCardHTML(check) {
+    const svc = check.service || "";
+    const cid = check.check_id || "";
+    const key = hygCheckKey(svc, cid);
+    const draft = hygGetCheckDraft(check);
+    const msg = hygieneCheckNotices[key] || null;
+    const pending = Number(check.pending_count) || 0;
+    const jobState = check.last_job_state || "";
+    const jobActive = hygIsActiveJobState(jobState);
+    const canRun = !!check.enabled && hygieneSyncQueueEnabled && !jobActive;
+    const svcPaused = hygienePausedScopes.indexOf("global") >= 0 || hygienePausedScopes.indexOf(svc) >= 0;
+
+    const kindText = check.kind_label || hygKindLabel(check.kind);
+    const kindBadge = kindText ? '<span class="badge badge-gray">' + escapeHtml(kindText) + "</span>" : "";
+    const capBadge = check.can_apply
+      ? '<span class="badge badge-green">Can apply</span>'
+      : '<span class="badge badge-gray">Detection only</span>';
+    const pendingBadge = pending > 0
+      ? '<button type="button" class="link-btn" data-hyg-filter-check="' + escapeHtml(key) + '">' +
+        '<span class="badge badge-orange">' + pending + " pending</span></button>"
+      : '<span class="meta">0 pending</span>';
+
+    const rules = check.rules || [];
+    let rulesHtml = "";
+    if (rules.length) {
+      rulesHtml =
+        '<div class="hygiene-rule-grid" data-hyg-rules-for="' + escapeHtml(key) + '">' +
+        rules.map((f) => hygieneRuleFieldHTML(check, f, draft.rules[f.key])).join("") +
+        "</div>";
+    } else {
+      rulesHtml = '<div class="meta" style="margin-bottom:0.65rem">No configurable rules declared for this hygiene check.</div>';
+    }
+
+    const cadenceHtml =
+      '<div class="hygiene-cadence-box">' +
+      '<label>Schedule' + (!check.enabled ? " (when enabled)" : "") + "</label>" +
+      '<select data-hyg-cadence="' + escapeHtml(key) + '" aria-label="Schedule cadence for ' + escapeHtml(check.label || cid) + '">' +
+      hygCadenceOptionsHTML(draft.cadence, check.default_every_seconds) +
+      "</select></div>";
+
+    const runBtnLabel = jobActive
+      ? (jobState === "running" ? "Running…" : jobState === "paused" ? "Paused" : "Queued…")
+      : "Run check now";
+    const runBtnTitle = !hygieneSyncQueueEnabled
+      ? "Sync queue is disabled"
+      : !check.enabled
+        ? "Enable this check before running it"
+        : jobActive
+          ? "Check run is already in progress"
+          : "Run this hygiene check now";
+
+    const actionsHtml =
+      '<div class="hygiene-check-actions">' +
+      '<button type="button" class="btn" data-hyg-check-save="' + escapeHtml(key) + '">' +
+      (rules.length ? "Save rules" : "Save settings") + "</button>" +
+      '<button type="button" class="btn" data-hyg-check-run="' + escapeHtml(key) + '"' +
+      (canRun ? "" : " disabled") + ' title="' + escapeHtml(runBtnTitle) + '">' +
+      escapeHtml(runBtnLabel) + "</button>" +
+      "</div>";
+
+    const lastRunStr = hygHasRealTime(check.last_run_at) ? hygFormatTime(check.last_run_at) : "never";
+    let schedStatus = "Manual only";
+    if (check.enabled && (check.every_seconds || 0) > 0) {
+      if (hygHasRealTime(check.next_run_at)) {
+        schedStatus = "Next run " + hygFormatTime(check.next_run_at) + " (" + hygFormatCadence(check.every_seconds) + ")";
+      } else if (hygieneSyncSchedulesEnabled) {
+        schedStatus = hygFormatCadence(check.every_seconds);
+      } else {
+        schedStatus = hygFormatCadence(check.every_seconds) + " (schedules disabled)";
+      }
+      if (svcPaused) schedStatus += " · queue paused";
+    } else if (check.enabled) {
+      schedStatus = "Manual only";
+    } else {
+      schedStatus = "Disabled";
+    }
+
+    const lastErrHtml = check.last_error
+      ? '<div class="error-box" style="margin-top:0.35rem; padding:0.45rem 0.65rem; font-size:0.82rem">Last error: ' + escapeHtml(check.last_error) + "</div>"
+      : "";
+
+    const msgText = msg && msg.text ? msg.text : "";
+    const msgKind = msg && msg.kind ? " " + msg.kind : "";
+    const msgHtml = '<div class="perm-status' + msgKind + '" style="margin-top:0.35rem" data-hyg-check-msg="' + escapeHtml(key) + '">' + escapeHtml(msgText) + "</div>";
+
+    return (
+      '<article class="card hygiene-check-card" data-hyg-check-card="' + escapeHtml(key) + '" data-hyg-service="' + escapeHtml(svc) + '" data-hyg-check-id="' + escapeHtml(cid) + '">' +
+      '<div class="hygiene-check-header">' +
+      '<h3 class="hygiene-check-title">' + escapeHtml(check.label || cid) + "</h3>" +
+      '<div class="hygiene-check-badges">' + kindBadge + capBadge + "</div>" +
+      '<button type="button" role="switch" aria-checked="' + (check.enabled ? "true" : "false") + '" class="ownership-toggle hygiene-check-switch" data-hyg-check-toggle="' + escapeHtml(key) + '">' +
+      '<span class="ownership-switch" aria-hidden="true"></span>' +
+      "<span>" + (check.enabled ? "Enabled" : "Disabled") + "</span>" +
+      "</button>" +
+      "</div>" +
+      (check.description ? '<div class="meta hygiene-check-desc">' + escapeHtml(check.description) + "</div>" : "") +
+      rulesHtml +
+      '<div class="hygiene-check-controls">' + cadenceHtml + actionsHtml + "</div>" +
+      msgHtml +
+      '<div class="hygiene-check-status">' +
+      '<div class="hygiene-check-status-row">' +
+      (check.enabled ? '<span class="badge badge-green">Enabled</span>' : '<span class="badge badge-gray">Disabled</span>') +
+      (jobState ? hygJobStateBadge(jobState) : "") +
+      pendingBadge +
+      "<span>·</span><span>Last run: " + escapeHtml(lastRunStr) + "</span>" +
+      "<span>·</span><span>" + escapeHtml(schedStatus) + "</span>" +
+      "</div>" +
+      lastErrHtml +
+      "</div>" +
+      "</article>"
+    );
+  }
+
+  function renderHygieneChecks() {
+    const host = $("hygiene-checks");
+    if (!host) return;
+    if (hygieneStoreDisabled) {
+      host.innerHTML = '<div class="empty">Data hygiene storage is disabled on this instance.</div>';
+      return;
+    }
+    if (!hygieneChecks.length) {
+      host.innerHTML =
+        '<div class="empty">No connected service currently declares hygiene checks. ' +
+        "When a connected service provides hygiene checks, they will appear here so you can enable them, adjust rules, run checks, and review cleanup opportunities.</div>";
+      return;
+    }
+    const groups = {};
+    const serviceOrder = [];
+    hygieneChecks.forEach((chk) => {
+      const svc = chk.service || "";
+      if (!groups[svc]) {
+        groups[svc] = [];
+        serviceOrder.push(svc);
+      }
+      groups[svc].push(chk);
+    });
+    serviceOrder.sort((a, b) => hygServiceLabel(a).localeCompare(hygServiceLabel(b)) || a.localeCompare(b));
+    host.innerHTML = serviceOrder.map((svc) => {
+      const list = groups[svc].slice().sort((a, b) =>
+        (a.kind || "").localeCompare(b.kind || "") || (a.label || "").localeCompare(b.label || "")
+      );
+      const name = hygServiceLabel(svc);
+      const heading = '<h3 class="hygiene-service-heading"><span>' + escapeHtml(name) + "</span> <code>" + escapeHtml(svc) + "</code></h3>";
+      return heading + list.map(hygCheckCardHTML).join("");
+    }).join("");
+  }
+
+  function hygPopulateSelectOptions(sel, entries, emptyLabel, selectedVal) {
+    if (!sel) return;
+    const sorted = entries.slice().sort((a, b) => a.label.localeCompare(b.label) || a.value.localeCompare(b.value));
+    let html = '<option value="">' + escapeHtml(emptyLabel) + "</option>";
+    let hasSelected = !selectedVal;
+    sorted.forEach((opt) => {
+      if (opt.value === selectedVal) hasSelected = true;
+      html += '<option value="' + escapeHtml(opt.value) + '"' + (opt.value === selectedVal ? " selected" : "") + ">" + escapeHtml(opt.label) + "</option>";
+    });
+    if (!hasSelected && selectedVal) {
+      html += '<option value="' + escapeHtml(selectedVal) + '" selected>' + escapeHtml(selectedVal) + "</option>";
+    }
+    sel.innerHTML = html;
+  }
+
+  function renderHygieneFilters() {
+    const svcMap = {};
+    const kindMap = {};
+    hygieneChecks.forEach((chk) => {
+      if (chk.service) svcMap[chk.service] = hygServiceLabel(chk.service);
+      if (chk.kind) kindMap[chk.kind] = chk.kind_label || hygKindLabel(chk.kind);
+    });
+    hygieneOpportunities.forEach((opp) => {
+      if (opp.service && !svcMap[opp.service]) svcMap[opp.service] = opp.service_name || hygServiceLabel(opp.service);
+      if (opp.kind && !kindMap[opp.kind]) kindMap[opp.kind] = opp.kind_label || hygKindLabel(opp.kind);
+    });
+    hygPopulateSelectOptions(
+      $("hygiene-filter-service"),
+      Object.keys(svcMap).map((k) => ({ value: k, label: svcMap[k] === k ? k : svcMap[k] + " (" + k + ")" })),
+      "All services",
+      hygieneFilters.service
+    );
+    hygPopulateSelectOptions(
+      $("hygiene-filter-kind"),
+      Object.keys(kindMap).map((k) => ({ value: k, label: kindMap[k] === k ? k : kindMap[k] })),
+      "All kinds",
+      hygieneFilters.kind
+    );
+    document.querySelectorAll("[data-hygiene-status]").forEach((btn) => {
+      const val = btn.getAttribute("data-hygiene-status") || "";
+      btn.setAttribute("aria-pressed", val === hygieneFilters.status ? "true" : "false");
+    });
+  }
+
+  function hygFormatExtraMeta(extra) {
+    if (!extra || typeof extra !== "object") return "";
+    const parts = [];
+    Object.keys(extra).forEach((k) => {
+      const v = extra[k];
+      if (v === undefined || v === null || typeof v === "object") return;
+      const str = String(v).trim();
+      if (!str) return;
+      parts.push(k + ": " + str);
+    });
+    return parts.join(" · ");
+  }
+
+  function hygFirstSafeItemUrl(items) {
+    if (!Array.isArray(items)) return "";
+    for (let i = 0; i < items.length; i++) {
+      if (items[i] && isSafeHttpUrl(items[i].url)) return items[i].url.trim();
+    }
+    return "";
+  }
+
+  function hygParseProgress(raw) {
+    if (!raw) return null;
+    if (typeof raw === "object") return raw;
+    try {
+      return JSON.parse(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function hygDryRunBoxHTML(opp) {
+    if (!opp) return "";
+    const st = opp.dry_run_state || "";
+    if (!st) return "";
+    const prog = hygParseProgress(opp.dry_run_progress);
+    if (st === "queued" || st === "running") {
+      return '<div class="hyg-dryrun-box"><strong>Dry run:</strong> ' + (st === "running" ? "validating upstream plan…" : "queued…") + "</div>";
+    }
+    if (st === "failed") {
+      const errTxt = (prog && (prog.error || prog.message)) || "Dry run failed.";
+      return '<div class="hyg-dryrun-box err"><strong>Dry run failed:</strong> ' + escapeHtml(errTxt) + "</div>";
+    }
+    if (st === "succeeded") {
+      const bits = ["Dry run passed — no upstream changes were made."];
+      if (prog && prog.message) bits.push(prog.message);
+      if (prog && typeof prog.would_modify === "number") {
+        bits.push(prog.would_modify + " item" + (prog.would_modify === 1 ? "" : "s") + " would be modified");
+      }
+      if (prog && prog.action_label) bits.push("Planned action: " + prog.action_label);
+      return '<div class="hyg-dryrun-box ok">' + escapeHtml(bits.join(" · ")) + "</div>";
+    }
+    return "";
+  }
+
+  function hygApplyStatusStripHTML(opp) {
+    const active = opp.status === "applying" || hygIsActiveJobState(opp.apply_job_state);
+    if (!active) return "";
+    const st = opp.apply_job_state || opp.status || "applying";
+    const prog = hygParseProgress(opp.apply_progress);
+    const bits = [];
+    if (st === "running") bits.push("Applying approved cleanup upstream…");
+    else if (st === "paused") bits.push("Apply job is paused in the sync queue.");
+    else bits.push("Apply job queued…");
+    if (prog && typeof prog.steps_done === "number" && prog.steps_done > 0) {
+      bits.push("step " + prog.steps_done);
+    }
+    if (opp.error) bits.push("Last attempt error: " + opp.error);
+    const cancelBtn = opp.apply_job_id && hygieneSyncQueueEnabled && (opp.apply_job_state === "queued" || opp.apply_job_state === "running" || !opp.apply_job_state)
+      ? '<button type="button" class="btn" data-hyg-cancel-job="' + escapeHtml(opp.apply_job_id) + '" data-hyg-cancel-opp="' + escapeHtml(opp.id) + '">Cancel apply</button>'
+      : "";
+    return '<div class="hyg-job-banner">' + hygJobStateBadge(st) + "<span>" + escapeHtml(bits.join(" · ")) + "</span>" + cancelBtn + "</div>";
+  }
+
+  function hygOpportunityCardHTML(opp) {
+    const actionable = hygIsActionableOpp(opp);
+    const canApply = hygCanApplyOpp(opp);
+    const checked = hygieneSelectedIds.has(opp.id);
+    const svcName = opp.service_name || hygServiceLabel(opp.service);
+    const kindLabel = opp.kind_label || hygKindLabel(opp.kind);
+    const checkLabel = opp.check_label || opp.check_id || "";
+
+    const checkboxHtml = actionable
+      ? '<label class="hygiene-opp-select"><input type="checkbox" data-hyg-opp-select="' + escapeHtml(opp.id) + '"' + (checked ? " checked" : "") + ' aria-label="Select ' + escapeHtml(opp.summary || opp.id) + '"></label>'
+      : "";
+
+    const items = Array.isArray(opp.items) ? opp.items : [];
+    const itemsHtml = items.length
+      ? '<ul class="hyg-items">' + items.map((item) => {
+          const label = item.label || item.id || "(item)";
+          const metaBits = [];
+          if (item.detail) metaBits.push(item.detail);
+          const extraStr = hygFormatExtraMeta(item.extra);
+          if (extraStr) metaBits.push(extraStr);
+          const link = isSafeHttpUrl(item.url)
+            ? '<a class="hyg-item-link" href="' + escapeHtml(item.url.trim()) + '" target="_blank" rel="noopener noreferrer">Open upstream ↗</a>'
+            : "";
+          return (
+            '<li class="hyg-item-row">' +
+            '<span class="hyg-item-label">' + escapeHtml(label) + "</span>" +
+            (metaBits.length ? '<span class="hyg-item-meta">' + escapeHtml(metaBits.join(" · ")) + "</span>" : "") +
+            link +
+            "</li>"
+          );
+        }).join("") + "</ul>"
+      : "";
+
+    const actionText = opp.action_label
+      ? '<div class="hygiene-opp-action"><strong>' +
+        (canApply ? "Proposed action:" : "Recommended action (manual upstream):") +
+        "</strong> " + escapeHtml(opp.action_label) + "</div>"
+      : "";
+
+    const errHtml = opp.error
+      ? '<div class="error-box" style="margin-top:0.5rem; padding:0.45rem 0.65rem; font-size:0.83rem">Error: ' + escapeHtml(opp.error) + "</div>"
+      : "";
+
+    const timeBits = [];
+    if (hygHasRealTime(opp.detected_at)) timeBits.push("Detected " + hygFormatTime(opp.detected_at));
+    if (hygHasRealTime(opp.resolved_at)) timeBits.push("Resolved " + hygFormatTime(opp.resolved_at));
+    const timeHtml = timeBits.length ? '<div class="meta" style="margin-top:0.35rem">' + escapeHtml(timeBits.join(" · ")) + "</div>" : "";
+
+    let controlsHtml = "";
+    let confirmHtml = "";
+    if (actionable) {
+      const btns = [];
+      if (canApply) {
+        const approveTitle = !hygieneSyncQueueEnabled ? "Sync queue is disabled" : "Review and approve upstream cleanup";
+        const dryTitle = !hygieneSyncQueueEnabled ? "Sync queue is disabled" : "Validate plan without changing upstream data";
+        btns.push(
+          '<button type="button" class="btn btn-primary" data-hyg-opp-approve="' + escapeHtml(opp.id) + '"' +
+          (hygieneSyncQueueEnabled ? "" : " disabled") + ' title="' + escapeHtml(approveTitle) + '">Approve</button>'
+        );
+        btns.push(
+          '<button type="button" class="btn" data-hyg-opp-dry-run="' + escapeHtml(opp.id) + '"' +
+          (hygieneSyncQueueEnabled ? "" : " disabled") + ' title="' + escapeHtml(dryTitle) + '">Dry run</button>'
+        );
+      }
+      btns.push('<button type="button" class="btn" data-hyg-opp-dismiss="' + escapeHtml(opp.id) + '">Dismiss</button>');
+
+      let roNote = "";
+      if (!canApply) {
+        const firstUrl = hygFirstSafeItemUrl(items);
+        const deepLink = firstUrl
+          ? '<a class="btn" href="' + escapeHtml(firstUrl) + '" target="_blank" rel="noopener noreferrer">Open upstream ↗</a>'
+          : "";
+        roNote =
+          '<div class="hyg-readonly-note">' +
+          "<span>This connector cannot apply changes automatically. Review the items above and apply any edits directly on the upstream service.</span>" +
+          deepLink +
+          "</div>";
+      }
+
+      if (hygieneConfirmApproveId === opp.id) {
+        const actionDesc = opp.action_label || opp.summary || "Apply this cleanup upstream";
+        confirmHtml =
+          '<div class="hygiene-confirm-box" data-hyg-confirm-box="' + escapeHtml(opp.id) + '">' +
+          "<h4>Confirm upstream change</h4>" +
+          "<div><strong>" + escapeHtml(actionDesc) + "</strong></div>" +
+          '<div class="meta" style="margin-top:0.25rem">This will queue an upstream change on ' + escapeHtml(svcName) +
+          (items.length ? " affecting " + items.length + (items.length === 1 ? " item" : " items") : "") +
+          ".</div>" +
+          '<div class="actions" style="margin-top:0.55rem">' +
+          '<button type="button" class="btn btn-primary" data-hyg-opp-confirm-approve="' + escapeHtml(opp.id) + '">Confirm approve</button>' +
+          '<button type="button" class="btn" data-hyg-opp-cancel-confirm="' + escapeHtml(opp.id) + '">Cancel</button>' +
+          "</div></div>";
+      }
+
+      controlsHtml = '<div class="actions">' + btns.join("") + "</div>" + roNote + confirmHtml;
+    }
+
+    const badges = [
+      hygStatusBadge(opp.status),
+      svcName ? '<span class="badge badge-blue">' + escapeHtml(svcName) + "</span>" : "",
+      kindLabel ? '<span class="badge badge-gray">' + escapeHtml(kindLabel) + "</span>" : "",
+      checkLabel ? '<span class="badge badge-gray">' + escapeHtml(checkLabel) + "</span>" : "",
+    ].filter(Boolean).join("");
+
+    return (
+      '<article class="card hygiene-opp-card" data-hyg-opp-card="' + escapeHtml(opp.id) + '">' +
+      '<div class="hygiene-opp-header">' +
+      checkboxHtml +
+      '<h3 class="hygiene-opp-title">' + escapeHtml(opp.summary || opp.check_label || opp.id) + "</h3>" +
+      '<div class="hygiene-opp-badges">' + badges + "</div>" +
+      "</div>" +
+      (opp.reason ? '<div class="hygiene-opp-reason"><strong>Evidence:</strong> ' + escapeHtml(opp.reason) + "</div>" : "") +
+      itemsHtml +
+      actionText +
+      errHtml +
+      hygApplyStatusStripHTML(opp) +
+      hygDryRunBoxHTML(opp) +
+      timeHtml +
+      controlsHtml +
+      "</article>"
+    );
+  }
+
+  function renderHygieneBatchBar() {
+    const bar = $("hygiene-batch-bar");
+    const selectAll = $("hygiene-select-all");
+    const meta = $("hygiene-selection-meta");
+    const approveBtn = $("hygiene-batch-approve");
+    const dismissBtn = $("hygiene-batch-dismiss");
+    const confirmHost = $("hygiene-batch-confirm");
+    if (!bar) return;
+
+    if (hygieneStoreDisabled) {
+      bar.hidden = true;
+      if (confirmHost) confirmHost.innerHTML = "";
+      return;
+    }
+
+    const actionableOpps = hygieneOpportunities.filter(hygIsActionableOpp);
+    // Prune selection IDs that are no longer in the actionable list.
+    const validIds = new Set(actionableOpps.map((o) => o.id));
+    Array.from(hygieneSelectedIds).forEach((id) => {
+      if (!validIds.has(id)) hygieneSelectedIds.delete(id);
+    });
+
+    if (!actionableOpps.length && !hygieneSelectedIds.size) {
+      bar.hidden = true;
+      hygieneBatchConfirmMode = "";
+      if (confirmHost) confirmHost.innerHTML = "";
+      return;
+    }
+
+    bar.hidden = false;
+    const selectedOpps = actionableOpps.filter((o) => hygieneSelectedIds.has(o.id));
+    const selectedApply = selectedOpps.filter(hygCanApplyOpp);
+    const selectedRO = selectedOpps.filter((o) => !hygCanApplyOpp(o));
+
+    if (selectAll) {
+      const allSelected = actionableOpps.length > 0 && selectedOpps.length === actionableOpps.length;
+      selectAll.checked = allSelected;
+      selectAll.indeterminate = selectedOpps.length > 0 && !allSelected;
+      selectAll.disabled = actionableOpps.length === 0;
+    }
+
+    if (meta) {
+      if (!selectedOpps.length) {
+        meta.textContent = actionableOpps.length + " actionable · select to act in batch";
+      } else {
+        const bits = [selectedOpps.length + " selected"];
+        if (selectedApply.length || selectedRO.length) {
+          if (selectedApply.length) bits.push(selectedApply.length + " can apply");
+          if (selectedRO.length) bits.push(selectedRO.length + " read-only");
+        }
+        meta.textContent = bits.join(" · ");
+      }
+    }
+
+    if (approveBtn) {
+      approveBtn.textContent = selectedApply.length
+        ? "Approve selected (" + selectedApply.length + ")"
+        : "Approve selected";
+      approveBtn.disabled = selectedApply.length === 0 || !hygieneSyncQueueEnabled;
+      approveBtn.title = !hygieneSyncQueueEnabled
+        ? "Sync queue is disabled"
+        : selectedApply.length === 0
+          ? "Select at least one apply-capable opportunity"
+          : "Approve selected apply-capable opportunities";
+    }
+    if (dismissBtn) {
+      dismissBtn.textContent = selectedOpps.length
+        ? "Dismiss selected (" + selectedOpps.length + ")"
+        : "Dismiss selected";
+      dismissBtn.disabled = selectedOpps.length === 0;
+    }
+
+    if (confirmHost) {
+      if (!hygieneBatchConfirmMode || !selectedOpps.length) {
+        confirmHost.innerHTML = "";
+        return;
+      }
+      if (hygieneBatchConfirmMode === "approve" && selectedApply.length) {
+        const preview = selectedApply.slice(0, 5).map((o) =>
+          "<li>" + escapeHtml(o.action_label || o.summary || o.id) + " (" + escapeHtml(o.service_name || o.service) + ")</li>"
+        ).join("");
+        const more = selectedApply.length > 5 ? "<li>…and " + (selectedApply.length - 5) + " more</li>" : "";
+        const roNote = selectedRO.length
+          ? '<div class="meta" style="margin-top:0.35rem">' + selectedRO.length + " selected read-only " +
+            (selectedRO.length === 1 ? "item cannot" : "items cannot") + " be applied automatically and will be skipped.</div>"
+          : "";
+        confirmHost.innerHTML =
+          '<div class="hygiene-confirm-box">' +
+          "<h4>Confirm batch upstream approve (" + selectedApply.length + ")</h4>" +
+          '<ul class="meta" style="margin:0.35rem 0 0; padding-left:1.2rem">' + preview + more + "</ul>" +
+          roNote +
+          '<div class="actions" style="margin-top:0.55rem">' +
+          '<button type="button" class="btn btn-primary" data-hyg-batch-confirm="approve">Confirm approve ' + selectedApply.length + "</button>" +
+          '<button type="button" class="btn" data-hyg-batch-cancel="1">Cancel</button>' +
+          "</div></div>";
+      } else if (hygieneBatchConfirmMode === "dismiss") {
+        confirmHost.innerHTML =
+          '<div class="hygiene-confirm-box">' +
+          "<h4>Dismiss " + selectedOpps.length + " selected cleanup " + (selectedOpps.length === 1 ? "opportunity" : "opportunities") + "?</h4>" +
+          '<div class="meta">Dismissed opportunities are suppressed across future hygiene check runs.</div>' +
+          '<div class="actions" style="margin-top:0.55rem">' +
+          '<button type="button" class="btn btn-danger" data-hyg-batch-confirm="dismiss">Confirm dismiss ' + selectedOpps.length + "</button>" +
+          '<button type="button" class="btn" data-hyg-batch-cancel="1">Cancel</button>' +
+          "</div></div>";
+      } else {
+        confirmHost.innerHTML = "";
+      }
+    }
+  }
+
+  function renderHygieneFeedback() {
+    const el = $("hygiene-action-feedback");
+    if (!el) return;
+    if (!hygieneFeedback || !hygieneFeedback.html) {
+      el.hidden = true;
+      el.innerHTML = "";
+      return;
+    }
+    el.hidden = false;
+    if (hygieneFeedback.kind === "err") {
+      el.innerHTML = '<div class="error-box">' + hygieneFeedback.html + "</div>";
+    } else if (hygieneFeedback.kind === "ok") {
+      el.innerHTML = '<div class="hyg-job-banner ok">' + hygieneFeedback.html + "</div>";
+    } else {
+      el.innerHTML = '<div class="meta">' + hygieneFeedback.html + "</div>";
+    }
+  }
+
+  function setHygieneFeedback(html, kind) {
+    hygieneFeedback = html ? { html: html, kind: kind || "" } : null;
+    renderHygieneFeedback();
+  }
+
+  function renderHygieneOpportunities() {
+    const host = $("hygiene-opportunities");
+    const pager = $("hygiene-opportunities-pager");
+    if (!host) return;
+    renderHygieneFeedback();
+    renderHygieneBatchBar();
+
+    if (hygieneStoreDisabled) {
+      host.innerHTML = '<div class="empty">Data hygiene storage is disabled on this instance.</div>';
+      if (pager) { pager.hidden = true; pager.innerHTML = ""; }
+      return;
+    }
+
+    if (!hygieneOpportunities.length) {
+      const hasFilter = !!(hygieneFilters.service || hygieneFilters.kind || (hygieneFilters.status && hygieneFilters.status !== "pending"));
+      host.innerHTML = '<div class="empty">' +
+        (hasFilter
+          ? "No cleanup opportunities match the current filters."
+          : hygieneFilters.status === "pending"
+            ? "No pending cleanup opportunities."
+            : "No cleanup opportunities yet.") +
+        "</div>";
+      if (pager) { pager.hidden = true; pager.innerHTML = ""; }
+      return;
+    }
+
+    const info = paginate(hygieneOpportunities, hygieneOppPage);
+    hygieneOppPage = info.page;
+    host.innerHTML = info.items.map(hygOpportunityCardHTML).join("");
+    renderPager(pager, info, (page) => {
+      hygieneOppPage = page;
+      renderHygieneOpportunities();
+    });
+  }
+
+  function renderHygieneNotices() {
+    const storeNotice = $("hygiene-store-notice");
+    const queueNotice = $("hygiene-queue-notice");
+    const overviewMeta = $("hygiene-overview-meta");
+    if (storeNotice) {
+      if (hygieneStoreDisabled) {
+        storeNotice.textContent = "Data hygiene storage is disabled on this instance. Start Aegis with hygiene storage enabled to configure checks and review cleanup opportunities.";
+        storeNotice.hidden = false;
+      } else {
+        storeNotice.hidden = true;
+        storeNotice.textContent = "";
+      }
+    }
+    if (queueNotice) {
+      if (hygieneStoreDisabled) {
+        queueNotice.hidden = true;
+        queueNotice.textContent = "";
+      } else if (!hygieneSyncQueueEnabled) {
+        queueNotice.innerHTML =
+          "<strong>Sync job queue is disabled.</strong> Running checks, approving cleanups, and dry runs require the sync job queue to be enabled. " +
+          "Rule configuration and dismissing cleanup opportunities remain available.";
+        queueNotice.hidden = false;
+      } else if (hygienePausedScopes.length) {
+        queueNotice.innerHTML =
+          "<strong>Sync queue paused</strong> (" + escapeHtml(hygienePausedScopes.join(", ")) +
+          "). Queued hygiene checks and approved cleanups will wait until resumed.";
+        queueNotice.hidden = false;
+      } else {
+        queueNotice.hidden = true;
+        queueNotice.innerHTML = "";
+      }
+    }
+    if (overviewMeta) {
+      if (hygieneStoreDisabled) {
+        overviewMeta.textContent = "Data hygiene disabled";
+      } else {
+        const enabledCount = hygieneChecks.filter((c) => c && c.enabled).length;
+        const unfiltered = !hygieneFilters.service && !hygieneFilters.kind && hygieneFilters.status === "pending";
+        const pendingTotal = unfiltered
+          ? Math.max(hygieneBadgeState.total || 0, hygieneOpportunities.filter((o) => o && o.status === "pending").length)
+          : (hygieneBadgeState.total || 0);
+        const checkPart = hygieneChecks.length + " hygiene " + (hygieneChecks.length === 1 ? "check" : "checks") + " (" + enabledCount + " enabled)";
+        const oppPart = pendingTotal + " pending cleanup " + (pendingTotal === 1 ? "opportunity" : "opportunities");
+        overviewMeta.textContent = checkPart + " · " + oppPart;
+      }
+    }
+  }
+
+  async function loadHygieneTab() {
+    stopHygienePoll();
+    hygienePollCount = 0;
+    await refreshHygieneTabData({ silent: false });
+  }
+
+  async function refreshHygieneTabData(opts) {
+    const silent = !!(opts && opts.silent);
+    const checksHost = $("hygiene-checks");
+    const oppsHost = $("hygiene-opportunities");
+    if (!silent && checksHost && !hygieneChecks.length && !hygieneStoreDisabled) {
+      checksHost.innerHTML = '<div class="empty">Loading hygiene checks…</div>';
+    }
+    if (!silent && oppsHost && !hygieneOpportunities.length && !hygieneStoreDisabled) {
+      oppsHost.innerHTML = '<div class="empty">Loading cleanup opportunities…</div>';
+    }
+
+    let checksErr = null;
+    try {
+      const data = await api("/v1/admin/hygiene/checks");
+      hygieneStoreDisabled = false;
+      hygieneChecks = (data && data.checks) || [];
+      hygieneSyncQueueEnabled = !data || data.sync_queue_enabled !== false;
+      hygieneSyncSchedulesEnabled = !!(data && data.sync_schedules_enabled);
+      hygienePausedScopes = (data && Array.isArray(data.paused)) ? data.paused : [];
+      hygRecordLabels(hygieneChecks, []);
+
+      let total = 0;
+      const byKind = {};
+      if (data && typeof data.pending_total === "number") {
+        total = data.pending_total;
+      } else {
+        hygieneChecks.forEach((c) => { total += Number(c && c.pending_count) || 0; });
+      }
+      if (data && data.pending_by_kind && typeof data.pending_by_kind === "object") {
+        Object.keys(data.pending_by_kind).forEach((k) => {
+          const n = Number(data.pending_by_kind[k]) || 0;
+          if (n > 0) byKind[k] = n;
+        });
+      } else {
+        hygieneChecks.forEach((c) => {
+          const n = Number(c && c.pending_count) || 0;
+          if (n > 0 && c.kind) byKind[c.kind] = (byKind[c.kind] || 0) + n;
+        });
+      }
+      hygieneBadgeState = { total: total, byKind: byKind };
+      applyHygieneBadges();
+    } catch (err) {
+      if (err && err.status === 401) {
+        showAuthGate(true);
+        return;
+      }
+      if (err && err.status === 503) {
+        hygieneStoreDisabled = true;
+        hygieneChecks = [];
+        hygieneOpportunities = [];
+        hygieneBadgeState = { total: 0, byKind: {} };
+        applyHygieneBadges();
+        renderHygieneNotices();
+        renderHygieneChecks();
+        renderHygieneOpportunities();
+        stopHygienePoll();
+        return;
+      }
+      checksErr = err;
+    }
+
+    if (!hygieneStoreDisabled) {
+      const params = new URLSearchParams();
+      if (hygieneFilters.service) params.set("service", hygieneFilters.service);
+      if (hygieneFilters.kind) params.set("kind", hygieneFilters.kind);
+      if (hygieneFilters.status) params.set("status", hygieneFilters.status);
+      const qs = params.toString();
+      try {
+        const oppData = await api("/v1/admin/hygiene/opportunities" + (qs ? "?" + qs : ""));
+        hygieneOpportunities = (oppData && oppData.opportunities) || [];
+        if (oppData && oppData.sync_queue_enabled !== undefined) {
+          hygieneSyncQueueEnabled = !!oppData.sync_queue_enabled;
+        }
+        hygRecordLabels([], hygieneOpportunities);
+      } catch (err) {
+        if (err && err.status === 401) {
+          showAuthGate(true);
+          return;
+        }
+        if (err && err.status === 503) {
+          hygieneStoreDisabled = true;
+          hygieneOpportunities = [];
+        } else if (oppsHost) {
+          oppsHost.innerHTML = '<div class="error-box">' + escapeHtml((err && err.message) || "Failed to load cleanup opportunities") + "</div>";
+        }
+      }
+    }
+
+    if (checksErr && checksHost) {
+      checksHost.innerHTML = '<div class="error-box">' + escapeHtml(checksErr.message || "Failed to load hygiene checks") + "</div>";
+    } else {
+      renderHygieneChecks();
+    }
+    hygTrackJobTransitions();
+    renderHygieneNotices();
+    renderHygieneFilters();
+    renderHygieneOpportunities();
+    maybeScheduleHygienePoll();
+  }
+
+  function hygFindCheck(service, checkId) {
+    for (let i = 0; i < hygieneChecks.length; i++) {
+      const c = hygieneChecks[i];
+      if (c && c.service === service && c.check_id === checkId) return c;
+    }
+    return null;
+  }
+
+  function hygReadCheckForm(service, checkId) {
+    const check = hygFindCheck(service, checkId);
+    const card = document.querySelector('[data-hyg-check-card="' + CSS.escape(hygCheckKey(service, checkId)) + '"]');
+    if (!check || !card) return { ok: false, error: "Hygiene check not found" };
+    const rules = {};
+    const fields = check.rules || [];
+    for (let i = 0; i < fields.length; i++) {
+      const f = fields[i];
+      if (f.type === "bool") {
+        const inp = card.querySelector('input[data-hyg-rule="' + CSS.escape(f.key) + '"]');
+        rules[f.key] = !!(inp && inp.checked);
+      } else if (f.type === "int") {
+        const inp = card.querySelector('input[data-hyg-rule="' + CSS.escape(f.key) + '"]');
+        const raw = inp ? inp.value.trim() : "";
+        if (raw === "") {
+          if (f.default !== undefined && f.default !== null) {
+            rules[f.key] = Number(f.default);
+          } else {
+            return { ok: false, error: "Rule \"" + (f.label || f.key) + "\" requires an integer value." };
+          }
+        } else {
+          if (!/^-?\d+$/.test(raw)) {
+            return { ok: false, error: "Rule \"" + (f.label || f.key) + "\" must be a whole integer." };
+          }
+          const n = parseInt(raw, 10);
+          if (!Number.isSafeInteger(n)) {
+            return { ok: false, error: "Rule \"" + (f.label || f.key) + "\" is out of range." };
+          }
+          rules[f.key] = n;
+        }
+      } else if (f.type === "string[]") {
+        const draft = hygGetCheckDraft(check);
+        const list = Array.isArray(draft.rules[f.key]) ? draft.rules[f.key].slice() : [];
+        const listInput = card.querySelector('input[data-hyg-list-input="' + CSS.escape(f.key) + '"]');
+        if (listInput && listInput.value.trim() !== "") {
+          listInput.value.split(/[\n,]+/).forEach((part) => {
+            const trimmed = part.trim();
+            if (trimmed && list.indexOf(trimmed) === -1) list.push(trimmed);
+          });
+          listInput.value = "";
+        }
+        draft.rules[f.key] = list;
+        rules[f.key] = list;
+      } else {
+        const inp = card.querySelector('input[data-hyg-rule="' + CSS.escape(f.key) + '"]');
+        rules[f.key] = inp ? inp.value : "";
+      }
+    }
+    const cadSel = card.querySelector("select[data-hyg-cadence]");
+    const cadence = cadSel ? parseInt(cadSel.value, 10) : 0;
+    if (cadSel && (!Number.isFinite(cadence) || cadence < 0)) {
+      return { ok: false, error: "Schedule cadence must be zero or positive." };
+    }
+    return { ok: true, rules: rules, every_seconds: cadence };
+  }
+
+  function hygParseCheckKey(key) {
+    const idx = String(key || "").indexOf("::");
+    if (idx < 0) return { service: "", checkId: "" };
+    return { service: key.slice(0, idx), checkId: key.slice(idx + 2) };
+  }
+
+  async function saveHygieneCheck(service, checkId, nextEnabled) {
+    const check = hygFindCheck(service, checkId);
+    if (!check) return;
+    const key = hygCheckKey(service, checkId);
+    const parsed = hygReadCheckForm(service, checkId);
+    if (!parsed.ok) {
+      hygieneCheckNotices[key] = { text: parsed.error, kind: "err" };
+      renderHygieneChecks();
+      return;
+    }
+    const enabledVal = nextEnabled !== undefined ? !!nextEnabled : !!check.enabled;
+    hygieneCheckNotices[key] = { text: "Saving…", kind: "" };
+    renderHygieneChecks();
+    try {
+      const res = await api("/v1/admin/hygiene/checks/" + encodeURIComponent(service) + "/" + encodeURIComponent(checkId), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: enabledVal,
+          rules: parsed.rules,
+          every_seconds: parsed.every_seconds,
+        }),
+      });
+      delete hygieneFormDrafts[key];
+      const saved = res && res.check;
+      if (saved) {
+        const idx = hygieneChecks.findIndex((c) => c.service === service && c.check_id === checkId);
+        if (idx >= 0) hygieneChecks[idx] = saved;
+      }
+      hygieneCheckNotices[key] = { text: enabledVal ? "Saved." : "Saved (disabled).", kind: "ok" };
+      await loadHygieneBadge();
+      await refreshHygieneTabData({ silent: true });
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      hygieneCheckNotices[key] = { text: (err && err.message) || "Failed to save hygiene check", kind: "err" };
+      renderHygieneChecks();
+    }
+  }
+
+  async function runHygieneCheckNow(service, checkId) {
+    const key = hygCheckKey(service, checkId);
+    hygieneCheckNotices[key] = { text: "Queueing check run…", kind: "" };
+    renderHygieneChecks();
+    try {
+      const res = await api("/v1/admin/hygiene/checks/" + encodeURIComponent(service) + "/" + encodeURIComponent(checkId) + "/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      hygienePendingCheckRuns.add(key);
+      hygienePollCount = 0;
+      const jobID = res && (res.job_id || (res.job && res.job.id));
+      hygieneCheckNotices[key] = {
+        text: jobID ? "Check queued (job #" + jobID + ")…" : "Check run queued…",
+        kind: "ok",
+      };
+      await refreshHygieneTabData({ silent: true });
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      hygieneCheckNotices[key] = { text: (err && err.message) || "Failed to run hygiene check", kind: "err" };
+      renderHygieneChecks();
+    }
+  }
+
+  async function approveHygieneOpportunity(id, dryRun) {
+    const opp = hygieneOpportunities.find((o) => o && o.id === id);
+    if (!opp) return;
+    hygieneConfirmApproveId = "";
+    setHygieneFeedback(dryRun ? "Queueing dry run preview…" : "Approving cleanup opportunity…", "");
+    try {
+      const res = await api("/v1/admin/hygiene/opportunities/" + encodeURIComponent(id) + "/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ revision: opp.revision || "", dry_run: !!dryRun }),
+      });
+      hygienePendingApplyIds.add(id);
+      hygienePollCount = 0;
+      const jobID = res && res.job && res.job.id ? " (job #" + res.job.id + ")" : "";
+      if (dryRun) {
+        setHygieneFeedback("Dry run queued" + escapeHtml(jobID) + " — validating without changing upstream data.", "ok");
+      } else {
+        setHygieneFeedback("Cleanup approved and queued for upstream execution" + escapeHtml(jobID) + ".", "ok");
+      }
+      await loadHygieneBadge();
+      await refreshHygieneTabData({ silent: true });
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      if (err && err.status === 409) {
+        setHygieneFeedback("This cleanup opportunity changed since you reviewed it. Refreshing the latest proposal…", "err");
+        await refreshHygieneTabData({ silent: true });
+      } else {
+        setHygieneFeedback(escapeHtml((err && err.message) || "Failed to approve cleanup opportunity"), "err");
+      }
+    }
+  }
+
+  async function dismissHygieneOpportunity(id) {
+    try {
+      await api("/v1/admin/hygiene/opportunities/" + encodeURIComponent(id) + "/dismiss", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      hygieneSelectedIds.delete(id);
+      if (hygieneConfirmApproveId === id) hygieneConfirmApproveId = "";
+      setHygieneFeedback("Cleanup opportunity dismissed and suppressed across future runs.", "ok");
+      await loadHygieneBadge();
+      await refreshHygieneTabData({ silent: true });
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      setHygieneFeedback(escapeHtml((err && err.message) || "Failed to dismiss cleanup opportunity"), "err");
+    }
+  }
+
+  async function cancelHygieneApplyJob(jobId, oppId) {
+    try {
+      await api("/v1/admin/sync/" + encodeURIComponent(jobId) + "/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      if (oppId) hygienePendingApplyIds.delete(oppId);
+      setHygieneFeedback("Apply job canceled; opportunity restored to pending.", "ok");
+      await loadHygieneBadge();
+      await refreshHygieneTabData({ silent: true });
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      setHygieneFeedback(escapeHtml((err && err.message) || "Failed to cancel apply job"), "err");
+    }
+  }
+
+  async function batchApproveHygieneOpportunities() {
+    const selectedApply = hygieneOpportunities.filter((o) => hygIsActionableOpp(o) && hygCanApplyOpp(o) && hygieneSelectedIds.has(o.id));
+    if (!selectedApply.length) return;
+    hygieneBatchConfirmMode = "";
+    const ids = selectedApply.map((o) => o.id);
+    const revisions = {};
+    selectedApply.forEach((o) => { revisions[o.id] = o.revision || ""; });
+    setHygieneFeedback("Approving " + ids.length + " selected cleanup " + (ids.length === 1 ? "opportunity" : "opportunities") + "…", "");
+    try {
+      const res = await api("/v1/admin/hygiene/opportunities/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: ids, revisions: revisions }),
+      });
+      const approved = (res && res.approved) || [];
+      const failed = (res && res.failed) || [];
+      approved.forEach((item) => {
+        hygieneSelectedIds.delete(item.id);
+        hygienePendingApplyIds.add(item.id);
+      });
+      hygienePollCount = 0;
+      const bits = ["Queued " + approved.length + " for upstream execution."];
+      if (failed.length) {
+        const details = failed.slice(0, 3).map((f) => f.id + ": " + (f.error || "failed")).join("; ");
+        bits.push(failed.length + " failed (" + details + (failed.length > 3 ? "; …" : "") + ").");
+      }
+      setHygieneFeedback(escapeHtml(bits.join(" ")), failed.length ? "err" : "ok");
+      await loadHygieneBadge();
+      await refreshHygieneTabData({ silent: true });
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      setHygieneFeedback(escapeHtml((err && err.message) || "Batch approve failed"), "err");
+      renderHygieneBatchBar();
+    }
+  }
+
+  async function batchDismissHygieneOpportunities() {
+    const selected = hygieneOpportunities.filter((o) => hygIsActionableOpp(o) && hygieneSelectedIds.has(o.id));
+    if (!selected.length) return;
+    hygieneBatchConfirmMode = "";
+    setHygieneFeedback("Dismissing " + selected.length + " selected…", "");
+    let dismissed = 0;
+    const errors = [];
+    for (let i = 0; i < selected.length; i++) {
+      const opp = selected[i];
+      try {
+        await api("/v1/admin/hygiene/opportunities/" + encodeURIComponent(opp.id) + "/dismiss", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        });
+        hygieneSelectedIds.delete(opp.id);
+        dismissed++;
+      } catch (err) {
+        if (err && err.status === 401) { showAuthGate(true); return; }
+        errors.push((opp.summary || opp.id) + ": " + ((err && err.message) || "failed"));
+      }
+    }
+    const bits = ["Dismissed " + dismissed + " cleanup " + (dismissed === 1 ? "opportunity" : "opportunities") + "."];
+    if (errors.length) {
+      bits.push(errors.length + " failed (" + errors.slice(0, 3).join("; ") + (errors.length > 3 ? "; …" : "") + ").");
+    }
+    setHygieneFeedback(escapeHtml(bits.join(" ")), errors.length ? "err" : "ok");
+    await loadHygieneBadge();
+    await refreshHygieneTabData({ silent: true });
+  }
+
+  function hygAddListItem(key, fieldKey) {
+    const card = document.querySelector('[data-hyg-check-card="' + CSS.escape(key) + '"]');
+    if (!card) return;
+    const { service, checkId } = hygParseCheckKey(key);
+    const check = hygFindCheck(service, checkId);
+    if (!check) return;
+    const draft = hygGetCheckDraft(check);
+    const listInput = card.querySelector('input[data-hyg-list-input="' + CSS.escape(fieldKey) + '"]');
+    if (!listInput) return;
+    const parts = listInput.value.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
+    if (!parts.length) return;
+    const cur = Array.isArray(draft.rules[fieldKey]) ? draft.rules[fieldKey].slice() : [];
+    parts.forEach((p) => { if (cur.indexOf(p) === -1) cur.push(p); });
+    draft.rules[fieldKey] = cur;
+    listInput.value = "";
+    const pillsEl = card.querySelector('[data-hyg-pills="' + CSS.escape(fieldKey) + '"]');
+    if (pillsEl) pillsEl.innerHTML = hygRenderListPills(cur);
+    const saveBtn = card.querySelector("[data-hyg-check-save]");
+    if (saveBtn) saveBtn.classList.add("btn-primary");
+  }
+
   // --- User-defined kind local files (issue #15) ---
   let udkBrowseTarget = null; // {kindId, sourceId} or {kindId, extraId}
 
@@ -5142,10 +6814,259 @@ function selectTab(name, opts) {
     }
   }
 
+  // --- Data hygiene admin UI event listeners ---
+  document.addEventListener("click", (e) => {
+    const navEl = e.target && e.target.closest ? e.target.closest("[data-nav-tab]") : null;
+    if (navEl) {
+      e.preventDefault();
+      const target = navEl.getAttribute("data-nav-tab");
+      if (target && TAB_ROUTES[target]) selectTab(target);
+    }
+  });
+
+  const hygieneRefreshAllBtn = $("hygiene-refresh-all");
+  if (hygieneRefreshAllBtn) hygieneRefreshAllBtn.addEventListener("click", () => loadHygieneTab());
+
+  const hygieneOppsRefreshBtn = $("hygiene-opportunities-refresh");
+  if (hygieneOppsRefreshBtn) hygieneOppsRefreshBtn.addEventListener("click", () => {
+    hygienePollCount = 0;
+    refreshHygieneTabData({ silent: false });
+  });
+
+  const hygieneServiceSel = $("hygiene-filter-service");
+  if (hygieneServiceSel) hygieneServiceSel.addEventListener("change", () => {
+    hygieneFilters.service = hygieneServiceSel.value || "";
+    hygieneOppPage = 1;
+    hygieneSelectedIds.clear();
+    hygieneBatchConfirmMode = "";
+    refreshHygieneTabData({ silent: false });
+  });
+
+  const hygieneKindSel = $("hygiene-filter-kind");
+  if (hygieneKindSel) hygieneKindSel.addEventListener("change", () => {
+    hygieneFilters.kind = hygieneKindSel.value || "";
+    hygieneOppPage = 1;
+    hygieneSelectedIds.clear();
+    hygieneBatchConfirmMode = "";
+    refreshHygieneTabData({ silent: false });
+  });
+
+  document.querySelectorAll("[data-hygiene-status]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      hygieneFilters.status = btn.getAttribute("data-hygiene-status") || "";
+      hygieneOppPage = 1;
+      hygieneSelectedIds.clear();
+      hygieneBatchConfirmMode = "";
+      renderHygieneFilters();
+      refreshHygieneTabData({ silent: false });
+    });
+  });
+
+  const hygieneSelectAllEl = $("hygiene-select-all");
+  if (hygieneSelectAllEl) hygieneSelectAllEl.addEventListener("change", () => {
+    const actionable = hygieneOpportunities.filter(hygIsActionableOpp);
+    if (hygieneSelectAllEl.checked) {
+      actionable.forEach((o) => hygieneSelectedIds.add(o.id));
+    } else {
+      actionable.forEach((o) => hygieneSelectedIds.delete(o.id));
+    }
+    renderHygieneOpportunities();
+  });
+
+  const hygieneBatchApproveBtn = $("hygiene-batch-approve");
+  if (hygieneBatchApproveBtn) hygieneBatchApproveBtn.addEventListener("click", () => {
+    hygieneBatchConfirmMode = hygieneBatchConfirmMode === "approve" ? "" : "approve";
+    renderHygieneBatchBar();
+  });
+
+  const hygieneBatchDismissBtn = $("hygiene-batch-dismiss");
+  if (hygieneBatchDismissBtn) hygieneBatchDismissBtn.addEventListener("click", () => {
+    hygieneBatchConfirmMode = hygieneBatchConfirmMode === "dismiss" ? "" : "dismiss";
+    renderHygieneBatchBar();
+  });
+
+  const hygienePanel = $("panel-hygiene");
+  if (hygienePanel) {
+    hygienePanel.addEventListener("click", (e) => {
+      const t = e.target;
+      if (!(t instanceof HTMLElement)) return;
+      const btn = t.closest("button, input[type='checkbox']");
+      if (!btn) return;
+
+      const toggleKey = btn.getAttribute("data-hyg-check-toggle");
+      if (toggleKey) {
+        const { service, checkId } = hygParseCheckKey(toggleKey);
+        const chk = hygFindCheck(service, checkId);
+        if (chk) saveHygieneCheck(service, checkId, !chk.enabled);
+        return;
+      }
+
+      const saveKey = btn.getAttribute("data-hyg-check-save");
+      if (saveKey) {
+        const { service, checkId } = hygParseCheckKey(saveKey);
+        saveHygieneCheck(service, checkId, undefined);
+        return;
+      }
+
+      const runKey = btn.getAttribute("data-hyg-check-run");
+      if (runKey) {
+        const { service, checkId } = hygParseCheckKey(runKey);
+        runHygieneCheckNow(service, checkId);
+        return;
+      }
+
+      const filterCheckKey = btn.getAttribute("data-hyg-filter-check");
+      if (filterCheckKey) {
+        const { service, checkId } = hygParseCheckKey(filterCheckKey);
+        const chk = hygFindCheck(service, checkId);
+        hygieneFilters.service = service || "";
+        hygieneFilters.kind = (chk && chk.kind) || "";
+        hygieneFilters.status = "pending";
+        hygieneOppPage = 1;
+        hygieneSelectedIds.clear();
+        hygieneBatchConfirmMode = "";
+        renderHygieneFilters();
+        refreshHygieneTabData({ silent: false });
+        const heading = $("hygiene-opportunities-heading");
+        if (heading) heading.scrollIntoView({ behavior: "smooth" });
+        return;
+      }
+
+      const listAddField = btn.getAttribute("data-hyg-list-add");
+      if (listAddField) {
+        const card = btn.closest("[data-hyg-check-card]");
+        if (card) hygAddListItem(card.getAttribute("data-hyg-check-card"), listAddField);
+        return;
+      }
+
+      const pillRemoveIdx = btn.getAttribute("data-hyg-pill-remove");
+      if (pillRemoveIdx !== null && pillRemoveIdx !== undefined) {
+        const card = btn.closest("[data-hyg-check-card]");
+        const listWrap = btn.closest("[data-hyg-list-field]");
+        if (card && listWrap) {
+          const key = card.getAttribute("data-hyg-check-card");
+          const fieldKey = listWrap.getAttribute("data-hyg-list-field");
+          const { service, checkId } = hygParseCheckKey(key);
+          const check = hygFindCheck(service, checkId);
+          if (check && fieldKey) {
+            const draft = hygGetCheckDraft(check);
+            const cur = Array.isArray(draft.rules[fieldKey]) ? draft.rules[fieldKey].slice() : [];
+            cur.splice(parseInt(pillRemoveIdx, 10), 1);
+            draft.rules[fieldKey] = cur;
+            const pillsEl = listWrap.querySelector('[data-hyg-pills="' + CSS.escape(fieldKey) + '"]');
+            if (pillsEl) pillsEl.innerHTML = hygRenderListPills(cur);
+            const saveBtn = card.querySelector("[data-hyg-check-save]");
+            if (saveBtn) saveBtn.classList.add("btn-primary");
+          }
+        }
+        return;
+      }
+
+      const oppApproveId = btn.getAttribute("data-hyg-opp-approve");
+      if (oppApproveId) {
+        hygieneConfirmApproveId = hygieneConfirmApproveId === oppApproveId ? "" : oppApproveId;
+        renderHygieneOpportunities();
+        return;
+      }
+
+      const oppConfirmId = btn.getAttribute("data-hyg-opp-confirm-approve");
+      if (oppConfirmId) {
+        approveHygieneOpportunity(oppConfirmId, false);
+        return;
+      }
+
+      const oppCancelConfirmId = btn.getAttribute("data-hyg-opp-cancel-confirm");
+      if (oppCancelConfirmId) {
+        hygieneConfirmApproveId = "";
+        renderHygieneOpportunities();
+        return;
+      }
+
+      const oppDryRunId = btn.getAttribute("data-hyg-opp-dry-run");
+      if (oppDryRunId) {
+        approveHygieneOpportunity(oppDryRunId, true);
+        return;
+      }
+
+      const oppDismissId = btn.getAttribute("data-hyg-opp-dismiss");
+      if (oppDismissId) {
+        dismissHygieneOpportunity(oppDismissId);
+        return;
+      }
+
+      const cancelJobId = btn.getAttribute("data-hyg-cancel-job");
+      if (cancelJobId) {
+        cancelHygieneApplyJob(cancelJobId, btn.getAttribute("data-hyg-cancel-opp") || "");
+        return;
+      }
+
+      const batchConfirmAction = btn.getAttribute("data-hyg-batch-confirm");
+      if (batchConfirmAction === "approve") {
+        batchApproveHygieneOpportunities();
+        return;
+      }
+      if (batchConfirmAction === "dismiss") {
+        batchDismissHygieneOpportunities();
+        return;
+      }
+      if (btn.getAttribute("data-hyg-batch-cancel")) {
+        hygieneBatchConfirmMode = "";
+        renderHygieneBatchBar();
+        return;
+      }
+
+      if (btn.getAttribute("data-hyg-opp-select")) {
+        const oppId = btn.getAttribute("data-hyg-opp-select");
+        if (btn.checked) hygieneSelectedIds.add(oppId);
+        else hygieneSelectedIds.delete(oppId);
+        renderHygieneOpportunities();
+        return;
+      }
+    });
+
+    const markDraftDirty = (e) => {
+      const t = e.target;
+      if (!(t instanceof HTMLElement)) return;
+      const card = t.closest("[data-hyg-check-card]");
+      if (!card) return;
+      const key = card.getAttribute("data-hyg-check-card");
+      const { service, checkId } = hygParseCheckKey(key);
+      const check = hygFindCheck(service, checkId);
+      if (!check) return;
+      const draft = hygGetCheckDraft(check);
+      if (t.hasAttribute("data-hyg-cadence")) {
+        const v = parseInt(t.value, 10);
+        if (Number.isFinite(v)) draft.cadence = v;
+      } else if (t.hasAttribute("data-hyg-rule")) {
+        const fkey = t.getAttribute("data-hyg-rule");
+        const ftype = t.getAttribute("data-hyg-type") || "string";
+        draft.rules[fkey] = ftype === "bool" ? !!t.checked : t.value;
+      } else {
+        const saveBtn = card.querySelector("[data-hyg-check-save]");
+        if (saveBtn) saveBtn.classList.add("btn-primary");
+        return;
+      }
+      const saveBtn = card.querySelector("[data-hyg-check-save]");
+      if (saveBtn) saveBtn.classList.add("btn-primary");
+    };
+    hygienePanel.addEventListener("input", markDraftDirty);
+    hygienePanel.addEventListener("change", markDraftDirty);
+    hygienePanel.addEventListener("keydown", (e) => {
+      const t = e.target;
+      if (!(t instanceof HTMLElement)) return;
+      if (e.key === "Enter" && t.hasAttribute("data-hyg-list-input")) {
+        e.preventDefault();
+        const card = t.closest("[data-hyg-check-card]");
+        if (card) hygAddListItem(card.getAttribute("data-hyg-check-card"), t.getAttribute("data-hyg-list-input"));
+      }
+    });
+  }
+
   loadSummary();
   loadTypePolicies();
   loadOwnership();
   loadSyncConflicts();
+  loadHygieneBadge();
   refreshSetupSurfaces();
 })();
 </script>

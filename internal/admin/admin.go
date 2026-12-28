@@ -126,6 +126,8 @@ var adminShellPaths = map[string]bool{
 	"/library/":  true,
 	"/services":  true,
 	"/services/": true,
+	"/hygiene":   true,
+	"/hygiene/":  true,
 	"/advanced":  true,
 	"/advanced/": true,
 	"/v1/admin":  true,
@@ -133,7 +135,7 @@ var adminShellPaths = map[string]bool{
 }
 
 // HandleAdmin serves the HTML admin dashboard (shell only; data loads via API).
-// GET /  /home  /library  /services  /advanced  (and legacy /v1/admin)
+// GET /  /home  /library  /services  /hygiene  /advanced  (and legacy /v1/admin)
 //
 // Friendly paths (issue #150) are the durable URLs the SPA pushes with
 // history.pushState; refresh must land back on the same section. The shell

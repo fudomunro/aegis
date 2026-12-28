@@ -712,3 +712,123 @@ func TestHygieneCopy_NoIssueRefsOrAvoidTerms(t *testing.T) {
 		}
 	}
 }
+
+// TestAdminHTML_RestatesNoHygieneCopy enforces the declare-don't-render rule
+// for data hygiene checks (mirroring TestAdminHTML_RestatesNoOnboardingCopy and
+// TestAdminHTML_RestatesNoImportPanelCopy): web/admin.html must never restate
+// connector-declared hygiene check copy, provider names in the hygiene panel,
+// or built-in library kind branches.
+func TestAdminHTML_RestatesNoHygieneCopy(t *testing.T) {
+	root := repoRoot(t)
+	b, err := os.ReadFile(filepath.Join(root, "internal/admin/web/admin.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := string(b)
+	adminLower := strings.ToLower(admin)
+
+	// 1. Walk every hygiene check declared by configured connectors and reject
+	// any declared label, description, or rule copy in web/admin.html.
+	reg := map[string]connectors.ServiceConnector{
+		"immich":             connectors.NewImmichConnector(&Server{}),
+		"ynab":               connectors.NewYNABConnector(&Server{}),
+		"spotify":            connectors.NewSpotifyConnector(&Server{}),
+		"youtube-music":      connectors.NewYouTubeMusicConnector(&Server{}),
+		"amazon-music":       connectors.NewAmazonMusicConnector(&Server{}),
+		"apple-music":        connectors.NewAppleMusicConnector(&Server{}),
+		"google-contacts":    connectors.NewGoogleContactsConnector(&Server{}),
+		"google-photos":      connectors.NewGooglePhotosConnector(&Server{}),
+		"google-calendar":    connectors.NewGoogleCalendarConnector(&Server{}),
+		"google-gmail":       connectors.NewGoogleGmailConnector(&Server{}),
+		"google-drive":       connectors.NewGoogleDriveConnector(&Server{}),
+		"microsoft-contacts": connectors.NewMicrosoftContactsConnector(&Server{}),
+		"microsoft-calendar": connectors.NewMicrosoftCalendarConnector(&Server{}),
+		"microsoft-mail":     connectors.NewMicrosoftMailConnector(&Server{}),
+		"carddav":            connectors.NewCardDAVConnector(&Server{}),
+		"caldav":             connectors.NewCalDAVConnector(&Server{}),
+		"github":             connectors.NewGitHubConnector(&Server{}),
+		"owntracks":          connectors.NewOwnTracksConnector(&Server{}),
+		"paperless":          connectors.NewPaperlessConnector(&Server{}),
+		"bluesky":            connectors.NewBlueskyConnector(&Server{}),
+	}
+	for _, spec := range connectors.LocalImportStoreSpecs() {
+		if st, err := spec.Open(""); err == nil {
+			if sc, ok := st.(connectors.ServiceConnector); ok {
+				reg[spec.Service.ID] = sc
+			}
+		}
+	}
+
+	seen := map[string]bool{}
+	check := func(s string) {
+		s = strings.TrimSpace(s)
+		if len(s) < 4 || seen[s] {
+			return
+		}
+		seen[s] = true
+		if strings.Contains(admin, s) {
+			t.Errorf("web/admin.html restates connector hygiene copy %q — render it from /v1/admin/hygiene/checks instead", s)
+		}
+	}
+	for _, spec := range connectors.CollectHygieneChecks(reg) {
+		check(spec.Label)
+		check(spec.Description)
+		for _, f := range spec.Rules {
+			check(f.Label)
+			check(f.Description)
+			check(f.Placeholder)
+		}
+	}
+
+	// 2. Provider-specific hygiene check copy must never appear anywhere in admin.html.
+	for _, forbiddenCopy := range []string{
+		"duplicate payees",
+		"duplicate contacts",
+		"merge duplicate payees",
+		"merge duplicate contacts",
+		"dup-payees",
+		"dup-contacts",
+		"payee",
+	} {
+		if strings.Contains(adminLower, forbiddenCopy) {
+			t.Errorf("web/admin.html contains hardcoded provider hygiene copy %q", forbiddenCopy)
+		}
+	}
+
+	// 3. The hygiene panel markup and hygiene JS block must stay strictly
+	// provider-free and built-in-kind-free so checks render generically from
+	// /v1/admin/hygiene/* declarations.
+	htmlStart := strings.Index(admin, `id="panel-hygiene"`)
+	htmlEnd := strings.Index(admin, `id="panel-advanced"`)
+	if htmlStart < 0 || htmlEnd <= htmlStart {
+		t.Fatalf("failed to locate panel-hygiene markup in web/admin.html (start=%d end=%d)", htmlStart, htmlEnd)
+	}
+	jsStart := strings.Index(admin, "// --- Data hygiene admin UI")
+	jsEnd := strings.Index(admin[jsStart:], "// --- User-defined kind local files")
+	if jsStart < 0 || jsEnd <= 0 {
+		t.Fatalf("failed to locate Data hygiene admin UI JS block in web/admin.html (start=%d end=%d)", jsStart, jsEnd)
+	}
+	hygieneSurface := admin[htmlStart:htmlEnd] + "\n" + admin[jsStart:jsStart+jsEnd]
+	hygieneLower := strings.ToLower(hygieneSurface)
+
+	for _, badProvider := range []string{
+		"ynab", "immich", "spotify", "youtube-music", "amazon-music", "apple-music",
+		"gmail", "google-contacts", "google contacts", "google-photos", "google photos",
+		"google-calendar", "google calendar", "google-drive",
+		"microsoft-contacts", "microsoft contacts", "microsoft-calendar", "microsoft calendar", "microsoft-mail",
+		"carddav", "caldav", "quicken", "signal", "timeline", "linkedin",
+		"owntracks", "paperless", "bluesky",
+	} {
+		if strings.Contains(hygieneLower, badProvider) {
+			t.Errorf("web/admin.html hygiene section mentions provider %q — render checks generically from /v1/admin/hygiene/*", badProvider)
+		}
+	}
+	for _, kind := range []string{
+		"playlists", "tracks", "albums", "artists", "contacts", "photos",
+		"events", "messages", "transactions", "documents", "places",
+	} {
+		if regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(kind) + `\b`).MatchString(hygieneSurface) {
+			t.Errorf("web/admin.html hygiene section mentions built-in kind %q — keep hygiene UI kind-agnostic", kind)
+		}
+	}
+}
