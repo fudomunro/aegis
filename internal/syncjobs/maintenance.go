@@ -169,6 +169,7 @@ var (
 	signalEmailRe    = regexp.MustCompile(`[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`)
 	signalBearerRe   = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[a-z0-9._\-+/=]{4,}`)
 	signalSecretKVRe = regexp.MustCompile(`(?i)\b((?:access_)?token|api_?key|apikey|secret|signature|password|passwd)"?\s*[=:]\s*["']?[^\s"',;&]{2,}`)
+	signalOAuthTokRe = regexp.MustCompile(`\b(?:ya29\.[a-z0-9._\-]+|sk-[a-zA-Z0-9_\-]{8,})\b`)
 )
 
 // scrubSignalError redacts credentials and contact details from failure text
@@ -179,6 +180,7 @@ func scrubSignalError(s string) string {
 	s = signalEmailRe.ReplaceAllString(s, "user@example.com")
 	s = signalBearerRe.ReplaceAllString(s, "$1 REDACTED")
 	s = signalSecretKVRe.ReplaceAllString(s, "${1}=REDACTED")
+	s = signalOAuthTokRe.ReplaceAllString(s, "REDACTED")
 	runes := []rune(s)
 	if len(runes) > signalErrorMax {
 		s = string(runes[:signalErrorMax]) + "…"

@@ -5,6 +5,9 @@ import ()
 // invalidateLibrary drops cached library aggregates and search views.
 // MusicBrainz MBID lookups live in s.mbCache and survive (issue #273).
 func (s *Server) invalidateLibrary() {
+	if s == nil || s.cache == nil {
+		return
+	}
 	s.cache.ClearPrefix("library:")
 }
 
@@ -14,6 +17,9 @@ func (s *Server) invalidateLibrary() {
 // kind id; the freebusy view ("library:freebusy") is only dropped by
 // invalidateLibrary.
 func (s *Server) invalidateLibraryKind(kindID string) {
+	if s == nil || s.cache == nil || kindID == "" {
+		return
+	}
 	s.cache.ClearPrefix("library:" + kindID)
 }
 
@@ -21,6 +27,9 @@ func (s *Server) invalidateLibraryKind(kindID string) {
 // transport entries. Used when a connection, token, or ingest for that
 // service changes what cached responses would say.
 func (s *Server) invalidateService(serviceID string) {
+	if s == nil || s.cache == nil {
+		return
+	}
 	s.invalidateLibrary()
 	if serviceID != "" {
 		s.cache.ClearPrefix(serviceID + ":")

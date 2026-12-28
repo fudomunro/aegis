@@ -234,6 +234,7 @@ func TestWriteRoutes_CrossOriginFormAndTextPlain(t *testing.T) {
 		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check", "text/plain", `{"enabled":true}`, true},
 		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check", "application/json", `{"enabled":true}`, true},
 		{http.MethodPost, "/v1/admin/hygiene/checks/svc/dup-check/run", "text/plain", `{}`, true},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/approve", "text/plain", `{}`, true},
 		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve", "text/plain", `{}`, true},
 		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss", "text/plain", `{}`, true},
 		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss", "application/json", `{}`, true},
@@ -564,6 +565,7 @@ func TestCSRFGuard_HygieneWrites(t *testing.T) {
 	for _, rt := range []struct{ method, path, body string }{
 		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check", `{"enabled":true}`},
 		{http.MethodPost, "/v1/admin/hygiene/checks/svc/dup-check/run", `{}`},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/approve", `{"ids":["opp1"]}`},
 		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve", `{}`},
 		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss", `{}`},
 	} {

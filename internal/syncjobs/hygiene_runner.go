@@ -1,0 +1,724 @@
+package syncjobs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/fudomunro/aegis/internal/connectors"
+	"github.com/fudomunro/aegis/internal/core/hygiene"
+	"github.com/fudomunro/aegis/internal/kinds"
+	"github.com/fudomunro/aegis/internal/shared"
+)
+
+// Data-hygiene sync runners (issue #434). Provider-free and kind-agnostic:
+// connectors declare checks, detection, and apply behavior through
+// connectors.HygieneProvider; these runners execute hygiene_check and
+// hygiene_apply jobs on the durable queue without naming any provider or
+// built-in library kind.
+
+// ErrSyncQueueDisabled is returned when an enqueue is attempted against a nil
+// or disabled JobStore.
+var ErrSyncQueueDisabled = errors.New("sync queue disabled")
+
+// HygieneCheckJobPayload is the durable job payload for one hygiene_check run.
+type HygieneCheckJobPayload struct {
+	Service string `json:"service"`
+	CheckID string `json:"check_id"`
+}
+
+// HygieneApplyJobPayload is the durable job payload for one hygiene_apply
+// execution, including optional bounded sub-step state so long applies resume
+// across process restarts.
+type HygieneApplyJobPayload struct {
+	OpportunityID  string   `json:"opportunity_id"`
+	DryRun         bool     `json:"dry_run,omitempty"`
+	Cursor         string   `json:"cursor,omitempty"`
+	StepsDone      int      `json:"steps_done,omitempty"`
+	AppliedSteps   int      `json:"applied_steps,omitempty"`
+	ModifiedIDs    []string `json:"modified_ids,omitempty"`
+	LastMessage    string   `json:"last_message,omitempty"`
+	AlreadyApplied bool     `json:"already_applied,omitempty"`
+}
+
+// EnqueueHygieneCheck enqueues an idempotent hygiene_check job for (service,
+// checkID). The idempotency key is (kind, "hygiene_check", service, checkID)
+// so overlapping manual or scheduled triggers do not stack duplicate scans.
+func EnqueueHygieneCheck(jobs *JobStore, kind, service, checkID string) (SyncJob, error) {
+	service = strings.TrimSpace(service)
+	checkID = strings.TrimSpace(checkID)
+	if service == "" || checkID == "" {
+		return SyncJob{}, fmt.Errorf("hygiene check job requires service and check_id")
+	}
+	if jobs == nil || !jobs.Enabled() {
+		return SyncJob{}, ErrSyncQueueDisabled
+	}
+	jobKind := hygieneJobKind(kind)
+	return jobs.Enqueue(SyncEnqueue{
+		Kind:      jobKind,
+		JobType:   SyncJobTypeHygieneCheck,
+		Service:   service,
+		EntityKey: checkID,
+		Payload: map[string]any{
+			"service":  service,
+			"check_id": checkID,
+		},
+	})
+}
+
+// EnqueueHygieneApply enqueues an idempotent hygiene_apply job for opp. Real
+// applies use entity_key "opp:<id>"; dry runs use "opp:<id>:dry_run" so dry
+// runs never collide with or reset an approved apply job.
+func EnqueueHygieneApply(jobs *JobStore, kind string, opp shared.CleanupOpportunity, dryRun bool) (SyncJob, error) {
+	opp.ID = strings.TrimSpace(opp.ID)
+	opp.Service = strings.TrimSpace(opp.Service)
+	if opp.ID == "" || opp.Service == "" {
+		return SyncJob{}, fmt.Errorf("hygiene apply job requires opportunity id and service")
+	}
+	if jobs == nil || !jobs.Enabled() {
+		return SyncJob{}, ErrSyncQueueDisabled
+	}
+	if strings.TrimSpace(kind) == "" {
+		kind = opp.Kind
+	}
+	jobKind := hygieneJobKind(kind)
+	entityKey := "opp:" + opp.ID
+	payload := map[string]any{
+		"opportunity_id": opp.ID,
+	}
+	if dryRun {
+		entityKey = "opp:" + opp.ID + ":dry_run"
+		payload["dry_run"] = true
+	}
+	return jobs.Enqueue(SyncEnqueue{
+		Kind:      jobKind,
+		JobType:   SyncJobTypeHygieneApply,
+		Service:   opp.Service,
+		EntityKey: entityKey,
+		Payload:   payload,
+	})
+}
+
+// ParseHygieneApplyPayload decodes a hygiene_apply job payload safely for
+// admin cancel recovery and dry-run checks.
+func ParseHygieneApplyPayload(raw json.RawMessage) HygieneApplyJobPayload {
+	var p HygieneApplyJobPayload
+	if len(raw) == 0 {
+		return p
+	}
+	_ = json.Unmarshal(raw, &p)
+	p.OpportunityID = strings.TrimSpace(p.OpportunityID)
+	p.Cursor = strings.TrimSpace(p.Cursor)
+	return p
+}
+
+func hygieneJobKind(kind string) string {
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		return shared.HygieneKindScope
+	}
+	return kind
+}
+
+// hygieneCheckRunner executes hygiene_check jobs for any library kind.
+type hygieneCheckRunner struct {
+	run *Runners
+}
+
+// JobTypes implements SyncRunner.
+func (r *hygieneCheckRunner) JobTypes() []string {
+	return []string{SyncJobTypeHygieneCheck}
+}
+
+// Kind implements SyncRunner. Empty marks the runner kind-agnostic so it serves
+// built-in, custom, and user-defined library kinds alike.
+func (r *hygieneCheckRunner) Kind() string { return "" }
+
+// Run executes one hygiene check against its upstream connector, reconciles
+// cleanup opportunities in the durable store, and updates check run metadata.
+func (r *hygieneCheckRunner) Run(ctx context.Context, job SyncJob) (SyncStep, error) {
+	if r == nil || r.run == nil {
+		return SyncStep{}, fmt.Errorf("%w: hygiene check runner not wired", ErrSyncTerminal)
+	}
+	s := r.run
+
+	var p HygieneCheckJobPayload
+	if len(job.Payload) > 0 {
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
+			return SyncStep{}, fmt.Errorf("%w: bad hygiene check payload: %v", ErrSyncTerminal, err)
+		}
+	}
+	p.Service = strings.TrimSpace(p.Service)
+	if p.Service == "" {
+		p.Service = strings.TrimSpace(job.Service)
+	}
+	p.CheckID = strings.TrimSpace(p.CheckID)
+	if p.Service == "" || p.CheckID == "" {
+		return SyncStep{}, fmt.Errorf("%w: hygiene check requires service and check_id", ErrSyncTerminal)
+	}
+
+	hygStore := s.Hygiene
+	if hygStore == nil || !hygStore.Enabled() {
+		return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, hygiene.ErrStoreDisabled)
+	}
+	if s.Host != nil && s.Host.ServiceBlocked(p.Service) {
+		return SyncStep{}, fmt.Errorf("%w: service %q is blocked", ErrSyncTerminal, p.Service)
+	}
+
+	spec, provider, errMsg := resolveHygieneCheckConnector(s.Connectors, p.Service, p.CheckID)
+	if errMsg != nil {
+		return SyncStep{}, errMsg
+	}
+
+	cfg, hasCfg := hygStore.GetCheckConfig(p.Service, p.CheckID)
+	if !hasCfg || !cfg.Enabled {
+		return SyncStep{
+			Done: true,
+			Progress: map[string]any{
+				"service":               p.Service,
+				"check_id":              p.CheckID,
+				"kind":                  spec.Kind,
+				"opportunities_found":   0,
+				"opportunities_new":     0,
+				"opportunities_cleared": 0,
+				"skipped":               true,
+				"reason":                "hygiene check is disabled",
+			},
+		}, nil
+	}
+
+	rules := cfg.Rules
+	if rules == nil {
+		rules = shared.DefaultHygieneRules(spec)
+	} else if validated, verr := shared.ValidateHygieneRules(spec, rules); verr == nil {
+		rules = validated
+	}
+
+	before := hygStore.ListOpportunities(hygiene.OpportunityFilter{
+		Service: p.Service,
+		CheckID: p.CheckID,
+	})
+	beforePending := make(map[string]bool, len(before))
+	beforeAll := make(map[string]shared.CleanupOpportunity, len(before))
+	for _, opp := range before {
+		beforeAll[opp.Fingerprint] = opp
+		if opp.Status == shared.HygieneStatusPending {
+			beforePending[opp.Fingerprint] = true
+		}
+	}
+
+	now := time.Now().UTC()
+	detected, detectErr := provider.DetectHygiene(ctx, p.CheckID, rules)
+	if detectErr != nil {
+		terminal, retryAfter, wrapped := classifyHygieneError(detectErr)
+		redacted := scrubSignalError(detectErr.Error())
+		if terminal {
+			_, _ = hygStore.RecordCheckRun(p.Service, p.CheckID, now, redacted, job.ID)
+			return SyncStep{}, redactHygieneSyncError(wrapped, redacted)
+		}
+		_ = hygStore.RecordCheckError(p.Service, p.CheckID, redacted, job.ID)
+		return SyncStep{RetryAfter: retryAfter}, redactHygieneSyncError(wrapped, redacted)
+	}
+
+	normalized := kinds.NormalizeDetectedHygieneOpportunities(p.Service, p.CheckID, spec.Kind, detected)
+	after, syncErr := hygStore.SyncCheckOpportunities(p.Service, p.CheckID, spec.Kind, normalized)
+	if syncErr != nil {
+		if isHygieneValidationError(syncErr) {
+			redacted := scrubSignalError(syncErr.Error())
+			_, _ = hygStore.RecordCheckRun(p.Service, p.CheckID, now, redacted, job.ID)
+			return SyncStep{}, fmt.Errorf("%w: %v", ErrSyncTerminal, syncErr)
+		}
+		redacted := scrubSignalError(syncErr.Error())
+		_ = hygStore.RecordCheckError(p.Service, p.CheckID, redacted, job.ID)
+		return SyncStep{}, syncErr
+	}
+
+	afterPending := make(map[string]bool, len(after))
+	for _, opp := range after {
+		if opp.Status == shared.HygieneStatusPending {
+			afterPending[opp.Fingerprint] = true
+		}
+	}
+	foundCount := len(afterPending)
+	newCount := 0
+	for fp := range afterPending {
+		if !beforePending[fp] {
+			if _, known := beforeAll[fp]; !known {
+				newCount++
+			}
+		}
+	}
+	clearedCount := 0
+	for fp := range beforePending {
+		if !afterPending[fp] {
+			clearedCount++
+		}
+	}
+
+	_, _ = hygStore.RecordCheckRun(p.Service, p.CheckID, time.Now().UTC(), "", job.ID)
+
+	return SyncStep{
+		Done: true,
+		Progress: map[string]any{
+			"service":               p.Service,
+			"check_id":              p.CheckID,
+			"kind":                  spec.Kind,
+			"opportunities_found":   foundCount,
+			"opportunities_new":     newCount,
+			"opportunities_cleared": clearedCount,
+		},
+	}, nil
+}
+
+// hygieneApplyRunner executes hygiene_apply jobs for any library kind.
+type hygieneApplyRunner struct {
+	run *Runners
+}
+
+// JobTypes implements SyncRunner.
+func (r *hygieneApplyRunner) JobTypes() []string {
+	return []string{SyncJobTypeHygieneApply}
+}
+
+// Kind implements SyncRunner. Empty marks the runner kind-agnostic.
+func (r *hygieneApplyRunner) Kind() string { return "" }
+
+// Run executes one bounded step of an approved cleanup opportunity upstream.
+// Supports dry_run validation, bounded multi-step chaining with Retry-After
+// pacing, idempotent already-applied outcomes, cache invalidation, and
+// redacted sync-pipeline audit logging.
+func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, error) {
+	if r == nil || r.run == nil {
+		return SyncStep{}, fmt.Errorf("%w: hygiene apply runner not wired", ErrSyncTerminal)
+	}
+	s := r.run
+
+	var p HygieneApplyJobPayload
+	if len(job.Payload) > 0 {
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
+			return SyncStep{}, fmt.Errorf("%w: bad hygiene apply payload: %v", ErrSyncTerminal, err)
+		}
+	}
+	p.OpportunityID = strings.TrimSpace(p.OpportunityID)
+	p.Cursor = strings.TrimSpace(p.Cursor)
+	if p.OpportunityID == "" {
+		return SyncStep{}, fmt.Errorf("%w: hygiene apply requires opportunity_id", ErrSyncTerminal)
+	}
+
+	hygStore := s.Hygiene
+	if hygStore == nil || !hygStore.Enabled() {
+		return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, hygiene.ErrStoreDisabled)
+	}
+
+	opp, ok := hygStore.GetOpportunity(p.OpportunityID)
+	if !ok {
+		return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, hygiene.ErrOpportunityNotFound)
+	}
+	oppKind := strings.TrimSpace(opp.Kind)
+	if oppKind == "" {
+		oppKind = strings.TrimSpace(job.Kind)
+	}
+
+	if p.DryRun {
+		switch opp.Status {
+		case shared.HygieneStatusPending, shared.HygieneStatusFailed, shared.HygieneStatusApplying:
+		default:
+			return SyncStep{}, fmt.Errorf("%w: cleanup opportunity is %s", ErrSyncTerminal, opp.Status)
+		}
+	} else {
+		switch opp.Status {
+		case shared.HygieneStatusApplying:
+			// Approved and ready to execute (or resuming after retry/restart).
+		case shared.HygieneStatusPending:
+			// Invoked internally on a pending opportunity: claim atomically.
+			claimed, err := hygStore.ClaimOpportunityApplying(opp.ID, opp.Revision)
+			if err != nil {
+				terminal, retryAfter, wrapped := classifyHygieneError(err)
+				if terminal {
+					return SyncStep{}, wrapped
+				}
+				return SyncStep{RetryAfter: retryAfter}, wrapped
+			}
+			opp = claimed
+		case shared.HygieneStatusApplied:
+			// Idempotent success when an approved apply already completed.
+			return SyncStep{
+				Done: true,
+				Progress: map[string]any{
+					"opportunity_id":  opp.ID,
+					"service":         opp.Service,
+					"check_id":        opp.CheckID,
+					"kind":            oppKind,
+					"status":          shared.HygieneStatusApplied,
+					"already_applied": true,
+				},
+			}, nil
+		default:
+			return SyncStep{}, fmt.Errorf("%w: cleanup opportunity is %s: %w", ErrSyncTerminal, opp.Status, hygiene.ErrInvalidTransition)
+		}
+	}
+
+	if s.Host != nil && s.Host.ServiceBlocked(opp.Service) {
+		errText := "service is blocked"
+		if !p.DryRun {
+			_, _ = hygStore.MarkOpportunityFailed(opp.ID, errText)
+			r.auditApplyOutcome(opp, oppKind, false)
+		}
+		return SyncStep{}, fmt.Errorf("%w: %s", ErrSyncTerminal, errText)
+	}
+
+	spec, provider, lookupErr := resolveHygieneCheckConnector(s.Connectors, opp.Service, opp.CheckID)
+	if lookupErr != nil {
+		if !p.DryRun {
+			_, _ = hygStore.MarkOpportunityFailed(opp.ID, scrubSignalError(lookupErr.Error()))
+			r.auditApplyOutcome(opp, oppKind, false)
+		}
+		return SyncStep{}, lookupErr
+	}
+	if !spec.CanApply {
+		if !p.DryRun {
+			_, _ = hygStore.RestoreOpportunityPending(opp.ID)
+			r.auditApplyOutcome(opp, oppKind, false)
+		}
+		return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, connectors.ErrHygieneReadOnly)
+	}
+
+	stepCtx := shared.WithHygieneApplyCursor(ctx, p.Cursor)
+
+	if p.DryRun {
+		return r.runDryApplyStep(stepCtx, p, opp, oppKind, provider)
+	}
+
+	applyRes, applyErr := provider.ApplyHygiene(stepCtx, opp)
+	if errors.Is(applyErr, shared.ErrHygieneAlreadyApplied) {
+		applyRes = shared.HygieneApplyResult{
+			Applied:        true,
+			AlreadyApplied: true,
+			Message:        applyErr.Error(),
+		}
+		applyErr = nil
+	}
+	if applyErr != nil {
+		if errors.Is(ctx.Err(), context.Canceled) && errors.Is(applyErr, context.Canceled) {
+			_, _ = hygStore.RestoreOpportunityPending(opp.ID)
+			return SyncStep{}, applyErr
+		}
+		if errors.Is(applyErr, connectors.ErrHygieneReadOnly) {
+			_, _ = hygStore.RestoreOpportunityPending(opp.ID)
+			r.auditApplyOutcome(opp, oppKind, false)
+			return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, connectors.ErrHygieneReadOnly)
+		}
+		terminal, retryAfter, wrapped := classifyHygieneError(applyErr)
+		redacted := scrubSignalError(applyErr.Error())
+		maxAttempts := job.MaxAttempts
+		if maxAttempts <= 0 {
+			maxAttempts = syncJobDefaultMaxAttempts
+		}
+		if terminal || job.Attempts >= maxAttempts {
+			_, _ = hygStore.MarkOpportunityFailed(opp.ID, redacted)
+			r.auditApplyOutcome(opp, oppKind, false)
+			return SyncStep{}, redactHygieneSyncError(wrapped, redacted)
+		}
+		_, _ = hygStore.RecordOpportunityApplyingError(opp.ID, redacted)
+		return SyncStep{RetryAfter: retryAfter}, redactHygieneSyncError(wrapped, redacted)
+	}
+
+	// Bounded multi-step apply chain: persist cursor and accumulated progress
+	// so long runs resume cleanly after restarts and honor Retry-After pacing.
+	if applyRes.NextCursor != "" && !applyRes.Done {
+		p.StepsDone++
+		p.AppliedSteps++
+		p.Cursor = strings.TrimSpace(applyRes.NextCursor)
+		p.ModifiedIDs = mergeUniqueStrings(p.ModifiedIDs, applyRes.ModifiedIDs)
+		if strings.TrimSpace(applyRes.Message) != "" {
+			p.LastMessage = strings.TrimSpace(applyRes.Message)
+		}
+		if applyRes.AlreadyApplied {
+			p.AlreadyApplied = true
+		}
+		nextPayload, _ := json.Marshal(p)
+		return SyncStep{
+			Done:       false,
+			Payload:    nextPayload,
+			RetryAfter: applyRes.RetryAfter,
+			Progress: map[string]any{
+				"opportunity_id":  opp.ID,
+				"service":         opp.Service,
+				"check_id":        opp.CheckID,
+				"kind":            oppKind,
+				"status":          shared.HygieneStatusApplying,
+				"steps_done":      p.StepsDone,
+				"applied_steps":   p.AppliedSteps,
+				"modified_count":  len(p.ModifiedIDs),
+				"already_applied": p.AlreadyApplied,
+				"done":            false,
+			},
+		}, nil
+	}
+
+	// Final step: reject non-applied outcomes unless AlreadyApplied is set.
+	if !applyRes.Applied && !applyRes.AlreadyApplied {
+		msg := strings.TrimSpace(applyRes.Message)
+		if msg == "" {
+			msg = "cleanup was not applied"
+		}
+		redacted := scrubSignalError(msg)
+		if applyRes.RetryAfter > 0 {
+			maxAttempts := job.MaxAttempts
+			if maxAttempts <= 0 {
+				maxAttempts = syncJobDefaultMaxAttempts
+			}
+			if job.Attempts < maxAttempts {
+				_, _ = hygStore.RecordOpportunityApplyingError(opp.ID, redacted)
+				return SyncStep{RetryAfter: applyRes.RetryAfter}, &SyncRetryAfter{
+					Err:   errors.New(redacted),
+					After: applyRes.RetryAfter,
+				}
+			}
+		}
+		_, _ = hygStore.MarkOpportunityFailed(opp.ID, redacted)
+		r.auditApplyOutcome(opp, oppKind, false)
+		return SyncStep{}, fmt.Errorf("%w: %s", ErrSyncTerminal, redacted)
+	}
+
+	allModified := mergeUniqueStrings(p.ModifiedIDs, applyRes.ModifiedIDs)
+	alreadyApplied := p.AlreadyApplied || applyRes.AlreadyApplied
+	message := strings.TrimSpace(applyRes.Message)
+	if message == "" {
+		message = p.LastMessage
+	}
+
+	if _, markErr := hygStore.MarkOpportunityApplied(opp.ID); markErr != nil {
+		if cur, exists := hygStore.GetOpportunity(opp.ID); exists && cur.Status == shared.HygieneStatusApplied {
+			opp = cur
+		} else {
+			return SyncStep{}, markErr
+		}
+	}
+
+	if s.Host != nil {
+		if oppKind != "" {
+			s.Host.InvalidateLibraryKind(oppKind)
+		}
+		if opp.Service != "" {
+			s.Host.InvalidateService(opp.Service)
+		}
+	}
+	r.auditApplyOutcome(opp, oppKind, true)
+
+	progress := map[string]any{
+		"opportunity_id":  opp.ID,
+		"service":         opp.Service,
+		"check_id":        opp.CheckID,
+		"kind":            oppKind,
+		"status":          shared.HygieneStatusApplied,
+		"steps_done":      p.StepsDone + 1,
+		"applied_steps":   p.AppliedSteps + 1,
+		"modified_count":  len(allModified),
+		"already_applied": alreadyApplied,
+	}
+	if len(allModified) > 0 {
+		progress["modified_ids"] = allModified
+	}
+	if message != "" {
+		progress["message"] = message
+	}
+	return SyncStep{Done: true, Progress: progress}, nil
+}
+
+func (r *hygieneApplyRunner) runDryApplyStep(ctx context.Context, p HygieneApplyJobPayload, opp shared.CleanupOpportunity, oppKind string, provider connectors.HygieneProvider) (SyncStep, error) {
+	var res shared.HygieneApplyResult
+	if dr, ok := provider.(connectors.HygieneDryRunner); ok {
+		var err error
+		res, err = dr.DryRunHygiene(ctx, opp)
+		if err != nil {
+			terminal, retryAfter, wrapped := classifyHygieneError(err)
+			if terminal {
+				return SyncStep{}, wrapped
+			}
+			return SyncStep{RetryAfter: retryAfter}, wrapped
+		}
+		if res.NextCursor != "" && !res.Done {
+			p.StepsDone++
+			p.Cursor = strings.TrimSpace(res.NextCursor)
+			p.ModifiedIDs = mergeUniqueStrings(p.ModifiedIDs, res.ModifiedIDs)
+			if strings.TrimSpace(res.Message) != "" {
+				p.LastMessage = strings.TrimSpace(res.Message)
+			}
+			nextPayload, _ := json.Marshal(p)
+			return SyncStep{
+				Done:       false,
+				Payload:    nextPayload,
+				RetryAfter: res.RetryAfter,
+				Progress: map[string]any{
+					"opportunity_id": opp.ID,
+					"service":        opp.Service,
+					"check_id":       opp.CheckID,
+					"kind":           oppKind,
+					"status":         opp.Status,
+					"dry_run":        true,
+					"steps_done":     p.StepsDone,
+					"would_modify":  len(p.ModifiedIDs),
+					"done":           false,
+				},
+			}, nil
+		}
+	}
+
+	allModified := mergeUniqueStrings(p.ModifiedIDs, res.ModifiedIDs)
+	wouldModify := len(allModified)
+	if wouldModify == 0 {
+		wouldModify = len(opp.Items)
+	}
+	msg := strings.TrimSpace(res.Message)
+	if msg == "" {
+		msg = p.LastMessage
+	}
+	progress := map[string]any{
+		"opportunity_id": opp.ID,
+		"service":        opp.Service,
+		"check_id":       opp.CheckID,
+		"kind":           oppKind,
+		"status":         opp.Status,
+		"dry_run":        true,
+		"would_apply":    true,
+		"would_modify":   wouldModify,
+		"applied":        false,
+		"steps_done":     p.StepsDone + 1,
+	}
+	if opp.ActionLabel != "" {
+		progress["action_label"] = opp.ActionLabel
+	}
+	if msg != "" {
+		progress["message"] = msg
+	}
+	if len(allModified) > 0 {
+		progress["would_modify_ids"] = allModified
+	}
+	return SyncStep{Done: true, Progress: progress}, nil
+}
+
+func (r *hygieneApplyRunner) auditApplyOutcome(opp shared.CleanupOpportunity, oppKind string, succeeded bool) {
+	if r == nil || r.run == nil || r.run.Host == nil {
+		return
+	}
+	target := strings.TrimSpace(opp.Service) + "/" + strings.TrimSpace(opp.CheckID)
+	action := "hygiene.apply.completed"
+	if !succeeded {
+		action = "hygiene.apply.failed"
+	}
+	r.run.Host.AuditSyncAction(target, oppKind, action, succeeded)
+}
+
+func resolveHygieneCheckConnector(registry map[string]connectors.ServiceConnector, service, checkID string) (shared.HygieneCheckSpec, connectors.HygieneProvider, error) {
+	if len(registry) == 0 {
+		return shared.HygieneCheckSpec{}, nil, fmt.Errorf("%w: unknown service %q", ErrSyncTerminal, service)
+	}
+	conn, hasSvc := registry[service]
+	if !hasSvc || conn == nil {
+		return shared.HygieneCheckSpec{}, nil, fmt.Errorf("%w: unknown service %q", ErrSyncTerminal, service)
+	}
+	hp, ok := conn.(connectors.HygieneProvider)
+	if !ok || hp == nil {
+		return shared.HygieneCheckSpec{}, nil, fmt.Errorf("%w: service %q does not support hygiene checks", ErrSyncTerminal, service)
+	}
+	spec, provider, found := connectors.FindHygieneCheck(registry, service, checkID)
+	if !found {
+		return shared.HygieneCheckSpec{}, nil, fmt.Errorf("%w: %w", ErrSyncTerminal, connectors.ErrHygieneCheckNotFound)
+	}
+	return spec, provider, nil
+}
+
+func classifyHygieneError(err error) (terminal bool, retryAfter time.Duration, wrapped error) {
+	if err == nil {
+		return false, 0, nil
+	}
+	switch {
+	case errors.Is(err, ErrSyncTerminal),
+		errors.Is(err, kinds.ErrUnauthorized),
+		errors.Is(err, connectors.ErrHygieneCheckNotFound),
+		errors.Is(err, connectors.ErrHygieneReadOnly),
+		errors.Is(err, shared.ErrHygieneConfig),
+		errors.Is(err, hygiene.ErrStoreDisabled),
+		isHygieneValidationError(err),
+		isUnauthorizedErrorText(err):
+		if errors.Is(err, ErrSyncTerminal) {
+			return true, 0, err
+		}
+		return true, 0, fmt.Errorf("%w: %w", ErrSyncTerminal, err)
+	}
+	var sra *SyncRetryAfter
+	if errors.As(err, &sra) {
+		return false, sra.After, err
+	}
+	var hra *shared.HygieneRetryAfter
+	if errors.As(err, &hra) {
+		after := hra.After
+		return false, after, &SyncRetryAfter{Err: err, After: after}
+	}
+	return false, 0, err
+}
+
+type redactedHygieneError struct {
+	msg string
+	err error
+}
+
+func (e *redactedHygieneError) Error() string { return e.msg }
+func (e *redactedHygieneError) Unwrap() error { return e.err }
+
+func redactHygieneSyncError(err error, redacted string) error {
+	if err == nil {
+		return nil
+	}
+	if redacted == "" {
+		redacted = scrubSignalError(err.Error())
+	}
+	return &redactedHygieneError{msg: redacted, err: err}
+}
+
+func isUnauthorizedErrorText(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	return strings.Contains(msg, "unauthorized")
+}
+
+func isHygieneValidationError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "requires fingerprint") || strings.Contains(msg, "requires summary")
+}
+
+func mergeUniqueStrings(a, b []string) []string {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, raw := range list {
+			s := strings.TrimSpace(raw)
+			if s == "" || seen[s] {
+				continue
+			}
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func registerHygieneRunners(reg *RunnerRegistry, run *Runners) {
+	if reg == nil || run == nil {
+		return
+	}
+	reg.Register(&hygieneCheckRunner{run: run})
+	reg.Register(&hygieneApplyRunner{run: run})
+}

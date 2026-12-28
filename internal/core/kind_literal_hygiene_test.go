@@ -166,14 +166,15 @@ func TestHygieneCoreAndAdmin_ProviderAndKindFree(t *testing.T) {
 		scanFile("internal/core/"+name, false)
 	}
 
-	// 2. Dedicated hygiene seam, dedupe, store, and admin files stay both
-	// provider-free and built-in-kind-free.
+	// 2. Dedicated hygiene seam, dedupe, store, admin, and sync runner files
+	// stay both provider-free and built-in-kind-free.
 	for _, rel := range []string{
 		"internal/shared/hygiene.go",
 		"internal/connectors/hygiene.go",
 		"internal/kinds/hygiene_dedupe.go",
 		"internal/core/hygiene/store.go",
 		"internal/admin/hygiene_admin.go",
+		"internal/syncjobs/hygiene_runner.go",
 	} {
 		scanFile(rel, true)
 	}

@@ -41,13 +41,15 @@ const (
 // Job types. Open strings on purpose — user-defined kinds can register their
 // own ingest without core changes (issue #15).
 const (
-	SyncJobTypeIngest    = "ingest"
-	SyncJobTypeImport    = "import_snapshot"
-	SyncJobTypeMirror    = "mirror"
-	SyncJobTypeFreshness = "freshness_check"
-	SyncJobTypeRepair    = "repair"
-	SyncJobTypeCanary    = "canary"
-	SyncJobTypeConverge  = "converge"
+	SyncJobTypeIngest       = "ingest"
+	SyncJobTypeImport       = "import_snapshot"
+	SyncJobTypeMirror       = "mirror"
+	SyncJobTypeFreshness    = "freshness_check"
+	SyncJobTypeRepair       = "repair"
+	SyncJobTypeCanary       = "canary"
+	SyncJobTypeConverge     = "converge"
+	SyncJobTypeHygieneCheck = "hygiene_check"
+	SyncJobTypeHygieneApply = "hygiene_apply"
 )
 
 // Error classes recorded on a failed step (last_error_class).
@@ -723,6 +725,8 @@ func (s *JobStore) Complete(job SyncJob, step SyncStep) (SyncJob, error) {
 	if step.Done {
 		state = SyncJobSucceeded
 		finished = nowS
+	} else if step.RetryAfter > 0 {
+		nextRun = formatSyncTime(now.Add(step.RetryAfter))
 	}
 	payload := string(job.Payload)
 	if len(step.Payload) > 0 {
@@ -796,6 +800,13 @@ func ClassifyError(runErr error, attempt int, retryAfter time.Duration) (class s
 	if errors.As(runErr, &ra) {
 		if ra.After > 0 {
 			after = ra.After
+		}
+		return SyncErrorClassRetry, after
+	}
+	var hra *shared.HygieneRetryAfter
+	if errors.As(runErr, &hra) {
+		if hra.After > 0 {
+			after = hra.After
 		}
 		return SyncErrorClassRetry, after
 	}

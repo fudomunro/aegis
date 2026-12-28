@@ -295,5 +295,14 @@ func (h *Handlers) HandleAdminSyncCancel(w http.ResponseWriter, r *http.Request)
 	if h.SyncWorker != nil {
 		h.SyncWorker.CancelJob(id)
 	}
+	// If a queued or in-flight hygiene_apply job was canceled, restore an
+	// in-progress opportunity back to pending so the admin can re-approve or
+	// dismiss it instead of leaving it wedged in applying.
+	if h.Hygiene != nil && h.Hygiene.Enabled() && job.JobType == syncjobs.SyncJobTypeHygieneApply {
+		p := syncjobs.ParseHygieneApplyPayload(job.Payload)
+		if !p.DryRun && p.OpportunityID != "" {
+			_, _ = h.Hygiene.RestoreOpportunityPending(p.OpportunityID)
+		}
+	}
 	shared.WriteJSON(w, job)
 }

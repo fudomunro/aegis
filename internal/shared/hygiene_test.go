@@ -1,7 +1,9 @@
 package shared
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -489,5 +491,67 @@ func TestHygieneOpportunityRevision(t *testing.T) {
 	}
 	if n, ok := m["n"].(json.Number); !ok || n.String() != "9007199254740993" {
 		t.Fatalf("DecodeHygieneJSON precision = %#v", m["n"])
+	}
+}
+
+func TestHygieneRetryAfterAndErrors(t *testing.T) {
+	inner := errors.New("429 too many requests")
+	ra := &HygieneRetryAfter{Err: inner, After: 45 * time.Second}
+	if ra.Error() != "429 too many requests" || !errors.Is(ra, inner) || ra.After != 45*time.Second {
+		t.Fatalf("HygieneRetryAfter = %+v", ra)
+	}
+	var nilRA *HygieneRetryAfter
+	if nilRA.Error() != "hygiene retry" || nilRA.Unwrap() != nil {
+		t.Fatalf("nil HygieneRetryAfter = %q %v", nilRA.Error(), nilRA.Unwrap())
+	}
+	if !errors.Is(ErrHygieneAlreadyApplied, ErrHygieneAlreadyApplied) {
+		t.Fatal("ErrHygieneAlreadyApplied must match itself")
+	}
+	if !errors.Is(ErrHygieneConfig, ErrHygieneConfig) {
+		t.Fatal("ErrHygieneConfig must match itself")
+	}
+}
+
+func TestHygieneApplyCursorContext(t *testing.T) {
+	ctx := context.Background()
+	if got := HygieneApplyCursor(ctx); got != "" {
+		t.Fatalf("empty ctx cursor = %q", got)
+	}
+	var nilCtx context.Context
+	if got := HygieneApplyCursor(nilCtx); got != "" {
+		t.Fatalf("nil ctx cursor = %q", got)
+	}
+	if got := HygieneApplyCursor(WithHygieneApplyCursor(ctx, "   ")); got != "" {
+		t.Fatalf("blank cursor = %q", got)
+	}
+	ctx = WithHygieneApplyCursor(ctx, "  page-2  ")
+	if got := HygieneApplyCursor(ctx); got != "page-2" {
+		t.Fatalf("cursor = %q, want page-2", got)
+	}
+}
+
+func TestHygieneApplyResult_MultiStepAndAlreadyAppliedJSON(t *testing.T) {
+	res := HygieneApplyResult{
+		Applied:        true,
+		Done:           false,
+		NextCursor:     "cur-2",
+		RetryAfter:     5 * time.Second,
+		AlreadyApplied: true,
+		ModifiedIDs:    []string{"m1"},
+		Message:        "step done",
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded["next_cursor"] != "cur-2" || decoded["already_applied"] != true || decoded["done"] != false {
+		t.Fatalf("decoded = %+v", decoded)
+	}
+	if _, exists := decoded["RetryAfter"]; exists {
+		t.Fatal("RetryAfter must not be serialized")
 	}
 }

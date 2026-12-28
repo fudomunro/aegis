@@ -899,3 +899,83 @@ INSERT INTO cleanup_opportunities (
 		t.Fatalf("claim legacy row after backfill: %v", err)
 	}
 }
+
+func TestStore_UpdateCheckLastJobAndRecordCheckError(t *testing.T) {
+	s, err := OpenStore(nil, filepath.Join(t.TempDir(), "hygiene.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	ranAt := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	if _, err := s.RecordCheckRun("svc", "chk", ranAt, "", "job-1"); err != nil {
+		t.Fatal(err)
+	}
+	// Updating last_job_id preserves LastRunAt and LastError.
+	if err := s.UpdateCheckLastJob("svc", "chk", "job-2"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, ok := s.GetCheckConfig("svc", "chk")
+	if !ok || cfg.LastJobID != "job-2" || !cfg.LastRunAt.Equal(ranAt) || cfg.LastError != "" {
+		t.Fatalf("after UpdateCheckLastJob = %+v", cfg)
+	}
+	// Recording a transient error preserves LastRunAt while updating LastError and LastJobID.
+	if err := s.RecordCheckError("svc", "chk", "429 rate limited", "job-2"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, ok = s.GetCheckConfig("svc", "chk")
+	if !ok || cfg.LastError != "429 rate limited" || cfg.LastJobID != "job-2" || !cfg.LastRunAt.Equal(ranAt) {
+		t.Fatalf("after RecordCheckError = %+v", cfg)
+	}
+	// Validation errors.
+	if err := s.UpdateCheckLastJob("", "chk", "j"); err == nil {
+		t.Fatal("expected error for missing service")
+	}
+	if err := s.RecordCheckError("svc", "", "err", "j"); err == nil {
+		t.Fatal("expected error for missing check_id")
+	}
+	var nilStore *Store
+	if !errors.Is(nilStore.UpdateCheckLastJob("s", "c", "j"), ErrStoreDisabled) {
+		t.Fatal("disabled store UpdateCheckLastJob must return ErrStoreDisabled")
+	}
+	if !errors.Is(nilStore.RecordCheckError("s", "c", "e", "j"), ErrStoreDisabled) {
+		t.Fatal("disabled store RecordCheckError must return ErrStoreDisabled")
+	}
+}
+
+func TestStore_RecordOpportunityApplyingError(t *testing.T) {
+	s, err := OpenStore(nil, filepath.Join(t.TempDir(), "hygiene.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	opp, err := s.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc", Kind: "records", CheckID: "dup", Fingerprint: "fp-1", Summary: "Dup",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pending opportunity cannot record applying error.
+	if _, err := s.RecordOpportunityApplyingError(opp.ID, "err"); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("pending RecordOpportunityApplyingError = %v, want ErrInvalidTransition", err)
+	}
+	claimed, err := s.ClaimOpportunityApplying(opp.ID, opp.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.RecordOpportunityApplyingError(claimed.ID, "503 temporarily unavailable")
+	if err != nil {
+		t.Fatalf("RecordOpportunityApplyingError: %v", err)
+	}
+	if updated.Status != shared.HygieneStatusApplying || updated.Error != "503 temporarily unavailable" {
+		t.Fatalf("updated = %+v", updated)
+	}
+	if _, err := s.RecordOpportunityApplyingError("missing", "err"); !errors.Is(err, ErrOpportunityNotFound) {
+		t.Fatalf("missing = %v, want ErrOpportunityNotFound", err)
+	}
+	var nilStore *Store
+	if _, err := nilStore.RecordOpportunityApplyingError(opp.ID, "err"); !errors.Is(err, ErrStoreDisabled) {
+		t.Fatalf("nil store = %v, want ErrStoreDisabled", err)
+	}
+}

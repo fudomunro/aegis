@@ -2,9 +2,11 @@ package shared
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -14,6 +16,69 @@ import (
 // Data-hygiene seam vocabulary (issue #433). Stdlib-only shapes and pure
 // constructors/predicates shared across connectors, the durable store, and
 // the admin surface. No state, no I/O, no Host, and no provider paths.
+
+// HygieneKindScope is the fallback sync-job kind token when a hygiene check or
+// cleanup opportunity does not specify a library kind. It is engine vocabulary,
+// never a built-in library kind.
+const HygieneKindScope = "hygiene"
+
+var (
+	// ErrHygieneAlreadyApplied is returned by ApplyHygiene when the targeted
+	// upstream item was already deleted or merged before execution (for
+	// example, after a restart or manual cleanup). Callers treat it as an
+	// idempotent success.
+	ErrHygieneAlreadyApplied = errors.New("cleanup already applied upstream")
+
+	// ErrHygieneConfig is returned when a hygiene check or cleanup opportunity
+	// is misconfigured in a way retrying cannot resolve.
+	ErrHygieneConfig = errors.New("hygiene check misconfigured")
+)
+
+// HygieneRetryAfter wraps a retryable hygiene failure with a suggested backoff
+// (for example, an upstream HTTP 429 Retry-After header). Connectors sit below
+// internal/syncjobs, so they surface rate-limit pacing through this shared error
+// type; the sync runners convert it to a retry delay.
+type HygieneRetryAfter struct {
+	Err   error
+	After time.Duration
+}
+
+func (e *HygieneRetryAfter) Error() string {
+	if e == nil || e.Err == nil {
+		return "hygiene retry"
+	}
+	return e.Err.Error()
+}
+
+func (e *HygieneRetryAfter) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
+type hygieneApplyCursorKey struct{}
+
+// WithHygieneApplyCursor attaches the durable sub-step continuation cursor to
+// ctx for a chained ApplyHygiene or DryRunHygiene call without mutating the
+// reviewed opportunity's ActionPayload or revision.
+func WithHygieneApplyCursor(ctx context.Context, cursor string) context.Context {
+	cursor = strings.TrimSpace(cursor)
+	if cursor == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, hygieneApplyCursorKey{}, cursor)
+}
+
+// HygieneApplyCursor extracts the sub-step continuation cursor from ctx, or ""
+// when this is the first step.
+func HygieneApplyCursor(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	s, _ := ctx.Value(hygieneApplyCursorKey{}).(string)
+	return s
+}
 
 // Hygiene rule input field types.
 const (
@@ -111,6 +176,21 @@ type HygieneApplyResult struct {
 	Message     string         `json:"message,omitempty"`
 	ModifiedIDs []string       `json:"modified_ids,omitempty"`
 	Extra       map[string]any `json:"extra,omitempty"`
+	// Done reports whether a multi-step apply completed. When false and
+	// NextCursor is non-empty, the sync runner chains another leased step.
+	// Zero value with empty NextCursor is treated as done for single-shot
+	// connectors.
+	Done bool `json:"done"`
+	// NextCursor carries durable continuation state for bounded multi-step
+	// apply operations.
+	NextCursor string `json:"next_cursor,omitempty"`
+	// RetryAfter asks the sync runner to pace the next chained step when the
+	// upstream provider enforces a rate-limit window. Runner contract only —
+	// never serialized.
+	RetryAfter time.Duration `json:"-"`
+	// AlreadyApplied marks an idempotent success where the target upstream
+	// items were already deleted or merged before this step ran.
+	AlreadyApplied bool `json:"already_applied,omitempty"`
 }
 
 // IsValidHygieneRuleType reports whether t is a supported rule field type.

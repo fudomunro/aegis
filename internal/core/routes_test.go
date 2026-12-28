@@ -90,6 +90,7 @@ func TestAPIAllowlist_MatchesRoutes(t *testing.T) {
 		{"PUT", "/v1/admin/hygiene/checks/svc/dup-check"},
 		{"POST", "/v1/admin/hygiene/checks/svc/dup-check/run"},
 		{"GET", "/v1/admin/hygiene/opportunities"},
+		{"POST", "/v1/admin/hygiene/opportunities/approve"},
 		{"POST", "/v1/admin/hygiene/opportunities/opp1/approve"},
 		{"POST", "/v1/admin/hygiene/opportunities/opp1/dismiss"},
 		{"GET", "/"},

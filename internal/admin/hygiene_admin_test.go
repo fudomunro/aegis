@@ -18,6 +18,7 @@ import (
 	"github.com/fudomunro/aegis/internal/core/hygiene"
 	"github.com/fudomunro/aegis/internal/core/policy"
 	"github.com/fudomunro/aegis/internal/shared"
+	"github.com/fudomunro/aegis/internal/syncjobs"
 )
 
 type fakeAdminHost struct {
@@ -34,22 +35,22 @@ type auditCall struct {
 func (f *fakeAdminHost) Logger(_ *http.Request, handler string) *slog.Logger {
 	return slog.Default().With("handler", handler)
 }
-func (f *fakeAdminHost) OwnerGrants() shared.GrantMap                          { return nil }
-func (f *fakeAdminHost) WithSkipAccessMetrics(r *http.Request) *http.Request  { return r }
-func (f *fakeAdminHost) ServiceRows() []ServiceFacts                          { return nil }
+func (f *fakeAdminHost) OwnerGrants() shared.GrantMap                         { return nil }
+func (f *fakeAdminHost) WithSkipAccessMetrics(r *http.Request) *http.Request { return r }
+func (f *fakeAdminHost) ServiceRows() []ServiceFacts                         { return nil }
 func (f *fakeAdminHost) ServiceRow(id string) (ServiceFacts, bool) {
 	if f.blocked[id] {
 		return ServiceFacts{ID: id, Action: "block"}, true
 	}
 	return ServiceFacts{}, false
 }
-func (f *fakeAdminHost) DataGrants() policy.DataGrants                               { return nil }
-func (f *fakeAdminHost) SetDataGrants(policy.DataGrants) error                       { return nil }
-func (f *fakeAdminHost) DataGrantsFormatVersion() int                               { return 3 }
-func (f *fakeAdminHost) ConnectionIDForService(string) string                        { return "" }
-func (f *fakeAdminHost) ConnectionSecretState(string) (string, bool, bool)           { return "", false, false }
-func (f *fakeAdminHost) RequiredScopes(string) []string                             { return nil }
-func (f *fakeAdminHost) ConnectionName(string) string                               { return "" }
+func (f *fakeAdminHost) DataGrants() policy.DataGrants                         { return nil }
+func (f *fakeAdminHost) SetDataGrants(policy.DataGrants) error                 { return nil }
+func (f *fakeAdminHost) DataGrantsFormatVersion() int                         { return 3 }
+func (f *fakeAdminHost) ConnectionIDForService(string) string                  { return "" }
+func (f *fakeAdminHost) ConnectionSecretState(string) (string, bool, bool)     { return "", false, false }
+func (f *fakeAdminHost) RequiredScopes(string) []string                        { return nil }
+func (f *fakeAdminHost) ConnectionName(string) string                          { return "" }
 func (f *fakeAdminHost) SetConnection(string, shared.ConnectionMetadata, shared.ConnectionUpdate) error {
 	return nil
 }
@@ -57,18 +58,18 @@ func (f *fakeAdminHost) SetSyncRelationship(string, shared.SyncRelationship) err
 func (f *fakeAdminHost) SetTailscaleAdminSettings(shared.TailscaleAdminUpdate) error {
 	return nil
 }
-func (f *fakeAdminHost) RuntimeFacts() RuntimeFacts                               { return RuntimeFacts{} }
+func (f *fakeAdminHost) RuntimeFacts() RuntimeFacts { return RuntimeFacts{} }
 func (f *fakeAdminHost) RequireFormCSRF(http.ResponseWriter, *http.Request, url.Values) bool {
 	return true
 }
-func (f *fakeAdminHost) IssueCSRFToken() (string, error)                 { return "tok", nil }
+func (f *fakeAdminHost) IssueCSRFToken() (string, error) { return "tok", nil }
 func (f *fakeAdminHost) RunMailIngest(context.Context, string, shared.MailIngestOptions) (shared.MailIngestResult, error) {
 	return shared.MailIngestResult{}, nil
 }
-func (f *fakeAdminHost) InvalidateCaches()                {}
-func (f *fakeAdminHost) InvalidateAllCaches()             {}
-func (f *fakeAdminHost) InvalidateService(string)         {}
-func (f *fakeAdminHost) InvalidateLibraryKind(string)     {}
+func (f *fakeAdminHost) InvalidateCaches()            {}
+func (f *fakeAdminHost) InvalidateAllCaches()         {}
+func (f *fakeAdminHost) InvalidateService(string)     {}
+func (f *fakeAdminHost) InvalidateLibraryKind(string) {}
 func (f *fakeAdminHost) AuditAdminAction(_ *http.Request, target, kind, action string) {
 	f.audits = append(f.audits, auditCall{target: target, kind: kind, action: action})
 }
@@ -118,37 +119,25 @@ func (fakeBasicConnector) Capabilities() shared.ServiceCapabilities        { ret
 func (fakeBasicConnector) SystemInstructions(string) string               { return "" }
 func (fakeBasicConnector) HandleProxy(http.ResponseWriter, *http.Request, string) {}
 
-type stubHygieneRunner struct {
-	triggerRes          HygieneRunResult
-	triggerErr          error
-	approveOpp          shared.CleanupOpportunity
-	approveRes          shared.HygieneApplyResult
-	approveErr          error
-	trigService         string
-	trigCheckID         string
-	lastExpectedRev     string
-	approveCalled       int
-}
-
-func (s *stubHygieneRunner) TriggerHygieneCheck(_ context.Context, service, checkID string) (HygieneRunResult, error) {
-	s.trigService = service
-	s.trigCheckID = checkID
-	return s.triggerRes, s.triggerErr
-}
-
-func (s *stubHygieneRunner) ApproveCleanupOpportunity(_ context.Context, opp shared.CleanupOpportunity, expectedRevision string) (shared.CleanupOpportunity, shared.HygieneApplyResult, error) {
-	s.approveCalled++
-	s.lastExpectedRev = expectedRevision
-	return s.approveOpp, s.approveRes, s.approveErr
-}
-
 func newHygieneTestHandlers(t *testing.T) (*Handlers, *fakeAdminHost, *fakeHygieneConnector, *fakeHygieneConnector) {
 	t.Helper()
-	store, err := hygiene.OpenStore(nil, filepath.Join(t.TempDir(), "hygiene.db"))
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "hygiene.db")
+	store, err := hygiene.OpenStore(nil, dbPath)
 	if err != nil {
 		t.Fatalf("OpenStore: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	jobStore, err := syncjobs.OpenJobStore(store.DB(), dbPath)
+	if err != nil {
+		t.Fatalf("OpenJobStore: %v", err)
+	}
+	t.Cleanup(func() { _ = jobStore.Close() })
+	schedStore, err := syncjobs.OpenScheduleStore(store.DB(), dbPath)
+	if err != nil {
+		t.Fatalf("OpenScheduleStore: %v", err)
+	}
+	t.Cleanup(func() { _ = schedStore.Close() })
 
 	applyConn := &fakeHygieneConnector{
 		specs: []shared.HygieneCheckSpec{
@@ -164,6 +153,13 @@ func newHygieneTestHandlers(t *testing.T) (*Handlers, *fakeAdminHost, *fakeHygie
 					{Key: "threshold", Label: "Threshold", Type: shared.HygieneRuleTypeInt, Default: 85},
 					{Key: "ignore", Label: "Ignore list", Type: shared.HygieneRuleTypeStringSlice},
 				},
+			},
+			{
+				ID:          "manual-only",
+				Service:     "svc-write",
+				Kind:        "records",
+				Label:       "Manual only check",
+				CanApply:    true,
 			},
 		},
 		applyRes: shared.HygieneApplyResult{Applied: true, Message: "Merged payees", ModifiedIDs: []string{"p1"}},
@@ -183,8 +179,10 @@ func newHygieneTestHandlers(t *testing.T) (*Handlers, *fakeAdminHost, *fakeHygie
 	}
 	host := &fakeAdminHost{blocked: map[string]bool{"svc-blocked": true}}
 	h := &Handlers{
-		Host:    host,
-		Hygiene: store,
+		Host:          host,
+		Hygiene:       store,
+		SyncJobs:      jobStore,
+		SyncSchedules: schedStore,
 		Connectors: map[string]connectors.ServiceConnector{
 			"svc-write":   applyConn,
 			"svc-ro":      roConn,
@@ -218,6 +216,7 @@ func TestHandleAdminHygiene_DisabledStoreReturns503(t *testing.T) {
 			{http.MethodPut, "/v1/admin/hygiene/checks/s/c"},
 			{http.MethodPost, "/v1/admin/hygiene/checks/s/c/run"},
 			{http.MethodGet, "/v1/admin/hygiene/opportunities"},
+			{http.MethodPost, "/v1/admin/hygiene/opportunities/approve"},
 			{http.MethodPost, "/v1/admin/hygiene/opportunities/id1/approve"},
 			{http.MethodPost, "/v1/admin/hygiene/opportunities/id1/dismiss"},
 		}
@@ -234,7 +233,6 @@ func TestHandleAdminHygiene_DisabledStoreReturns503(t *testing.T) {
 func TestHandleAdminHygiene_ListChecks(t *testing.T) {
 	h, _, applyConn, _ := newHygieneTestHandlers(t)
 
-	// Seed a pending opportunity for svc-write/dup-payees.
 	_, err := h.Hygiene.SyncCheckOpportunities("svc-write", "dup-payees", "records", []shared.CleanupOpportunity{
 		{Fingerprint: "fp1", Summary: "Dup 1"},
 	})
@@ -253,11 +251,10 @@ func TestHandleAdminHygiene_ListChecks(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	// Blocked service is excluded, plain connector is skipped; 2 declared checks remain.
-	if len(resp.Checks) != 2 {
-		t.Fatalf("checks = %d, want 2: %+v", len(resp.Checks), resp.Checks)
+	// Blocked service is excluded, plain connector is skipped; 3 declared checks remain.
+	if len(resp.Checks) != 3 {
+		t.Fatalf("checks = %d, want 3: %+v", len(resp.Checks), resp.Checks)
 	}
-	// Sorted deterministically: svc-ro then svc-write.
 	if resp.Checks[0].Service != "svc-ro" || resp.Checks[0].CanApply != false || resp.Checks[0].Enabled != false {
 		t.Fatalf("checks[0] = %+v", resp.Checks[0])
 	}
@@ -270,27 +267,29 @@ func TestHandleAdminHygiene_ListChecks(t *testing.T) {
 	if resp.Checks[1].RuleValues["threshold"] != float64(85) && resp.Checks[1].RuleValues["threshold"] != 85 {
 		t.Fatalf("expected default rule value populated: %+v", resp.Checks[1].RuleValues)
 	}
+	// Defaults must stay disabled with zero schedules seeded.
+	if len(h.SyncSchedules.List()) != 0 {
+		t.Fatalf("defaults must not arm schedules: %+v", h.SyncSchedules.List())
+	}
 
-	// Empty connectors list returns [] (non-null).
-	_ = applyConn
 	emptyH := &Handlers{Host: &fakeAdminHost{}, Hygiene: h.Hygiene, Connectors: map[string]connectors.ServiceConnector{}}
 	w = httptest.NewRecorder()
 	emptyH.HandleAdminHygiene(w, hygieneReq(http.MethodGet, "/v1/admin/hygiene/checks", ""))
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"checks":[]`) {
 		t.Fatalf("empty checks = %d %s", w.Code, w.Body.String())
 	}
+	_ = applyConn
 }
 
-func TestHandleAdminHygiene_UpdateCheck(t *testing.T) {
+func TestHandleAdminHygiene_UpdateCheckAndScheduleArming(t *testing.T) {
 	h, host, _, _ := newHygieneTestHandlers(t)
 
-	// Pre-record a run so we verify metadata preservation.
 	ranAt := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
 	if _, err := h.Hygiene.RecordCheckRun("svc-write", "dup-payees", ranAt, "", "job-7"); err != nil {
 		t.Fatal(err)
 	}
 
-	// Enable and set validated rules + cadence.
+	// 1. Enable with every_seconds=7200 -> saves config AND arms hygiene_check schedule row.
 	w := httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPut, "/v1/admin/hygiene/checks/svc-write/dup-payees",
 		`{"enabled":true,"rules":{"threshold":90,"ignore":["Cash"]},"every_seconds":7200}`))
@@ -310,18 +309,77 @@ func TestHandleAdminHygiene_UpdateCheck(t *testing.T) {
 	if len(host.audits) != 1 || host.audits[0].action != "hygiene.check.update" || host.audits[0].target != "svc-write/dup-payees" || host.audits[0].kind != "records" {
 		t.Fatalf("audit calls = %+v", host.audits)
 	}
+	sc, ok := h.SyncSchedules.GetByKey("records", syncjobs.SyncJobTypeHygieneCheck, "svc-write", "dup-payees")
+	if !ok || !sc.Enabled || sc.EverySeconds != 7200 || sc.JobType != syncjobs.SyncJobTypeHygieneCheck {
+		t.Fatalf("armed schedule = (%+v,%v)", sc, ok)
+	}
 
-	// Disable while preserving rules.
+	// 2. Update cadence -> updates schedule interval in place.
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPut, "/v1/admin/hygiene/checks/svc-write/dup-payees",
+		`{"enabled":true,"every_seconds":1800}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("cadence update = %d %s", w.Code, w.Body.String())
+	}
+	sc, ok = h.SyncSchedules.GetByKey("records", syncjobs.SyncJobTypeHygieneCheck, "svc-write", "dup-payees")
+	if !ok || !sc.Enabled || sc.EverySeconds != 1800 {
+		t.Fatalf("updated schedule = (%+v,%v)", sc, ok)
+	}
+
+	// 3. Setting every_seconds=0 disarms/removes schedule row.
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPut, "/v1/admin/hygiene/checks/svc-write/dup-payees",
+		`{"enabled":true,"every_seconds":0}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("manual-only update = %d %s", w.Code, w.Body.String())
+	}
+	if _, ok := h.SyncSchedules.GetByKey("records", syncjobs.SyncJobTypeHygieneCheck, "svc-write", "dup-payees"); ok {
+		t.Fatal("every_seconds=0 must disarm schedule")
+	}
+
+	// 4. Explicit every_seconds=0 stays manual-only when omitted; passing every_seconds=3600 re-arms, then disable removes it.
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPut, "/v1/admin/hygiene/checks/svc-write/dup-payees", `{"enabled":true}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("re-enable omitting cadence = %d %s", w.Code, w.Body.String())
+	}
+	if _, ok := h.SyncSchedules.GetByKey("records", syncjobs.SyncJobTypeHygieneCheck, "svc-write", "dup-payees"); ok {
+		t.Fatal("saved every_seconds=0 must remain manual-only when omitted")
+	}
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPut, "/v1/admin/hygiene/checks/svc-write/dup-payees", `{"enabled":true,"every_seconds":3600}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("re-enable with 3600 = %d %s", w.Code, w.Body.String())
+	}
+	if _, ok := h.SyncSchedules.GetByKey("records", syncjobs.SyncJobTypeHygieneCheck, "svc-write", "dup-payees"); !ok {
+		t.Fatal("expected schedule armed with 3600 cadence")
+	}
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPut, "/v1/admin/hygiene/checks/svc-write/dup-payees", `{"enabled":false}`))
 	if w.Code != http.StatusOK {
 		t.Fatalf("disable = %d %s", w.Code, w.Body.String())
+	}
+	if _, ok := h.SyncSchedules.GetByKey("records", syncjobs.SyncJobTypeHygieneCheck, "svc-write", "dup-payees"); ok {
+		t.Fatal("disabling check must remove schedule")
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
 	if resp.Check.Enabled || resp.Check.RuleValues["threshold"] != float64(90) && resp.Check.RuleValues["threshold"] != 90 {
 		t.Fatalf("disable should preserve rules: %+v", resp.Check)
+	}
+	if resp.Check.EverySeconds != 3600 {
+		t.Fatalf("disable should preserve cadence in config, got %d", resp.Check.EverySeconds)
+	}
+
+	// 5. Manual-only check enabled with default 0 does NOT create a schedule row.
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPut, "/v1/admin/hygiene/checks/svc-write/manual-only", `{"enabled":true}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("manual-only enable = %d %s", w.Code, w.Body.String())
+	}
+	if len(h.SyncSchedules.List()) != 0 {
+		t.Fatalf("manual-only check must not arm a schedule: %+v", h.SyncSchedules.List())
 	}
 
 	// Error cases: unknown check -> 404, blocked -> 403, bad input -> 400, oversized -> 413.
@@ -356,7 +414,6 @@ func TestHandleAdminHygiene_UpdateCheck(t *testing.T) {
 		})
 	}
 
-	// Oversized body -> 413.
 	big := bytes.Repeat([]byte("a"), int(shared.MaxAdminBodyBytes)+1024)
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, httptest.NewRequest(http.MethodPut, "/v1/admin/hygiene/checks/svc-write/dup-payees", bytes.NewReader(big)))
@@ -365,19 +422,8 @@ func TestHandleAdminHygiene_UpdateCheck(t *testing.T) {
 	}
 }
 
-func TestHandleAdminHygiene_RunCheck(t *testing.T) {
-	h, _, applyConn, _ := newHygieneTestHandlers(t)
-	applyConn.detected = []shared.CleanupOpportunity{
-		{
-			Summary: "Duplicate payees detected",
-			Reason:  "normalized name match",
-			Items: []shared.HygieneItemRef{
-				{ID: "p1", Label: "Blue Bottle"},
-				{ID: "p2", Label: "Blue Bottle Coffee"},
-			},
-			ActionLabel: "Merge into Blue Bottle Coffee",
-		},
-	}
+func TestHandleAdminHygiene_RunCheckQueuesIdempotentJobAnd503WhenDisabled(t *testing.T) {
+	h, host, applyConn, _ := newHygieneTestHandlers(t)
 
 	// Disabled check cannot run -> 400.
 	w := httptest.NewRecorder()
@@ -386,49 +432,66 @@ func TestHandleAdminHygiene_RunCheck(t *testing.T) {
 		t.Fatalf("disabled run = %d, want 400", w.Code)
 	}
 
-	// Enable check, then run.
+	// Enable check.
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPut, "/v1/admin/hygiene/checks/svc-write/dup-payees", `{"enabled":true,"rules":{"threshold":80}}`))
 	if w.Code != http.StatusOK {
 		t.Fatalf("enable = %d %s", w.Code, w.Body.String())
 	}
 
+	// Disabled sync queue -> 503.
+	disabledJobs, _ := syncjobs.OpenJobStore(nil, "")
+	savedJobs := h.SyncJobs
+	h.SyncJobs = disabledJobs
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/checks/svc-write/dup-payees/run", `{}`))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("disabled queue run = %d, want 503; body=%s", w.Code, w.Body.String())
+	}
+	h.SyncJobs = savedJobs
+
+	// Queued run returns job record, does NOT call DetectHygiene inline, and is idempotent.
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/checks/svc-write/dup-payees/run", ""))
 	if w.Code != http.StatusOK {
 		t.Fatalf("run status = %d body=%s", w.Code, w.Body.String())
 	}
-	if applyConn.detectCalled != 1 || (applyConn.lastRules["threshold"] != float64(80) && applyConn.lastRules["threshold"] != 80) {
-		t.Fatalf("detectCalled=%d rules=%+v", applyConn.detectCalled, applyConn.lastRules)
-	}
 	var runRes HygieneRunResult
 	if err := json.Unmarshal(w.Body.Bytes(), &runRes); err != nil {
 		t.Fatal(err)
 	}
-	if runRes.Status != "completed" || runRes.Detected != 1 || len(runRes.Opportunities) != 1 {
+	if applyConn.detectCalled != 0 {
+		t.Fatalf("HTTP /run must enqueue rather than call DetectHygiene synchronously, called=%d", applyConn.detectCalled)
+	}
+	if runRes.Status != "queued" || runRes.JobID == "" || runRes.ID != runRes.JobID || runRes.Job == nil ||
+		runRes.JobType != syncjobs.SyncJobTypeHygieneCheck || runRes.State != syncjobs.SyncJobQueued ||
+		runRes.Config.LastJobID != runRes.JobID {
 		t.Fatalf("runRes = %+v", runRes)
 	}
-	opp := runRes.Opportunities[0]
-	if opp.ID == "" || opp.Fingerprint == "" || opp.Service != "svc-write" || opp.CheckID != "dup-payees" || opp.Kind != "records" || opp.Status != shared.HygieneStatusPending {
-		t.Fatalf("persisted opp = %+v", opp)
+	firstID := runRes.JobID
+	foundAudit := false
+	for _, a := range host.audits {
+		if a.action == "hygiene.check.run" && a.target == "svc-write/dup-payees" && a.kind == "records" {
+			foundAudit = true
+		}
 	}
-	if runRes.Config.LastRunAt.IsZero() || runRes.Config.LastError != "" {
-		t.Fatalf("config not updated: %+v", runRes.Config)
+	if !foundAudit {
+		t.Fatalf("missing hygiene.check.run audit row: %+v", host.audits)
 	}
 
-	// Provider error persists LastError and returns 502.
-	applyConn.detectErr = errors.New("upstream timeout")
+	// Repeat /run while queued is idempotent (same job ID, no duplicate row).
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/checks/svc-write/dup-payees/run", `{}`))
-	if w.Code != http.StatusBadGateway {
-		t.Fatalf("upstream err = %d, want 502", w.Code)
+	if w.Code != http.StatusOK {
+		t.Fatalf("repeat run = %d %s", w.Code, w.Body.String())
 	}
-	cfg, ok := h.Hygiene.GetCheckConfig("svc-write", "dup-payees")
-	if !ok || cfg.LastError != "upstream timeout" {
-		t.Fatalf("LastError not recorded: %+v", cfg)
+	var runRes2 HygieneRunResult
+	_ = json.Unmarshal(w.Body.Bytes(), &runRes2)
+	if runRes2.JobID != firstID || len(h.SyncJobs.List(syncjobs.SyncFilter{})) != 1 {
+		t.Fatalf("repeat /run duplicated job: %s vs %s (total=%d)", runRes2.JobID, firstID, len(h.SyncJobs.List(syncjobs.SyncFilter{})))
 	}
 
-	// Unknown check -> 404, blocked -> 403, bad JSON -> 400, wrong method -> 405.
+	// Error cases: unknown check -> 404, blocked -> 403, bad JSON -> 400, wrong method -> 405.
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/checks/svc-write/missing/run", `{}`))
 	if w.Code != http.StatusNotFound {
@@ -448,31 +511,6 @@ func TestHandleAdminHygiene_RunCheck(t *testing.T) {
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodGet, "/v1/admin/hygiene/checks/svc-write/dup-payees/run", ""))
 	if w.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET run = %d", w.Code)
-	}
-
-	// Delegation seam (HygieneRunner) when wired + error mappings.
-	runner := &stubHygieneRunner{triggerRes: HygieneRunResult{Status: "queued", JobID: "job-123"}}
-	h.HygieneRunner = runner
-	w = httptest.NewRecorder()
-	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/checks/svc-write/dup-payees/run", `{}`))
-	if w.Code != http.StatusOK || runner.trigService != "svc-write" || runner.trigCheckID != "dup-payees" {
-		t.Fatalf("runner delegation: code=%d svc=%q chk=%q body=%s", w.Code, runner.trigService, runner.trigCheckID, w.Body.String())
-	}
-	for _, tc := range []struct {
-		err  error
-		want int
-	}{
-		{connectors.ErrHygieneCheckNotFound, http.StatusNotFound},
-		{hygiene.ErrStoreDisabled, http.StatusServiceUnavailable},
-		{context.DeadlineExceeded, http.StatusGatewayTimeout},
-		{errors.New("upstream fail"), http.StatusBadGateway},
-	} {
-		runner.triggerErr = tc.err
-		w = httptest.NewRecorder()
-		h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/checks/svc-write/dup-payees/run", `{}`))
-		if w.Code != tc.want {
-			t.Errorf("runner run err %v = %d, want %d; body=%s", tc.err, w.Code, tc.want, w.Body.String())
-		}
 	}
 }
 
@@ -501,7 +539,6 @@ func TestHandleAdminHygiene_ListOpportunities(t *testing.T) {
 		t.Fatalf("opportunities = %d, want 2", len(resp.Opportunities))
 	}
 
-	// Invalid status -> 400; wrong method -> 405.
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodGet, "/v1/admin/hygiene/opportunities?status=bogus", ""))
 	if w.Code != http.StatusBadRequest {
@@ -522,7 +559,6 @@ func approveBody(rev string) string {
 func TestHandleAdminHygiene_ApproveAndDismissOpportunities(t *testing.T) {
 	h, host, applyConn, roConn := newHygieneTestHandlers(t)
 
-	// Seed one opportunity on writable check and one on read-only check.
 	writeOpp, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
 		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-w", Summary: "Merge payees",
 	})
@@ -536,67 +572,97 @@ func TestHandleAdminHygiene_ApproveAndDismissOpportunities(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 0. Missing revision on approve returns 400 Bad Request with zero provider writes.
+	// 0. Missing revision -> 400 with zero jobs enqueued.
 	w := httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+writeOpp.ID+"/approve", `{}`))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("missing revision approve = %d, want 400; body=%s", w.Code, w.Body.String())
-	}
-	if applyConn.applyCalled != 0 {
-		t.Fatalf("ApplyHygiene must not be called without revision")
+	if w.Code != http.StatusBadRequest || len(h.SyncJobs.List(syncjobs.SyncFilter{})) != 0 {
+		t.Fatalf("missing revision approve = %d jobs=%d", w.Code, len(h.SyncJobs.List(syncjobs.SyncFilter{})))
 	}
 
-	// 1. Read-only check approval with reviewed revision is rejected cleanly (400 ErrHygieneReadOnly) and stays pending!
+	// 1. Read-only check approval -> 400 with clear message, zero jobs enqueued, stays pending.
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+roOpp.ID+"/approve", approveBody(roOpp.Revision)))
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), connectors.ErrHygieneReadOnly.Error()) {
 		t.Fatalf("read-only approve = %d %s", w.Code, w.Body.String())
 	}
-	if roConn.applyCalled != 0 {
-		t.Fatalf("ApplyHygiene must not be called when spec.CanApply is false")
+	if roConn.applyCalled != 0 || len(h.SyncJobs.List(syncjobs.SyncFilter{})) != 0 {
+		t.Fatalf("read-only approve must not enqueue or apply")
 	}
 	if cur, ok := h.Hygiene.GetOpportunity(roOpp.ID); !ok || cur.Status != shared.HygieneStatusPending {
 		t.Fatalf("read-only opp status changed: %+v", cur)
 	}
 
-	// 2. Writable check approval with reviewed revision succeeds, calls ApplyHygiene, marks applied, audits.
+	// 2. Disabled sync queue -> 503 without transitioning opportunity to applying.
+	disabledJobs, _ := syncjobs.OpenJobStore(nil, "")
+	savedJobs := h.SyncJobs
+	h.SyncJobs = disabledJobs
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+writeOpp.ID+"/approve", approveBody(writeOpp.Revision)))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("disabled queue approve = %d, want 503; body=%s", w.Code, w.Body.String())
+	}
+	if cur, _ := h.Hygiene.GetOpportunity(writeOpp.ID); cur.Status != shared.HygieneStatusPending {
+		t.Fatalf("disabled queue approve mutated status: %+v", cur)
+	}
+	h.SyncJobs = savedJobs
+
+	// 3. Writable check approval -> transitions status to applying, enqueues hygiene_apply job (opp:<id>), audits.
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+writeOpp.ID+"/approve", approveBody(writeOpp.Revision)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("approve = %d %s", w.Code, w.Body.String())
 	}
-	if applyConn.applyCalled != 1 || applyConn.lastApplied.ID != writeOpp.ID {
-		t.Fatalf("ApplyHygiene call = %d %+v", applyConn.applyCalled, applyConn.lastApplied)
+	if applyConn.applyCalled != 0 {
+		t.Fatalf("HTTP /approve must enqueue rather than call ApplyHygiene inline, called=%d", applyConn.applyCalled)
 	}
-	var appResp struct {
-		Opportunity shared.CleanupOpportunity `json:"opportunity"`
-		Result      shared.HygieneApplyResult `json:"result"`
-	}
+	var appResp HygieneApproveResult
 	if err := json.Unmarshal(w.Body.Bytes(), &appResp); err != nil {
 		t.Fatal(err)
 	}
-	if appResp.Opportunity.Status != shared.HygieneStatusApplied || !appResp.Result.Applied {
+	if appResp.Status != "queued" || appResp.Opportunity.Status != shared.HygieneStatusApplying ||
+		appResp.Job == nil || appResp.Job.JobType != syncjobs.SyncJobTypeHygieneApply ||
+		!strings.HasSuffix(appResp.Job.IdempotencyKey, "opp:"+writeOpp.ID) {
 		t.Fatalf("approve resp = %+v", appResp)
 	}
 
-	// Re-approving an already-applied opportunity returns 409 Conflict; dismissing it returns 400.
+	// Re-approaching already-applying opportunity -> 409 Conflict.
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+writeOpp.ID+"/approve", approveBody(writeOpp.Revision)))
 	if w.Code != http.StatusConflict {
-		t.Fatalf("re-approve applied = %d, want 409", w.Code)
+		t.Fatalf("re-approve applying = %d, want 409", w.Code)
 	}
+	// Dismissing an applying opportunity -> 400.
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+writeOpp.ID+"/dismiss", `{}`))
 	if w.Code != http.StatusBadRequest {
-		t.Fatalf("dismiss applied = %d, want 400", w.Code)
+		t.Fatalf("dismiss applying = %d, want 400", w.Code)
 	}
 
-	// 3. Dismissing the read-only opportunity succeeds, persists dismissed, and audits.
+	// 4. Dry-run approve queues dry_run job without transitioning status to applying.
+	dryOpp, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-dry", Summary: "Dry",
+	})
+	dryBody, _ := json.Marshal(HygieneApproveRequest{Revision: dryOpp.Revision, DryRun: true})
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+dryOpp.ID+"/approve", string(dryBody)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("dry-run approve = %d %s", w.Code, w.Body.String())
+	}
+	var dryResp HygieneApproveResult
+	_ = json.Unmarshal(w.Body.Bytes(), &dryResp)
+	if dryResp.Opportunity.Status != shared.HygieneStatusPending || dryResp.Job == nil ||
+		!strings.HasSuffix(dryResp.Job.IdempotencyKey, "opp:"+dryOpp.ID+":dry_run") {
+		t.Fatalf("dry-run approve resp = %+v", dryResp)
+	}
+
+	// 5. Dismissing the read-only opportunity succeeds (even when queue disabled!), persists dismissed, and audits.
+	h.SyncJobs = disabledJobs
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+roOpp.ID+"/dismiss", `{}`))
 	if w.Code != http.StatusOK {
-		t.Fatalf("dismiss = %d %s", w.Code, w.Body.String())
+		t.Fatalf("dismiss (disabled queue) = %d %s", w.Code, w.Body.String())
 	}
+	h.SyncJobs = savedJobs
 	var disResp struct {
 		Opportunity shared.CleanupOpportunity `json:"opportunity"`
 	}
@@ -618,77 +684,11 @@ func TestHandleAdminHygiene_ApproveAndDismissOpportunities(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("idempotent dismiss = %d, want 200", w.Code)
 	}
-	if len(host.audits) != 3 {
-		t.Fatalf("expected 3 audit records (approve + dismiss + idempotent dismiss), got %+v", host.audits)
+	if len(host.audits) != 4 {
+		t.Fatalf("expected 4 audit records (approve + dry-run approve + dismiss + idempotent dismiss), got %+v", host.audits)
 	}
 
-	// 4. Dynamic ErrHygieneReadOnly from ApplyHygiene restores pending and returns 400.
-	writeOpp2, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
-		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-w2", Summary: "Dynamic RO",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	applyConn.applyErr = connectors.ErrHygieneReadOnly
-	w = httptest.NewRecorder()
-	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+writeOpp2.ID+"/approve", approveBody(writeOpp2.Revision)))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("dynamic RO approve = %d %s", w.Code, w.Body.String())
-	}
-	if cur, ok := h.Hygiene.GetOpportunity(writeOpp2.ID); !ok || cur.Status != shared.HygieneStatusPending {
-		t.Fatalf("dynamic RO should restore pending: %+v", cur)
-	}
-
-	// 5. ApplyHygiene failure marks opportunity failed and returns 502.
-	applyConn.applyErr = errors.New("upstream 500")
-	w = httptest.NewRecorder()
-	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+writeOpp2.ID+"/approve", approveBody(writeOpp2.Revision)))
-	if w.Code != http.StatusBadGateway {
-		t.Fatalf("apply err = %d %s", w.Code, w.Body.String())
-	}
-	if cur, ok := h.Hygiene.GetOpportunity(writeOpp2.ID); !ok || cur.Status != shared.HygieneStatusFailed || cur.Error != "upstream 500" {
-		t.Fatalf("apply failure state = %+v", cur)
-	}
-
-	// 6. ApplyHygiene returning Applied: false marks failed and returns 502.
-	writeOpp3, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
-		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-w3", Summary: "No-op apply",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	applyConn.applyErr = nil
-	applyConn.applyRes = shared.HygieneApplyResult{Applied: false, Message: "already removed upstream"}
-	w = httptest.NewRecorder()
-	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+writeOpp3.ID+"/approve", approveBody(writeOpp3.Revision)))
-	if w.Code != http.StatusBadGateway {
-		t.Fatalf("applied=false = %d %s", w.Code, w.Body.String())
-	}
-	if cur, ok := h.Hygiene.GetOpportunity(writeOpp3.ID); !ok || cur.Status != shared.HygieneStatusFailed || cur.Error != "already removed upstream" {
-		t.Fatalf("applied=false state = %+v", cur)
-	}
-
-	// 7. Already-applying opportunity rejected (409), unknown opp (404), missing check (404), blocked (403).
-	inFlight, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
-		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-inf", Summary: "In flight",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.Hygiene.ClaimOpportunityApplying(inFlight.ID, inFlight.Revision); err != nil {
-		t.Fatal(err)
-	}
-	w = httptest.NewRecorder()
-	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+inFlight.ID+"/approve", approveBody(inFlight.Revision)))
-	if w.Code != http.StatusConflict {
-		t.Fatalf("approve applying = %d, want 409", w.Code)
-	}
-	w = httptest.NewRecorder()
-	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+inFlight.ID+"/dismiss", `{}`))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("dismiss applying = %d, want 400", w.Code)
-	}
-
+	// 6. Unknown opp (404), missing check (404), blocked (403).
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/missing/approve", approveBody("rev")))
 	if w.Code != http.StatusNotFound {
@@ -700,83 +700,137 @@ func TestHandleAdminHygiene_ApproveAndDismissOpportunities(t *testing.T) {
 		t.Fatalf("missing opp dismiss = %d, want 404", w.Code)
 	}
 
-	orphan, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+	orphan, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
 		Service: "gone-svc", Kind: "records", CheckID: "gone-chk", Fingerprint: "fp-gone", Summary: "Orphan",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+orphan.ID+"/approve", approveBody(orphan.Revision)))
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("missing check approve = %d, want 404", w.Code)
 	}
 
-	blockedOpp, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+	blockedOpp, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
 		Service: "svc-blocked", Kind: "records", CheckID: "blocked-chk", Fingerprint: "fp-blk", Summary: "Blocked",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+blockedOpp.ID+"/approve", approveBody(blockedOpp.Revision)))
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("blocked opp approve = %d, want 403", w.Code)
 	}
 
-	// 8. HygieneRunner delegation on approve + reviewed revision forwarding + error mappings.
-	writeOpp4, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
-		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-w4", Summary: "Runner opp",
+	// 7. Failed opportunity can be re-approved cleanly.
+	failOpp, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-failed", Summary: "Retry failed",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner := &stubHygieneRunner{
-		approveOpp: writeOpp4,
-		approveRes: shared.HygieneApplyResult{Applied: true},
-	}
-	h.HygieneRunner = runner
+	_, _ = h.Hygiene.MarkOpportunityFailed(failOpp.ID, "upstream 500")
 	w = httptest.NewRecorder()
-	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+writeOpp4.ID+"/approve", approveBody(writeOpp4.Revision)))
-	if w.Code != http.StatusOK || runner.lastExpectedRev != writeOpp4.Revision {
-		t.Fatalf("runner approve = %d rev=%q (want %q) body=%s", w.Code, runner.lastExpectedRev, writeOpp4.Revision, w.Body.String())
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+failOpp.ID+"/approve", approveBody(failOpp.Revision)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("approve failed opp = %d %s", w.Code, w.Body.String())
 	}
-
-	runnerApplyErrs := []struct {
-		name string
-		err  error
-		want int
-	}{
-		{"read-only", connectors.ErrHygieneReadOnly, http.StatusBadRequest},
-		{"not-found", hygiene.ErrOpportunityNotFound, http.StatusNotFound},
-		{"rev-mismatch", hygiene.ErrRevisionMismatch, http.StatusConflict},
-		{"invalid-trans", hygiene.ErrInvalidTransition, http.StatusConflict},
-		{"store-disabled", hygiene.ErrStoreDisabled, http.StatusServiceUnavailable},
-		{"upstream-fail", errors.New("boom"), http.StatusBadGateway},
+	if cur, _ := h.Hygiene.GetOpportunity(failOpp.ID); cur.Status != shared.HygieneStatusApplying {
+		t.Fatalf("failed opp after re-approve = %+v", cur)
 	}
-	for i, tc := range runnerApplyErrs {
-		runnerOpp, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
-			Service: "svc-write", Kind: "records", CheckID: "dup-payees",
-			Fingerprint: "fp-runner-err-" + tc.name, Summary: "Runner err " + tc.name,
-		})
-		if err != nil {
-			t.Fatalf("seed %d: %v", i, err)
-		}
-		runner.approveErr = tc.err
-		w = httptest.NewRecorder()
-		h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+runnerOpp.ID+"/approve", approveBody(runnerOpp.Revision)))
-		if w.Code != tc.want {
-			t.Errorf("runner approve %s = %d, want %d; body=%s", tc.name, w.Code, tc.want, w.Body.String())
-		}
-		if cur, ok := h.Hygiene.GetOpportunity(runnerOpp.ID); !ok || cur.Status != shared.HygieneStatusPending {
-			t.Errorf("runner approve %s did not restore pending state: %+v", tc.name, cur)
-		}
-	}
-	runner.approveErr = nil
-	_ = applyConn
 }
 
-func TestHandleAdminHygiene_ApproveSurvivorSwapReturns409ZeroWrites(t *testing.T) {
+func TestHandleAdminHygiene_BatchApprove(t *testing.T) {
+	h, host, _, _ := newHygieneTestHandlers(t)
+
+	opp1, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-b1", Summary: "Batch 1",
+	})
+	opp2, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-b2", Summary: "Batch 2",
+	})
+	oppRO, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-ro", Kind: "people", CheckID: "dup-contacts", Fingerprint: "fp-bro", Summary: "RO batch",
+	})
+
+	// Empty ids -> 400; wrong method -> 405; disabled queue -> 503.
+	w := httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/approve", `{"ids":[]}`))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("empty batch = %d, want 400", w.Code)
+	}
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodGet, "/v1/admin/hygiene/opportunities/approve", ""))
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET batch = %d, want 405", w.Code)
+	}
+	disabledJobs, _ := syncjobs.OpenJobStore(nil, "")
+	savedJobs := h.SyncJobs
+	h.SyncJobs = disabledJobs
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/approve", `{"ids":["`+opp1.ID+`"]}`))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("disabled queue batch = %d, want 503", w.Code)
+	}
+	h.SyncJobs = savedJobs
+
+	// Mixed batch (with duplicate ID in ids): opp1 and opp2 approved cleanly, oppRO & missing fail with clear per-item errors.
+	body, _ := json.Marshal(HygieneBatchApproveRequest{
+		IDs: []string{opp1.ID, oppRO.ID, "missing-id", opp2.ID, opp1.ID},
+	})
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/approve", string(body)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("batch approve = %d %s", w.Code, w.Body.String())
+	}
+	var res HygieneBatchApproveResult
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Approved) != 2 || len(res.Failed) != 2 {
+		t.Fatalf("batch result = %+v, want 2 approved and 2 failed", res)
+	}
+	for _, item := range res.Approved {
+		if item.Job == nil || item.Job.JobType != syncjobs.SyncJobTypeHygieneApply || item.Opportunity.Status != shared.HygieneStatusApplying {
+			t.Fatalf("approved item = %+v", item)
+		}
+	}
+	for _, item := range res.Failed {
+		if item.ID == oppRO.ID && (item.StatusCode != http.StatusBadRequest || !strings.Contains(item.Error, connectors.ErrHygieneReadOnly.Error())) {
+			t.Fatalf("RO batch failure = %+v", item)
+		}
+		if item.ID == "missing-id" && item.StatusCode != http.StatusNotFound {
+			t.Fatalf("missing batch failure = %+v", item)
+		}
+	}
+	// oppRO stayed pending; opp1 and opp2 each enqueued one hygiene_apply job.
+	if cur, _ := h.Hygiene.GetOpportunity(oppRO.ID); cur.Status != shared.HygieneStatusPending {
+		t.Fatalf("RO opp mutated: %+v", cur)
+	}
+	if len(h.SyncJobs.List(syncjobs.SyncFilter{JobType: syncjobs.SyncJobTypeHygieneApply})) != 2 {
+		t.Fatalf("expected 2 hygiene_apply jobs")
+	}
+	if len(host.audits) != 2 {
+		t.Fatalf("expected 2 approve audits, got %+v", host.audits)
+	}
+
+	// Batch with revisions map validates each supplied revision strictly.
+	opp3, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-b3", Summary: "Batch 3",
+	})
+	opp4, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-b4", Summary: "Batch 4",
+	})
+	revBody, _ := json.Marshal(HygieneBatchApproveRequest{
+		IDs:       []string{opp3.ID, opp4.ID},
+		Revisions: map[string]string{opp3.ID: opp3.Revision, opp4.ID: "wrong-rev"},
+	})
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/approve", string(revBody)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("batch with revisions = %d %s", w.Code, w.Body.String())
+	}
+	var revRes HygieneBatchApproveResult
+	_ = json.Unmarshal(w.Body.Bytes(), &revRes)
+	if len(revRes.Approved) != 1 || revRes.Approved[0].ID != opp3.ID || len(revRes.Failed) != 1 || revRes.Failed[0].ID != opp4.ID || revRes.Failed[0].StatusCode != http.StatusConflict {
+		t.Fatalf("batch revision result = %+v", revRes)
+	}
+}
+
+func TestHandleAdminHygiene_ApproveSurvivorSwapReturns409ZeroEnqueues(t *testing.T) {
 	h, _, applyConn, _ := newHygieneTestHandlers(t)
 	applyConn.detected = []shared.CleanupOpportunity{
 		{
@@ -788,7 +842,7 @@ func TestHandleAdminHygiene_ApproveSurvivorSwapReturns409ZeroWrites(t *testing.T
 		},
 	}
 
-	// Enable and run check -> admin lists opportunity ("Merge B into A").
+	// Enable and queue check -> execute via worker -> list opportunity ("Merge B into A").
 	w := httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPut, "/v1/admin/hygiene/checks/svc-write/dup-payees", `{"enabled":true}`))
 	if w.Code != http.StatusOK {
@@ -799,6 +853,7 @@ func TestHandleAdminHygiene_ApproveSurvivorSwapReturns409ZeroWrites(t *testing.T
 	if w.Code != http.StatusOK {
 		t.Fatalf("run 1 = %d %s", w.Code, w.Body.String())
 	}
+	runQueuedJobs(t, h)
 
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodGet, "/v1/admin/hygiene/opportunities", ""))
@@ -828,28 +883,19 @@ func TestHandleAdminHygiene_ApproveSurvivorSwapReturns409ZeroWrites(t *testing.T
 	if w.Code != http.StatusOK {
 		t.Fatalf("run 2 = %d %s", w.Code, w.Body.String())
 	}
+	runQueuedJobs(t, h)
 
-	// Old page submits approval with stale revision -> 409 Conflict and ZERO provider writes!
+	// Stale revision -> 409 Conflict, ZERO jobs enqueued, ZERO provider writes!
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+reviewed.ID+"/approve", approveBody(reviewed.Revision)))
 	if w.Code != http.StatusConflict {
 		t.Fatalf("stale approve = %d, want 409; body=%s", w.Code, w.Body.String())
 	}
-	if applyConn.applyCalled != 0 {
-		t.Fatalf("expected zero provider writes on revision mismatch, got %d", applyConn.applyCalled)
+	if applyConn.applyCalled != 0 || len(h.SyncJobs.List(syncjobs.SyncFilter{JobType: syncjobs.SyncJobTypeHygieneApply})) != 0 {
+		t.Fatalf("expected zero enqueues/writes on revision mismatch")
 	}
 
-	// Verify runner path ALSO rejects stale revision with 409 and zero runner calls.
-	runner := &stubHygieneRunner{}
-	h.HygieneRunner = runner
-	w = httptest.NewRecorder()
-	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+reviewed.ID+"/approve", approveBody(reviewed.Revision)))
-	if w.Code != http.StatusConflict || runner.approveCalled != 0 {
-		t.Fatalf("stale runner approve = %d calls=%d, want 409 calls=0", w.Code, runner.approveCalled)
-	}
-	h.HygieneRunner = nil
-
-	// Admin refreshes list, reviews "Merge A into B" with fresh revision, and approves -> 200 OK.
+	// Admin refreshes list, reviews "Merge A into B" with fresh revision, approves -> worker applies with keeper_id=B.
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodGet, "/v1/admin/hygiene/opportunities", ""))
 	var list2 struct {
@@ -868,41 +914,35 @@ func TestHandleAdminHygiene_ApproveSurvivorSwapReturns409ZeroWrites(t *testing.T
 	if w.Code != http.StatusOK {
 		t.Fatalf("fresh approve = %d body=%s", w.Code, w.Body.String())
 	}
+	runQueuedJobs(t, h)
 	if applyConn.applyCalled != 1 || applyConn.lastApplied.ActionPayload["keeper_id"] != "B" {
 		t.Fatalf("expected 1 provider write with keeper_id=B: calls=%d opp=%+v", applyConn.applyCalled, applyConn.lastApplied)
 	}
 }
 
-func TestHandleAdminHygiene_RunCannotSetReviewState(t *testing.T) {
-	h, _, applyConn, _ := newHygieneTestHandlers(t)
-	w := httptest.NewRecorder()
-	h.HandleAdminHygiene(w, hygieneReq(http.MethodPut, "/v1/admin/hygiene/checks/svc-write/dup-payees", `{"enabled":true}`))
-	if w.Code != http.StatusOK {
-		t.Fatal(w.Code)
+func runQueuedJobs(t *testing.T, h *Handlers) {
+	t.Helper()
+	run := &syncjobs.Runners{
+		Host:       noopSyncHost{},
+		Connectors: h.Connectors,
+		Jobs:       h.SyncJobs,
+		Hygiene:    h.Hygiene,
 	}
-	// Connector returns an opportunity attempting to pre-set applied/applying/resolved_at.
-	applyConn.detected = []shared.CleanupOpportunity{
-		{Fingerprint: "fp-spoof-1", Summary: "Spoofed applied", Status: shared.HygieneStatusApplied, Error: "x", ResolvedAt: time.Now().UTC()},
-		{Fingerprint: "fp-spoof-2", Summary: "Spoofed applying", Status: shared.HygieneStatusApplying},
-	}
-	w = httptest.NewRecorder()
-	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/checks/svc-write/dup-payees/run", `{}`))
-	if w.Code != http.StatusOK {
-		t.Fatalf("run = %d %s", w.Code, w.Body.String())
-	}
-	var res HygieneRunResult
-	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
-		t.Fatal(err)
-	}
-	if len(res.Opportunities) != 2 {
-		t.Fatalf("opportunities = %+v", res.Opportunities)
-	}
-	for _, opp := range res.Opportunities {
-		if opp.Status != shared.HygieneStatusPending || opp.Error != "" || !opp.ResolvedAt.IsZero() {
-			t.Fatalf("detection leaked review state: %+v", opp)
-		}
+	reg := syncjobs.NewRunnerRegistry()
+	run.Register(reg)
+	w := syncjobs.NewSyncWorker(h.SyncJobs, reg, syncjobs.SyncWorkerOptions{Workers: 1})
+	for w.RunOnce(context.Background(), "test") {
 	}
 }
+
+type noopSyncHost struct{}
+
+func (noopSyncHost) OwnerGrants() shared.GrantMap                           { return nil }
+func (noopSyncHost) ServiceBlocked(string) bool                             { return false }
+func (noopSyncHost) SyncGroup(string) (string, []string)                    { return "", nil }
+func (noopSyncHost) InvalidateLibraryKind(string)                           {}
+func (noopSyncHost) InvalidateService(string)                               {}
+func (noopSyncHost) AuditSyncAction(string, string, string, bool)           {}
 
 func TestHandleAdminHygiene_UnknownPathsAndMethods(t *testing.T) {
 	h, _, _, _ := newHygieneTestHandlers(t)
@@ -919,6 +959,7 @@ func TestHandleAdminHygiene_UnknownPathsAndMethods(t *testing.T) {
 		{http.MethodGet, "/v1/admin/hygiene/checks/svc/chk", http.StatusMethodNotAllowed},
 		{http.MethodPut, "/v1/admin/hygiene/checks/svc/chk/run", http.StatusMethodNotAllowed},
 		{http.MethodDelete, "/v1/admin/hygiene/opportunities", http.StatusMethodNotAllowed},
+		{http.MethodGet, "/v1/admin/hygiene/opportunities/approve", http.StatusMethodNotAllowed},
 		{http.MethodGet, "/v1/admin/hygiene/opportunities/id1/approve", http.StatusMethodNotAllowed},
 		{http.MethodGet, "/v1/admin/hygiene/opportunities/id1/dismiss", http.StatusMethodNotAllowed},
 		{http.MethodPost, "/v1/admin/hygiene/opportunities/%20/approve", http.StatusBadRequest},
@@ -932,4 +973,24 @@ func TestHandleAdminHygiene_UnknownPathsAndMethods(t *testing.T) {
 			t.Errorf("%s %s = %d, want %d; body=%s", tc.method, tc.path, w.Code, tc.want, w.Body.String())
 		}
 	}
+
+	// Nil Host fails open on isServiceBlocked / logInfo / logWarn / auditAdminAction.
+	nh, _, _, _ := newHygieneTestHandlers(t)
+	nh.Host = nil
+	w := httptest.NewRecorder()
+	nh.HandleAdminHygiene(w, hygieneReq(http.MethodPut, "/v1/admin/hygiene/checks/svc-write/dup-payees", `{"enabled":true,"every_seconds":60}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("nil Host PUT = %d", w.Code)
+	}
+	// Closed hygiene store fails open on read (404) and fails closed on disabled store (503).
+	oppClosed, _ := nh.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-cls", Summary: "Closed",
+	})
+	_ = nh.Hygiene.Close()
+	w = httptest.NewRecorder()
+	nh.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+oppClosed.ID+"/approve", approveBody(oppClosed.Revision)))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("closed store approve = %d, want 404; body=%s", w.Code, w.Body.String())
+	}
+	_ = errors.New
 }

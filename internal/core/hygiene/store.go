@@ -371,6 +371,58 @@ ON CONFLICT(service, check_id) DO UPDATE SET
 	return cfg, nil
 }
 
+// UpdateCheckLastJob records the most recently queued job ID for (service,
+// checkID) without modifying LastRunAt or LastError.
+func (s *Store) UpdateCheckLastJob(service, checkID, lastJobID string) error {
+	if !s.Enabled() {
+		return ErrStoreDisabled
+	}
+	service = strings.TrimSpace(service)
+	checkID = strings.TrimSpace(checkID)
+	lastJobID = strings.TrimSpace(lastJobID)
+	if service == "" || checkID == "" {
+		return fmt.Errorf("hygiene check job update requires service and check_id")
+	}
+	nowS := formatHygieneTime(s.clock())
+	_, err := s.db.Exec(`
+INSERT INTO hygiene_check_configs (
+  service, check_id, enabled, rules_json, every_seconds,
+  last_run_at, last_error, last_job_id, created_at, updated_at
+) VALUES (?,?,0,'{}',0, '', '', ?, ?, ?)
+ON CONFLICT(service, check_id) DO UPDATE SET
+  last_job_id=excluded.last_job_id,
+  updated_at=excluded.updated_at
+`, service, checkID, lastJobID, nowS, nowS)
+	return err
+}
+
+// RecordCheckError records a redacted check-run failure and job ID for
+// (service, checkID) while preserving the previous LastRunAt timestamp.
+func (s *Store) RecordCheckError(service, checkID, lastErr, lastJobID string) error {
+	if !s.Enabled() {
+		return ErrStoreDisabled
+	}
+	service = strings.TrimSpace(service)
+	checkID = strings.TrimSpace(checkID)
+	if service == "" || checkID == "" {
+		return fmt.Errorf("hygiene check error requires service and check_id")
+	}
+	nowS := formatHygieneTime(s.clock())
+	lastErr = strings.TrimSpace(lastErr)
+	lastJobID = strings.TrimSpace(lastJobID)
+	_, err := s.db.Exec(`
+INSERT INTO hygiene_check_configs (
+  service, check_id, enabled, rules_json, every_seconds,
+  last_run_at, last_error, last_job_id, created_at, updated_at
+) VALUES (?,?,0,'{}',0, '', ?, ?, ?, ?)
+ON CONFLICT(service, check_id) DO UPDATE SET
+  last_error=excluded.last_error,
+  last_job_id=excluded.last_job_id,
+  updated_at=excluded.updated_at
+`, service, checkID, lastErr, lastJobID, nowS, nowS)
+	return err
+}
+
 // GetCheckConfig returns the persisted configuration for (service, checkID).
 // Fail-open on nil/disabled store or read error.
 func (s *Store) GetCheckConfig(service, checkID string) (shared.HygieneCheckConfig, bool) {
@@ -928,6 +980,38 @@ func (s *Store) MarkOpportunityFailed(id, errMsg string) (shared.CleanupOpportun
 UPDATE cleanup_opportunities SET status=?, error=?, resolved_at=?, updated_at=?
 WHERE id=? AND status IN (?, ?)
 `, shared.HygieneStatusFailed, strings.TrimSpace(errMsg), nowS, nowS, id, shared.HygieneStatusApplying, shared.HygieneStatusPending)
+	if err != nil {
+		return shared.CleanupOpportunity{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return shared.CleanupOpportunity{}, err
+	}
+	if n == 0 {
+		if _, exists := s.GetOpportunity(id); !exists {
+			return shared.CleanupOpportunity{}, ErrOpportunityNotFound
+		}
+		return shared.CleanupOpportunity{}, ErrInvalidTransition
+	}
+	updated, ok := s.GetOpportunity(id)
+	if !ok {
+		return shared.CleanupOpportunity{}, ErrOpportunityNotFound
+	}
+	return updated, nil
+}
+
+// RecordOpportunityApplyingError records a redacted retry error summary on an
+// opportunity that remains in the applying state while retrying.
+func (s *Store) RecordOpportunityApplyingError(id, errMsg string) (shared.CleanupOpportunity, error) {
+	if !s.Enabled() {
+		return shared.CleanupOpportunity{}, ErrStoreDisabled
+	}
+	id = strings.TrimSpace(id)
+	nowS := formatHygieneTime(s.clock())
+	res, err := s.db.Exec(`
+UPDATE cleanup_opportunities SET error=?, updated_at=?
+WHERE id=? AND status=?
+`, strings.TrimSpace(errMsg), nowS, id, shared.HygieneStatusApplying)
 	if err != nil {
 		return shared.CleanupOpportunity{}, err
 	}

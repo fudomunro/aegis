@@ -54,16 +54,6 @@ type SearchStatus interface {
 	CountsByKind() (map[string]int, error)
 }
 
-// HygieneRunner is the optional background-execution seam wired to
-// internal/syncjobs in Phase 2. When nil, on-demand admin hygiene routes run
-// the connector directly in-process. ApproveCleanupOpportunity receives both
-// the claimed opportunity and the reviewed revision so queued execution paths
-// preserve the same revision check.
-type HygieneRunner interface {
-	TriggerHygieneCheck(ctx context.Context, service, checkID string) (HygieneRunResult, error)
-	ApproveCleanupOpportunity(ctx context.Context, opp shared.CleanupOpportunity, expectedRevision string) (shared.CleanupOpportunity, shared.HygieneApplyResult, error)
-}
-
 // Handlers is the management surface. The hub constructs it once and mounts
 // its routes behind the admin perimeter.
 type Handlers struct {
@@ -109,9 +99,6 @@ type Handlers struct {
 	// Hygiene holds persisted hygiene check configs and cleanup opportunities
 	// (issue #433). Nil when disabled.
 	Hygiene *hygiene.Store
-	// HygieneRunner optionally runs hygiene checks and applies approved
-	// cleanups through internal/syncjobs (wired in Phase 2).
-	HygieneRunner HygieneRunner
 	// Metrics is the in-memory access ring buffer for the admin map.
 	Metrics *metrics.AccessMetrics
 	// Prom exports the Prometheus text view of the same series.

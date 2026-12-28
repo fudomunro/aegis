@@ -23,6 +23,15 @@ var (
 	// ErrHygieneCheckNotFound is returned when a connector does not declare
 	// the requested hygiene check id.
 	ErrHygieneCheckNotFound = errors.New("hygiene check not found")
+
+	// ErrHygieneAlreadyApplied is returned by ApplyHygiene when the targeted
+	// upstream item was already deleted or merged before execution. Alias of
+	// shared.ErrHygieneAlreadyApplied.
+	ErrHygieneAlreadyApplied = shared.ErrHygieneAlreadyApplied
+
+	// ErrHygieneConfig is returned when a hygiene check is misconfigured in a
+	// way retrying cannot fix. Alias of shared.ErrHygieneConfig.
+	ErrHygieneConfig = shared.ErrHygieneConfig
 )
 
 // HygieneProvider is an optional interface implemented by connectors that
@@ -36,6 +45,14 @@ type HygieneProvider interface {
 	HygieneChecks() []shared.HygieneCheckSpec
 	DetectHygiene(ctx context.Context, checkID string, rules map[string]any) ([]shared.CleanupOpportunity, error)
 	ApplyHygiene(ctx context.Context, opp shared.CleanupOpportunity) (shared.HygieneApplyResult, error)
+}
+
+// HygieneDryRunner is an optional interface implemented by connectors that can
+// validate and preview an apply plan upstream without mutating state. When a
+// connector does not implement it, dry-run apply jobs validate the stored plan
+// locally and never call ApplyHygiene.
+type HygieneDryRunner interface {
+	DryRunHygiene(ctx context.Context, opp shared.CleanupOpportunity) (shared.HygieneApplyResult, error)
 }
 
 // CollectHygieneChecks collects and deterministically sorts every hygiene
