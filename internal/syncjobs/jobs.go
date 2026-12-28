@@ -75,6 +75,10 @@ const syncJobRetention = 7 * 24 * time.Hour
 // its attempt budget.
 var ErrSyncTerminal = errors.New("terminal sync failure")
 
+// ErrSyncApprovalRequired marks a hygiene_apply enqueue attempted outside the
+// dedicated admin approval flow.
+var ErrSyncApprovalRequired = errors.New("hygiene apply requires explicit admin approval")
+
 // SyncRetryAfter wraps a retryable failure with a suggested backoff, e.g. a
 // provider quota window. Zero After means "use the default backoff".
 type SyncRetryAfter struct {
@@ -213,6 +217,9 @@ type SyncEnqueue struct {
 	MaxAttempts int
 	// RunAt defers the first attempt. Zero means now.
 	RunAt time.Time
+	// approved is set only by the dedicated admin-approved hygiene_apply
+	// enqueue path so generic enqueue callers cannot bypass approval.
+	approved bool
 }
 
 // NewSyncEnqueue builds an enqueue request from untrimmed request fields.
@@ -357,10 +364,17 @@ func normalizeSyncEnqueue(req SyncEnqueue) (SyncEnqueue, error) {
 	if req.Kind == "" || req.JobType == "" {
 		return req, fmt.Errorf("sync job requires kind and job_type")
 	}
+	if req.JobType == SyncJobTypeHygieneApply && !req.approved {
+		return req, ErrSyncApprovalRequired
+	}
 	if req.MaxAttempts <= 0 {
 		req.MaxAttempts = syncJobDefaultMaxAttempts
 	}
 	return req, nil
+}
+
+type syncSQLQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
 }
 
 // Enqueue adds work to the queue, deduplicated on the idempotency key.
@@ -377,6 +391,34 @@ func (s *JobStore) Enqueue(req SyncEnqueue) (SyncJob, error) {
 	if err != nil {
 		return SyncJob{}, err
 	}
+	if !s.Enabled() {
+		payload := "{}"
+		if len(req.Payload) > 0 {
+			b, merr := json.Marshal(req.Payload)
+			if merr != nil {
+				return SyncJob{}, merr
+			}
+			payload = string(b)
+		}
+		key := syncJobIdempotencyKey(req.Kind, req.JobType, req.Service, req.EntityKey)
+		return SyncJob{Kind: req.Kind, JobType: req.JobType, Service: req.Service,
+			IdempotencyKey: key, State: SyncJobQueued, Payload: json.RawMessage(payload)}, nil
+	}
+	return s.enqueueOn(s.db, req)
+}
+
+func (s *JobStore) enqueueTx(tx *sql.Tx, req SyncEnqueue) (SyncJob, error) {
+	if tx == nil {
+		return SyncJob{}, ErrSyncQueueDisabled
+	}
+	req, err := normalizeSyncEnqueue(req)
+	if err != nil {
+		return SyncJob{}, err
+	}
+	return s.enqueueOn(tx, req)
+}
+
+func (s *JobStore) enqueueOn(q syncSQLQuerier, req SyncEnqueue) (SyncJob, error) {
 	key := syncJobIdempotencyKey(req.Kind, req.JobType, req.Service, req.EntityKey)
 	payload := "{}"
 	if len(req.Payload) > 0 {
@@ -385,10 +427,6 @@ func (s *JobStore) Enqueue(req SyncEnqueue) (SyncJob, error) {
 			return SyncJob{}, err
 		}
 		payload = string(b)
-	}
-	if !s.Enabled() {
-		return SyncJob{Kind: req.Kind, JobType: req.JobType, Service: req.Service,
-			IdempotencyKey: key, State: SyncJobQueued, Payload: json.RawMessage(payload)}, nil
 	}
 	now := s.clock()
 	runAt := req.RunAt
@@ -402,7 +440,7 @@ func (s *JobStore) Enqueue(req SyncEnqueue) (SyncJob, error) {
 	// a pause holds enqueues made while it is on — not just what was queued
 	// when it was pulled.
 	initialState := SyncJobQueued
-	if s.IsPaused(req.Service) {
+	if s.isPausedOn(q, req.Service) {
 		initialState = SyncJobPaused
 	}
 
@@ -411,7 +449,7 @@ func (s *JobStore) Enqueue(req SyncEnqueue) (SyncJob, error) {
 	// LastInsertId, which on an upsert still reports a previous insert on the
 	// connection (shared with the copy ledger in co-located mode).
 	var id int64
-	err = s.db.QueryRow(`
+	err := q.QueryRow(`
 INSERT INTO sync_jobs (
   kind, job_type, service, idempotency_key, payload, state,
   attempts, max_attempts, priority, next_run_at,
@@ -472,7 +510,7 @@ RETURNING id
 	if err != nil {
 		return SyncJob{}, err
 	}
-	return s.GetByID(fmt.Sprint(id))
+	return getSyncJobByID(q, id)
 }
 
 // ErrSyncJobNotFound is returned when no job matches the id.
@@ -483,7 +521,11 @@ func (s *JobStore) GetByID(id string) (SyncJob, error) {
 	if !s.Enabled() {
 		return SyncJob{}, fmt.Errorf("sync job store disabled")
 	}
-	row := s.db.QueryRow(`SELECT `+syncJobColumns+` FROM sync_jobs WHERE id=?`, id)
+	return getSyncJobByID(s.db, id)
+}
+
+func getSyncJobByID(q syncSQLQuerier, id any) (SyncJob, error) {
+	row := q.QueryRow(`SELECT `+syncJobColumns+` FROM sync_jobs WHERE id=?`, id)
 	job, err := scanSyncJob(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SyncJob{}, ErrSyncJobNotFound
@@ -664,6 +706,35 @@ SET state=?, payload=?, progress=?, next_run_at=?,
 WHERE id=? AND state='running' AND lease_owner=?
 `, state, payload, progress, nextRun, errText, errClass, finished, nowS,
 		job.ID, job.LeaseOwner)
+	if err != nil {
+		return job, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return job, err
+	}
+	if n == 0 {
+		return job, ErrSyncJobLost
+	}
+	return s.GetByID(job.ID)
+}
+
+// ReleaseOnShutdown returns a running job cleanly to queued when the worker
+// pool stops mid-step. The attempt increment from Claim is rolled back so a
+// graceful restart never exhausts max_attempts, and the job's payload (such
+// as a reviewed revision or step cursor) is preserved intact.
+func (s *JobStore) ReleaseOnShutdown(job SyncJob) (SyncJob, error) {
+	if !s.Enabled() {
+		return job, nil
+	}
+	now := formatSyncTime(s.clock())
+	res, err := s.db.Exec(`
+UPDATE sync_jobs
+SET state='queued', lease_owner='', lease_until='',
+    attempts=CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
+    next_run_at=?, last_error='', last_error_class='', updated_at=?
+WHERE id=? AND state='running' AND lease_owner=?
+`, now, now, job.ID, job.LeaseOwner)
 	if err != nil {
 		return job, err
 	}
@@ -922,6 +993,22 @@ func (s *JobStore) Paused() []string {
 		out = append(out, scope)
 	}
 	return out
+}
+
+// isPausedOn reports whether a scope (or "global") has a pause marker using
+// q (either the store DB or an active transaction).
+func (s *JobStore) isPausedOn(q syncSQLQuerier, scope string) bool {
+	var globalCount int
+	if err := q.QueryRow(`SELECT COUNT(*) FROM sync_pause WHERE scope=?`, SyncPauseScopeGlobal).Scan(&globalCount); err == nil && globalCount > 0 {
+		return true
+	}
+	scope = strings.TrimSpace(scope)
+	if scope == "" || scope == SyncPauseScopeGlobal {
+		return false
+	}
+	var n int
+	err := q.QueryRow(`SELECT COUNT(*) FROM sync_pause WHERE scope=?`, scope).Scan(&n)
+	return err == nil && n > 0
 }
 
 // isPausedLocked reports whether a scope currently has a pause marker.

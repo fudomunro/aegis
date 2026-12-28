@@ -31,10 +31,12 @@ type HygieneCheckJobPayload struct {
 }
 
 // HygieneApplyJobPayload is the durable job payload for one hygiene_apply
-// execution, including optional bounded sub-step state so long applies resume
-// across process restarts.
+// execution, including the admin-reviewed revision and optional bounded
+// sub-step state so long applies resume only the reviewed proposal across
+// process restarts.
 type HygieneApplyJobPayload struct {
 	OpportunityID  string   `json:"opportunity_id"`
+	Revision       string   `json:"revision"`
 	DryRun         bool     `json:"dry_run,omitempty"`
 	Cursor         string   `json:"cursor,omitempty"`
 	StepsDone      int      `json:"steps_done,omitempty"`
@@ -69,18 +71,30 @@ func EnqueueHygieneCheck(jobs *JobStore, kind, service, checkID string) (SyncJob
 	})
 }
 
-// EnqueueHygieneApply enqueues an idempotent hygiene_apply job for opp. Real
-// applies use entity_key "opp:<id>"; dry runs use "opp:<id>:dry_run" so dry
-// runs never collide with or reset an approved apply job.
-func EnqueueHygieneApply(jobs *JobStore, kind string, opp shared.CleanupOpportunity, dryRun bool) (SyncJob, error) {
+// EnqueueHygieneApply enqueues an approved hygiene_apply job for opp pinned to
+// expectedRevision. Real applies use entity_key "opp:<id>"; dry runs use
+// "opp:<id>:dry_run" so dry runs never collide with or reset an approved apply
+// job.
+func EnqueueHygieneApply(jobs *JobStore, kind string, opp shared.CleanupOpportunity, expectedRevision string, dryRun bool) (SyncJob, error) {
 	opp.ID = strings.TrimSpace(opp.ID)
 	opp.Service = strings.TrimSpace(opp.Service)
+	expectedRevision = strings.TrimSpace(expectedRevision)
 	if opp.ID == "" || opp.Service == "" {
 		return SyncJob{}, fmt.Errorf("hygiene apply job requires opportunity id and service")
 	}
 	if jobs == nil || !jobs.Enabled() {
 		return SyncJob{}, ErrSyncQueueDisabled
 	}
+	if expectedRevision == "" {
+		return SyncJob{}, hygiene.ErrRevisionRequired
+	}
+	if opp.Revision != expectedRevision || shared.HygieneOpportunityRevision(opp) != expectedRevision {
+		return SyncJob{}, hygiene.ErrRevisionMismatch
+	}
+	return jobs.Enqueue(approvedHygieneApplyEnqueue(kind, opp, expectedRevision, dryRun))
+}
+
+func approvedHygieneApplyEnqueue(kind string, opp shared.CleanupOpportunity, expectedRevision string, dryRun bool) SyncEnqueue {
 	if strings.TrimSpace(kind) == "" {
 		kind = opp.Kind
 	}
@@ -88,22 +102,155 @@ func EnqueueHygieneApply(jobs *JobStore, kind string, opp shared.CleanupOpportun
 	entityKey := "opp:" + opp.ID
 	payload := map[string]any{
 		"opportunity_id": opp.ID,
+		"revision":       expectedRevision,
 	}
 	if dryRun {
 		entityKey = "opp:" + opp.ID + ":dry_run"
 		payload["dry_run"] = true
 	}
-	return jobs.Enqueue(SyncEnqueue{
+	return SyncEnqueue{
 		Kind:      jobKind,
 		JobType:   SyncJobTypeHygieneApply,
 		Service:   opp.Service,
 		EntityKey: entityKey,
 		Payload:   payload,
+		approved:  true,
+	}
+}
+
+// ApproveAndEnqueueHygieneApply atomically claims a reviewed cleanup
+// opportunity as applying and enqueues its hygiene_apply job pinned to
+// expectedRevision. When hygStore and jobs share the same SQLite *sql.DB
+// handle, both writes execute in one transaction so a crash or error between
+// claim and enqueue can never strand an opportunity in applying state. When the
+// two stores use separate databases, the claim runs first with live rollback,
+// and ReconcileOrphanedApplying recovers any interrupted claim on reopen.
+func ApproveAndEnqueueHygieneApply(
+	hygStore *hygiene.Store,
+	jobs *JobStore,
+	kind string,
+	opp shared.CleanupOpportunity,
+	expectedRevision string,
+) (shared.CleanupOpportunity, SyncJob, error) {
+	if hygStore == nil || !hygStore.Enabled() {
+		return shared.CleanupOpportunity{}, SyncJob{}, hygiene.ErrStoreDisabled
+	}
+	if jobs == nil || !jobs.Enabled() {
+		return shared.CleanupOpportunity{}, SyncJob{}, ErrSyncQueueDisabled
+	}
+	opp.ID = strings.TrimSpace(opp.ID)
+	expectedRevision = strings.TrimSpace(expectedRevision)
+	if opp.ID == "" {
+		return shared.CleanupOpportunity{}, SyncJob{}, hygiene.ErrOpportunityNotFound
+	}
+	if expectedRevision == "" {
+		return shared.CleanupOpportunity{}, SyncJob{}, hygiene.ErrRevisionRequired
+	}
+
+	// Co-located stores share one SQLite handle: commit claim + job + approved_job_id
+	// atomically in a single transaction.
+	if hygStore.DB() != nil && hygStore.DB() == jobs.DB() {
+		tx, err := hygStore.DB().Begin()
+		if err != nil {
+			return shared.CleanupOpportunity{}, SyncJob{}, err
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				_ = tx.Rollback()
+			}
+		}()
+		claimed, err := hygStore.ClaimOpportunityApplyingTx(tx, opp.ID, expectedRevision, hygStore.Now())
+		if err != nil {
+			return shared.CleanupOpportunity{}, SyncJob{}, err
+		}
+		job, err := jobs.enqueueTx(tx, approvedHygieneApplyEnqueue(kind, claimed, expectedRevision, false))
+		if err != nil {
+			return shared.CleanupOpportunity{}, SyncJob{}, err
+		}
+		if err := hygStore.SetOpportunityApprovedJobTx(tx, claimed.ID, job.ID, hygStore.Now()); err != nil {
+			return shared.CleanupOpportunity{}, SyncJob{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return shared.CleanupOpportunity{}, SyncJob{}, err
+		}
+		committed = true
+		return claimed, job, nil
+	}
+
+	// Non-co-located stores: claim first, roll back on live enqueue error, and
+	// rely on ReconcileOrphanedApplying on reopen if the process exits in between.
+	claimed, err := hygStore.ClaimOpportunityApplying(opp.ID, expectedRevision)
+	if err != nil {
+		return shared.CleanupOpportunity{}, SyncJob{}, err
+	}
+	job, err := jobs.Enqueue(approvedHygieneApplyEnqueue(kind, claimed, expectedRevision, false))
+	if err != nil {
+		_, _ = hygStore.RestoreOpportunityPending(claimed.ID)
+		return shared.CleanupOpportunity{}, SyncJob{}, err
+	}
+	_ = hygStore.SetOpportunityApprovedJobID(claimed.ID, job.ID)
+	return claimed, job, nil
+}
+
+// HasActiveHygieneApplyJob reports whether opp currently has a live (queued,
+// running, or paused) hygiene_apply job matching its persisted approvedRevision.
+func HasActiveHygieneApplyJob(jobs *JobStore, opp shared.CleanupOpportunity, approvedRevision, approvedJobID string) bool {
+	if jobs == nil || !jobs.Enabled() {
+		return false
+	}
+	approvedRevision = strings.TrimSpace(approvedRevision)
+	if approvedRevision == "" {
+		return false
+	}
+	if opp.Revision != approvedRevision || shared.HygieneOpportunityRevision(opp) != approvedRevision {
+		return false
+	}
+	if id := strings.TrimSpace(approvedJobID); id != "" {
+		if job, err := jobs.GetByID(id); err == nil && isActiveHygieneApplyJob(job, opp.ID, approvedRevision) {
+			return true
+		}
+	}
+	job, ok := jobs.GetByKey(hygieneJobKind(opp.Kind), SyncJobTypeHygieneApply, opp.Service, "opp:"+opp.ID)
+	return ok && isActiveHygieneApplyJob(job, opp.ID, approvedRevision)
+}
+
+func isActiveHygieneApplyJob(job SyncJob, oppID, approvedRev string) bool {
+	if job.JobType != SyncJobTypeHygieneApply {
+		return false
+	}
+	switch job.State {
+	case SyncJobQueued, SyncJobRunning, SyncJobPaused:
+	default:
+		return false
+	}
+	p := ParseHygieneApplyPayload(job.Payload)
+	return !p.DryRun && p.OpportunityID == oppID && p.Revision == approvedRev
+}
+
+// ReconcileOrphanedApplying restores any opportunity stuck in applying state
+// back to pending when no live hygiene_apply job exists for it. Safe to run at
+// startup/reopen before starting the worker.
+func ReconcileOrphanedApplying(hygStore *hygiene.Store, jobs *JobStore) (int, error) {
+	if hygStore == nil || !hygStore.Enabled() {
+		return 0, nil
+	}
+	return hygStore.RecoverOrphanedApplying(func(opp shared.CleanupOpportunity, approvedRev, approvedJobID string) bool {
+		return HasActiveHygieneApplyJob(jobs, opp, approvedRev, approvedJobID)
 	})
 }
 
+// ReconcileOrphanedApplying recovers any applying opportunities that lack a
+// live hygiene_apply job on this Runners instance.
+func (r *Runners) ReconcileOrphanedApplying() (int, error) {
+	if r == nil {
+		return 0, nil
+	}
+	return ReconcileOrphanedApplying(r.Hygiene, r.Jobs)
+}
+
 // ParseHygieneApplyPayload decodes a hygiene_apply job payload safely for
-// admin cancel recovery and dry-run checks.
+// admin cancel recovery, orphan detection, and revision checks.
 func ParseHygieneApplyPayload(raw json.RawMessage) HygieneApplyJobPayload {
 	var p HygieneApplyJobPayload
 	if len(raw) == 0 {
@@ -111,6 +258,7 @@ func ParseHygieneApplyPayload(raw json.RawMessage) HygieneApplyJobPayload {
 	}
 	_ = json.Unmarshal(raw, &p)
 	p.OpportunityID = strings.TrimSpace(p.OpportunityID)
+	p.Revision = strings.TrimSpace(p.Revision)
 	p.Cursor = strings.TrimSpace(p.Cursor)
 	return p
 }
@@ -214,7 +362,7 @@ func (r *hygieneCheckRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 	detected, detectErr := provider.DetectHygiene(ctx, p.CheckID, rules)
 	if detectErr != nil {
 		terminal, retryAfter, wrapped := classifyHygieneError(detectErr)
-		redacted := scrubSignalError(detectErr.Error())
+		redacted := scrubSignalError(wrapped.Error())
 		if terminal {
 			_, _ = hygStore.RecordCheckRun(p.Service, p.CheckID, now, redacted, job.ID)
 			return SyncStep{}, redactHygieneSyncError(wrapped, redacted)
@@ -229,11 +377,11 @@ func (r *hygieneCheckRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 		if isHygieneValidationError(syncErr) {
 			redacted := scrubSignalError(syncErr.Error())
 			_, _ = hygStore.RecordCheckRun(p.Service, p.CheckID, now, redacted, job.ID)
-			return SyncStep{}, fmt.Errorf("%w: %v", ErrSyncTerminal, syncErr)
+			return SyncStep{}, fmt.Errorf("%w: %s", ErrSyncTerminal, redacted)
 		}
 		redacted := scrubSignalError(syncErr.Error())
 		_ = hygStore.RecordCheckError(p.Service, p.CheckID, redacted, job.ID)
-		return SyncStep{}, syncErr
+		return SyncStep{}, redactHygieneSyncError(syncErr, redacted)
 	}
 
 	afterPending := make(map[string]bool, len(after))
@@ -287,9 +435,9 @@ func (r *hygieneApplyRunner) JobTypes() []string {
 func (r *hygieneApplyRunner) Kind() string { return "" }
 
 // Run executes one bounded step of an approved cleanup opportunity upstream.
-// Supports dry_run validation, bounded multi-step chaining with Retry-After
-// pacing, idempotent already-applied outcomes, cache invalidation, and
-// redacted sync-pipeline audit logging.
+// Every execution is pinned to the reviewed revision stored in the job payload:
+// the runner never claims an unapproved pending row and refuses to execute if
+// the stored opportunity's revision differs from the approved revision.
 func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, error) {
 	if r == nil || r.run == nil {
 		return SyncStep{}, fmt.Errorf("%w: hygiene apply runner not wired", ErrSyncTerminal)
@@ -303,9 +451,13 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 		}
 	}
 	p.OpportunityID = strings.TrimSpace(p.OpportunityID)
+	p.Revision = strings.TrimSpace(p.Revision)
 	p.Cursor = strings.TrimSpace(p.Cursor)
 	if p.OpportunityID == "" {
 		return SyncStep{}, fmt.Errorf("%w: hygiene apply requires opportunity_id", ErrSyncTerminal)
+	}
+	if p.Revision == "" {
+		return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, hygiene.ErrRevisionRequired)
 	}
 
 	hygStore := s.Hygiene
@@ -322,29 +474,41 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 		oppKind = strings.TrimSpace(job.Kind)
 	}
 
+	// Verify the stored opportunity still matches the exact reviewed revision
+	// before touching upstream or changing review state.
+	actualRev := shared.HygieneOpportunityRevision(opp)
+	if opp.Revision != p.Revision || actualRev != p.Revision {
+		if !p.DryRun && opp.Status == shared.HygieneStatusApplying {
+			_, _ = hygStore.MarkOpportunityFailed(opp.ID, hygiene.ErrRevisionMismatch.Error())
+			r.auditApplyOutcome(opp, oppKind, false)
+		}
+		return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, hygiene.ErrRevisionMismatch)
+	}
+
 	if p.DryRun {
 		switch opp.Status {
 		case shared.HygieneStatusPending, shared.HygieneStatusFailed, shared.HygieneStatusApplying:
+			if opp.Status == shared.HygieneStatusApplying {
+				approvedRev, _, _ := hygStore.GetOpportunityApproval(opp.ID)
+				if approvedRev != p.Revision {
+					return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, hygiene.ErrRevisionMismatch)
+				}
+			}
 		default:
 			return SyncStep{}, fmt.Errorf("%w: cleanup opportunity is %s", ErrSyncTerminal, opp.Status)
 		}
 	} else {
 		switch opp.Status {
 		case shared.HygieneStatusApplying:
-			// Approved and ready to execute (or resuming after retry/restart).
-		case shared.HygieneStatusPending:
-			// Invoked internally on a pending opportunity: claim atomically.
-			claimed, err := hygStore.ClaimOpportunityApplying(opp.ID, opp.Revision)
-			if err != nil {
-				terminal, retryAfter, wrapped := classifyHygieneError(err)
-				if terminal {
-					return SyncStep{}, wrapped
-				}
-				return SyncStep{RetryAfter: retryAfter}, wrapped
+			approvedRev, _, _ := hygStore.GetOpportunityApproval(opp.ID)
+			if approvedRev != p.Revision {
+				_, _ = hygStore.MarkOpportunityFailed(opp.ID, hygiene.ErrRevisionMismatch.Error())
+				r.auditApplyOutcome(opp, oppKind, false)
+				return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, hygiene.ErrRevisionMismatch)
 			}
-			opp = claimed
 		case shared.HygieneStatusApplied:
-			// Idempotent success when an approved apply already completed.
+			// Idempotent success when an approved apply for this exact revision
+			// already completed.
 			return SyncStep{
 				Done: true,
 				Progress: map[string]any{
@@ -357,7 +521,10 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 				},
 			}, nil
 		default:
-			return SyncStep{}, fmt.Errorf("%w: cleanup opportunity is %s: %w", ErrSyncTerminal, opp.Status, hygiene.ErrInvalidTransition)
+			// Never auto-claim a pending or failed row inside the worker: every
+			// real apply must enter applying through the admin approval flow.
+			return SyncStep{}, fmt.Errorf("%w: cleanup opportunity is not approved (status=%s): %w",
+				ErrSyncTerminal, opp.Status, hygiene.ErrInvalidTransition)
 		}
 	}
 
@@ -402,8 +569,11 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 		applyErr = nil
 	}
 	if applyErr != nil {
-		if errors.Is(ctx.Err(), context.Canceled) && errors.Is(applyErr, context.Canceled) {
-			_, _ = hygStore.RestoreOpportunityPending(opp.ID)
+		// Worker shutdown (Stop), lease loss, or durable admin cancellation
+		// interrupts the context. Keep status=applying and approved_revision
+		// intact here; explicit durable cancellation restores pending in the
+		// admin cancel handler.
+		if ctx.Err() != nil && errors.Is(ctx.Err(), context.Canceled) {
 			return SyncStep{}, applyErr
 		}
 		if errors.Is(applyErr, connectors.ErrHygieneReadOnly) {
@@ -412,7 +582,7 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 			return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, connectors.ErrHygieneReadOnly)
 		}
 		terminal, retryAfter, wrapped := classifyHygieneError(applyErr)
-		redacted := scrubSignalError(applyErr.Error())
+		redacted := scrubSignalError(wrapped.Error())
 		maxAttempts := job.MaxAttempts
 		if maxAttempts <= 0 {
 			maxAttempts = syncJobDefaultMaxAttempts
@@ -536,10 +706,12 @@ func (r *hygieneApplyRunner) runDryApplyStep(ctx context.Context, p HygieneApply
 		res, err = dr.DryRunHygiene(ctx, opp)
 		if err != nil {
 			terminal, retryAfter, wrapped := classifyHygieneError(err)
+			redacted := scrubSignalError(wrapped.Error())
+			redactedErr := redactHygieneSyncError(wrapped, redacted)
 			if terminal {
-				return SyncStep{}, wrapped
+				return SyncStep{}, redactedErr
 			}
-			return SyncStep{RetryAfter: retryAfter}, wrapped
+			return SyncStep{RetryAfter: retryAfter}, redactedErr
 		}
 		if res.NextCursor != "" && !res.Done {
 			p.StepsDone++

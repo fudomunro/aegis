@@ -761,15 +761,45 @@ func TestHandleAdminHygiene_BatchApprove(t *testing.T) {
 	savedJobs := h.SyncJobs
 	h.SyncJobs = disabledJobs
 	w = httptest.NewRecorder()
-	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/approve", `{"ids":["`+opp1.ID+`"]}`))
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/approve",
+		`{"ids":["`+opp1.ID+`"],"revisions":{"`+opp1.ID+`":"`+opp1.Revision+`"}}`))
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("disabled queue batch = %d, want 503", w.Code)
 	}
 	h.SyncJobs = savedJobs
 
-	// Mixed batch (with duplicate ID in ids): opp1 and opp2 approved cleanly, oppRO & missing fail with clear per-item errors.
+	// Finding 2: IDs-only one-item batch without revisions must NOT approve or enqueue.
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/approve",
+		`{"ids":["`+opp1.ID+`"]}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("IDs-only 1-item batch = %d %s", w.Code, w.Body.String())
+	}
+	var idsOnlyRes HygieneBatchApproveResult
+	if err := json.Unmarshal(w.Body.Bytes(), &idsOnlyRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(idsOnlyRes.Approved) != 0 || len(idsOnlyRes.Failed) != 1 ||
+		idsOnlyRes.Failed[0].StatusCode != http.StatusBadRequest ||
+		!strings.Contains(idsOnlyRes.Failed[0].Error, hygiene.ErrRevisionRequired.Error()) {
+		t.Fatalf("IDs-only 1-item batch result = %+v, want 0 approved and 1 missing-revision 400", idsOnlyRes)
+	}
+	if len(h.SyncJobs.List(syncjobs.SyncFilter{})) != 0 {
+		t.Fatalf("IDs-only batch created jobs: %+v", h.SyncJobs.List(syncjobs.SyncFilter{}))
+	}
+	if cur1, _ := h.Hygiene.GetOpportunity(opp1.ID); cur1.Status != shared.HygieneStatusPending {
+		t.Fatalf("IDs-only batch mutated opp1: %+v", cur1)
+	}
+
+	// Mixed batch with explicit revisions: opp1 & opp2 approved, oppRO & missing fail with clear per-item errors.
 	body, _ := json.Marshal(HygieneBatchApproveRequest{
 		IDs: []string{opp1.ID, oppRO.ID, "missing-id", opp2.ID, opp1.ID},
+		Revisions: map[string]string{
+			opp1.ID:     opp1.Revision,
+			oppRO.ID:    oppRO.Revision,
+			"missing-id": "rev-any",
+			opp2.ID:     opp2.Revision,
+		},
 	})
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/approve", string(body)))
@@ -807,26 +837,115 @@ func TestHandleAdminHygiene_BatchApprove(t *testing.T) {
 		t.Fatalf("expected 2 approve audits, got %+v", host.audits)
 	}
 
-	// Batch with revisions map validates each supplied revision strictly.
-	opp3, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
-		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-b3", Summary: "Batch 3",
+	// Finding 2: mixed batch with missing revision + stale revision + valid item -> ONLY valid item queues.
+	oppValid, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-b3", Summary: "Batch valid",
 	})
-	opp4, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
-		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-b4", Summary: "Batch 4",
+	oppStale, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-b4", Summary: "Batch stale",
 	})
+	oppMissingRev, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-b5", Summary: "Batch missing rev",
+	})
+	jobsBefore := len(h.SyncJobs.List(syncjobs.SyncFilter{JobType: syncjobs.SyncJobTypeHygieneApply}))
 	revBody, _ := json.Marshal(HygieneBatchApproveRequest{
-		IDs:       []string{opp3.ID, opp4.ID},
-		Revisions: map[string]string{opp3.ID: opp3.Revision, opp4.ID: "wrong-rev"},
+		IDs: []string{oppValid.ID, oppMissingRev.ID, oppStale.ID},
+		Revisions: map[string]string{
+			oppValid.ID: oppValid.Revision,
+			oppStale.ID: "stale-wrong-rev",
+			// oppMissingRev intentionally omitted!
+		},
 	})
 	w = httptest.NewRecorder()
 	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/approve", string(revBody)))
 	if w.Code != http.StatusOK {
-		t.Fatalf("batch with revisions = %d %s", w.Code, w.Body.String())
+		t.Fatalf("mixed revision batch = %d %s", w.Code, w.Body.String())
 	}
 	var revRes HygieneBatchApproveResult
 	_ = json.Unmarshal(w.Body.Bytes(), &revRes)
-	if len(revRes.Approved) != 1 || revRes.Approved[0].ID != opp3.ID || len(revRes.Failed) != 1 || revRes.Failed[0].ID != opp4.ID || revRes.Failed[0].StatusCode != http.StatusConflict {
+	if len(revRes.Approved) != 1 || revRes.Approved[0].ID != oppValid.ID || len(revRes.Failed) != 2 {
 		t.Fatalf("batch revision result = %+v", revRes)
+	}
+	for _, f := range revRes.Failed {
+		if f.ID == oppMissingRev.ID && f.StatusCode != http.StatusBadRequest {
+			t.Fatalf("missing rev item = %+v, want 400", f)
+		}
+		if f.ID == oppStale.ID && f.StatusCode != http.StatusConflict {
+			t.Fatalf("stale rev item = %+v, want 409", f)
+		}
+	}
+	if got := len(h.SyncJobs.List(syncjobs.SyncFilter{JobType: syncjobs.SyncJobTypeHygieneApply})); got != jobsBefore+1 {
+		t.Fatalf("expected exactly 1 new hygiene_apply job, got %d (was %d)", got, jobsBefore)
+	}
+	if cur, _ := h.Hygiene.GetOpportunity(oppStale.ID); cur.Status != shared.HygieneStatusPending {
+		t.Fatalf("stale opp mutated: %+v", cur)
+	}
+	if cur, _ := h.Hygiene.GetOpportunity(oppMissingRev.ID); cur.Status != shared.HygieneStatusPending {
+		t.Fatalf("missing-rev opp mutated: %+v", cur)
+	}
+}
+
+// Finding 4 regression (admin layer): orphaned applying opportunities (claimed
+// with no active apply job) can be approved or dismissed cleanly.
+func TestHandleAdminHygiene_OrphanedApplyingCanBeApprovedOrDismissed(t *testing.T) {
+	h, _, _, _ := newHygieneTestHandlers(t)
+
+	orphanApprove, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-orph-1", Summary: "Orphan approve",
+	})
+	_, _ = h.Hygiene.ClaimOpportunityApplying(orphanApprove.ID, orphanApprove.Revision)
+
+	orphanDismiss, _ := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees", Fingerprint: "fp-orph-2", Summary: "Orphan dismiss",
+	})
+	_, _ = h.Hygiene.ClaimOpportunityApplying(orphanDismiss.ID, orphanDismiss.Revision)
+
+	// Approving an orphaned applying row recovers it and queues a fresh apply job.
+	w := httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+orphanApprove.ID+"/approve", approveBody(orphanApprove.Revision)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("approve orphaned applying = %d %s", w.Code, w.Body.String())
+	}
+	rev, jobID, ok := h.Hygiene.GetOpportunityApproval(orphanApprove.ID)
+	if !ok || rev != orphanApprove.Revision || jobID == "" {
+		t.Fatalf("approved orphan metadata = (%q,%q,%v)", rev, jobID, ok)
+	}
+
+	// Dismissing an orphaned applying row recovers it and marks it dismissed.
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+orphanDismiss.ID+"/dismiss", `{}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("dismiss orphaned applying = %d %s", w.Code, w.Body.String())
+	}
+	if cur, _ := h.Hygiene.GetOpportunity(orphanDismiss.ID); cur.Status != shared.HygieneStatusDismissed {
+		t.Fatalf("dismissed orphan = %+v", cur)
+	}
+}
+
+func TestHandleAdminSync_RejectsGenericHygieneApplyEnqueue(t *testing.T) {
+	h, _, _, _ := newHygieneTestHandlers(t)
+	opp, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc-write", Kind: "records", CheckID: "dup-payees",
+		Fingerprint: "fp-sync-bypass", Summary: "Pending opp",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body, _ := json.Marshal(SyncEnqueueRequest{
+		Kind:      "records",
+		JobType:   syncjobs.SyncJobTypeHygieneApply,
+		Service:   "svc-write",
+		EntityKey: "opp:" + opp.ID,
+		Payload:   map[string]any{"opportunity_id": opp.ID, "revision": opp.Revision},
+	})
+	w := httptest.NewRecorder()
+	h.HandleAdminSync(w, hygieneReq(http.MethodPost, "/v1/admin/sync", string(body)))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("POST /v1/admin/sync hygiene_apply = %d, want 400; body=%s", w.Code, w.Body.String())
+	}
+	if got := len(h.SyncJobs.List(syncjobs.SyncFilter{})); got != 0 {
+		t.Fatalf("generic sync enqueue created %d jobs, want 0", got)
 	}
 }
 

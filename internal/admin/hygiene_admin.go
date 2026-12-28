@@ -70,10 +70,12 @@ type HygieneApproveRequest struct {
 }
 
 // HygieneBatchApproveRequest is the JSON body for
-// POST /v1/admin/hygiene/opportunities/approve.
+// POST /v1/admin/hygiene/opportunities/approve. Every ID must have a
+// client-supplied entry in Revisions so a stale review cannot approve a
+// changed proposal.
 type HygieneBatchApproveRequest struct {
 	IDs       []string          `json:"ids"`
-	Revisions map[string]string `json:"revisions,omitempty"`
+	Revisions map[string]string `json:"revisions"`
 }
 
 // HygieneBatchApproveItem reports one item's outcome in a batch approval.
@@ -410,6 +412,9 @@ func (h *Handlers) handleHygieneApproveOpportunity(w http.ResponseWriter, r *htt
 		shared.WriteJSONError(w, http.StatusNotFound, "cleanup opportunity not found")
 		return
 	}
+	if opp.Status == shared.HygieneStatusApplying {
+		h.reconcileOrphanedApplyingOpportunity(&opp)
+	}
 	if opp.Status != shared.HygieneStatusPending && opp.Status != shared.HygieneStatusFailed {
 		shared.WriteJSONError(w, http.StatusConflict, "cleanup opportunity is no longer pending")
 		return
@@ -438,26 +443,17 @@ func (h *Handlers) handleHygieneApproveOpportunity(w http.ResponseWriter, r *htt
 		return
 	}
 
-	target := opp
-	if !req.DryRun {
-		claimed, err := h.Hygiene.ClaimOpportunityApplying(id, revision)
-		if err != nil {
-			h.writeHygieneApplyError(w, err)
-			return
-		}
-		target = claimed
+	var target shared.CleanupOpportunity
+	var job syncjobs.SyncJob
+	var err error
+	if req.DryRun {
+		target = opp
+		job, err = syncjobs.EnqueueHygieneApply(h.SyncJobs, spec.Kind, target, revision, true)
+	} else {
+		target, job, err = syncjobs.ApproveAndEnqueueHygieneApply(h.Hygiene, h.SyncJobs, spec.Kind, opp, revision)
 	}
-
-	job, err := syncjobs.EnqueueHygieneApply(h.SyncJobs, spec.Kind, target, req.DryRun)
 	if err != nil {
-		if !req.DryRun {
-			_, _ = h.Hygiene.RestoreOpportunityPending(id)
-		}
-		if errors.Is(err, syncjobs.ErrSyncQueueDisabled) {
-			shared.WriteJSONError(w, http.StatusServiceUnavailable, err.Error())
-			return
-		}
-		shared.WriteJSONError(w, http.StatusInternalServerError, "failed to enqueue hygiene apply")
+		h.writeHygieneApplyError(w, err)
 		return
 	}
 	if h.SyncWorker != nil {
@@ -516,22 +512,26 @@ func (h *Handlers) handleHygieneBatchApproveOpportunities(w http.ResponseWriter,
 }
 
 func (h *Handlers) approveSingleOpportunityForBatch(r *http.Request, id string, revisions map[string]string) (HygieneBatchApproveItem, int, bool) {
+	var rev string
+	if revisions != nil {
+		rev = strings.TrimSpace(revisions[id])
+	}
+	if rev == "" {
+		return HygieneBatchApproveItem{ID: id, Error: hygiene.ErrRevisionRequired.Error()}, http.StatusBadRequest, false
+	}
+
 	opp, ok := h.Hygiene.GetOpportunity(id)
 	if !ok {
 		return HygieneBatchApproveItem{ID: id, Error: "cleanup opportunity not found"}, http.StatusNotFound, false
 	}
+	if opp.Status == shared.HygieneStatusApplying {
+		h.reconcileOrphanedApplyingOpportunity(&opp)
+	}
 	if opp.Status != shared.HygieneStatusPending && opp.Status != shared.HygieneStatusFailed {
 		return HygieneBatchApproveItem{ID: id, Error: "cleanup opportunity is no longer pending"}, http.StatusConflict, false
 	}
-	rev := opp.Revision
-	if revisions != nil {
-		rev = strings.TrimSpace(revisions[id])
-		if rev == "" {
-			return HygieneBatchApproveItem{ID: id, Error: hygiene.ErrRevisionRequired.Error()}, http.StatusBadRequest, false
-		}
-		if opp.Revision != rev {
-			return HygieneBatchApproveItem{ID: id, Error: hygiene.ErrRevisionMismatch.Error()}, http.StatusConflict, false
-		}
+	if opp.Revision != rev {
+		return HygieneBatchApproveItem{ID: id, Error: hygiene.ErrRevisionMismatch.Error()}, http.StatusConflict, false
 	}
 
 	spec, _, found := connectors.FindHygieneCheck(h.Connectors, opp.Service, opp.CheckID)
@@ -545,19 +545,9 @@ func (h *Handlers) approveSingleOpportunityForBatch(r *http.Request, id string, 
 		return HygieneBatchApproveItem{ID: id, Error: connectors.ErrHygieneReadOnly.Error()}, http.StatusBadRequest, false
 	}
 
-	claimed, err := h.Hygiene.ClaimOpportunityApplying(id, rev)
+	claimed, job, err := syncjobs.ApproveAndEnqueueHygieneApply(h.Hygiene, h.SyncJobs, spec.Kind, opp, rev)
 	if err != nil {
 		code := hygieneApplyErrorStatus(err)
-		return HygieneBatchApproveItem{ID: id, Error: err.Error()}, code, false
-	}
-
-	job, err := syncjobs.EnqueueHygieneApply(h.SyncJobs, spec.Kind, claimed, false)
-	if err != nil {
-		_, _ = h.Hygiene.RestoreOpportunityPending(id)
-		code := http.StatusInternalServerError
-		if errors.Is(err, syncjobs.ErrSyncQueueDisabled) {
-			code = http.StatusServiceUnavailable
-		}
 		return HygieneBatchApproveItem{ID: id, Error: err.Error()}, code, false
 	}
 
@@ -575,6 +565,9 @@ func (h *Handlers) approveSingleOpportunityForBatch(r *http.Request, id string, 
 }
 
 func (h *Handlers) handleHygieneDismissOpportunity(w http.ResponseWriter, r *http.Request, id string) {
+	if opp, ok := h.Hygiene.GetOpportunity(id); ok && opp.Status == shared.HygieneStatusApplying {
+		h.reconcileOrphanedApplyingOpportunity(&opp)
+	}
 	updated, err := h.Hygiene.DismissOpportunity(id)
 	if err != nil {
 		switch {
@@ -593,6 +586,28 @@ func (h *Handlers) handleHygieneDismissOpportunity(w http.ResponseWriter, r *htt
 		"opportunity_id", updated.ID, "service", updated.Service, "check_id", updated.CheckID, "kind", updated.Kind)
 	h.auditAdminAction(r, updated.Service+"/"+updated.CheckID, updated.Kind, "hygiene.opportunity.dismiss")
 	shared.WriteJSON(w, map[string]any{"opportunity": updated})
+}
+
+// reconcileOrphanedApplyingOpportunity restores an opportunity stuck in
+// applying state back to pending when no active hygiene_apply job exists for
+// it, so an interrupted approval never blocks subsequent approve or dismiss
+// actions.
+func (h *Handlers) reconcileOrphanedApplyingOpportunity(opp *shared.CleanupOpportunity) bool {
+	if h == nil || opp == nil || h.Hygiene == nil || !h.Hygiene.Enabled() || opp.Status != shared.HygieneStatusApplying {
+		return false
+	}
+	if h.SyncJobs != nil && h.SyncJobs.Enabled() {
+		approvedRev, approvedJobID, ok := h.Hygiene.GetOpportunityApproval(opp.ID)
+		if ok && syncjobs.HasActiveHygieneApplyJob(h.SyncJobs, *opp, approvedRev, approvedJobID) {
+			return false
+		}
+	}
+	restored, err := h.Hygiene.RestoreOpportunityPending(opp.ID)
+	if err != nil {
+		return false
+	}
+	*opp = restored
+	return true
 }
 
 func (h *Handlers) writeHygieneApplyError(w http.ResponseWriter, err error) {

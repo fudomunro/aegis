@@ -404,6 +404,11 @@ func Run() {
 	}
 	if hygieneStore != nil {
 		defer hygieneStore.Close()
+		if hygieneStore.Enabled() {
+			if recovered, err := syncjobs.ReconcileOrphanedApplying(hygieneStore, syncStore); err == nil && recovered > 0 {
+				slog.Info("recovered orphaned applying cleanup opportunities", "count", recovered)
+			}
+		}
 		slog.Info("hygiene store ready", "path", hygieneStore.Path(), "enabled", hygieneStore.Enabled())
 	}
 

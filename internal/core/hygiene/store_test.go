@@ -979,3 +979,72 @@ func TestStore_RecordOpportunityApplyingError(t *testing.T) {
 		t.Fatalf("nil store = %v, want ErrStoreDisabled", err)
 	}
 }
+
+func TestStore_ApprovalMetadataAndOrphanRecovery(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hygiene.db")
+	s, err := OpenStore(nil, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	opp1, err := s.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc", Kind: "records", CheckID: "dup", Fingerprint: "fp-1", Summary: "One",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opp2, err := s.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "svc", Kind: "records", CheckID: "dup", Fingerprint: "fp-2", Summary: "Two",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Claim both -> approved_revision persisted.
+	if _, err := s.ClaimOpportunityApplying(opp1.ID, opp1.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimOpportunityApplying(opp2.ID, opp2.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetOpportunityApprovedJobID(opp2.ID, "job-22"); err != nil {
+		t.Fatal(err)
+	}
+	rev1, job1, ok1 := s.GetOpportunityApproval(opp1.ID)
+	rev2, job2, ok2 := s.GetOpportunityApproval(opp2.ID)
+	if !ok1 || rev1 != opp1.Revision || job1 != "" {
+		t.Fatalf("opp1 approval = (%q,%q,%v)", rev1, job1, ok1)
+	}
+	if !ok2 || rev2 != opp2.Revision || job2 != "job-22" {
+		t.Fatalf("opp2 approval = (%q,%q,%v)", rev2, job2, ok2)
+	}
+
+	// Close and reopen store to verify durability across restart.
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenStore(nil, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+
+	// RecoverOrphanedApplying keeps opp2 (active job-22) and restores opp1 (no job) to pending.
+	recovered, err := reopened.RecoverOrphanedApplying(func(opp shared.CleanupOpportunity, approvedRev, approvedJobID string) bool {
+		return opp.ID == opp2.ID && approvedRev == opp2.Revision && approvedJobID == "job-22"
+	})
+	if err != nil || recovered != 1 {
+		t.Fatalf("RecoverOrphanedApplying = (%d,%v), want (1,nil)", recovered, err)
+	}
+	cur1, _ := reopened.GetOpportunity(opp1.ID)
+	cur2, _ := reopened.GetOpportunity(opp2.ID)
+	if cur1.Status != shared.HygieneStatusPending || cur2.Status != shared.HygieneStatusApplying {
+		t.Fatalf("after recovery: opp1=%s opp2=%s", cur1.Status, cur2.Status)
+	}
+	if rev, job, _ := reopened.GetOpportunityApproval(opp1.ID); rev != "" || job != "" {
+		t.Fatalf("restored opp1 approval metadata must be cleared: (%q,%q)", rev, job)
+	}
+	if rev, job, _ := reopened.GetOpportunityApproval(opp2.ID); rev != opp2.Revision || job != "job-22" {
+		t.Fatalf("active opp2 approval metadata changed: (%q,%q)", rev, job)
+	}
+}

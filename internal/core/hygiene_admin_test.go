@@ -290,7 +290,7 @@ func TestAdminHygiene_EndToEndQueuedPipelineScheduleCacheMetricsAndAudit(t *test
 		t.Fatalf("dry-run must not change status to applied: %+v", cur)
 	}
 
-	// 7. Batch approve + cancel queued apply restores opportunity to pending + dismiss records audit.
+	// 7. Batch approve requires explicit revisions per ID; cancel queued apply restores pending; dismiss records audit.
 	opp3, _ := srv.hygiene.UpsertOpportunity(shared.CleanupOpportunity{
 		Service: "demo-svc", Kind: "records", CheckID: "dup-items",
 		Fingerprint: "fp-batch-3", Summary: "Batch candidate 3",
@@ -299,7 +299,10 @@ func TestAdminHygiene_EndToEndQueuedPipelineScheduleCacheMetricsAndAudit(t *test
 		Service: "demo-svc", Kind: "records", CheckID: "dup-ro",
 		Fingerprint: "fp-ro-1", Summary: "RO candidate",
 	})
-	batchReq, _ := json.Marshal(admin.HygieneBatchApproveRequest{IDs: []string{opp3.ID, oppRO.ID}})
+	batchReq, _ := json.Marshal(admin.HygieneBatchApproveRequest{
+		IDs:       []string{opp3.ID, oppRO.ID},
+		Revisions: map[string]string{opp3.ID: opp3.Revision, oppRO.ID: oppRO.Revision},
+	})
 	w = httptest.NewRecorder()
 	dispatchAdmin(srv, w, adminRequest(http.MethodPost, "/v1/admin/hygiene/opportunities/approve", "admin-key", string(batchReq)))
 	if w.Code != http.StatusOK {
@@ -550,5 +553,124 @@ func TestAdminHygiene_ApproveSurvivorSwapReturns409ZeroProviderWrites(t *testing
 	drainSyncWorker(srv)
 	if len(conn.applied) != 1 || conn.applied[0].ActionPayload["keeper_id"] != "r2" {
 		t.Fatalf("fresh approve applied=%+v", conn.applied)
+	}
+}
+
+// Finding 1 regression (hub routes): POST /v1/admin/sync must reject
+// hygiene_apply and create no job.
+func TestAdminSync_RejectsGenericHygieneApplyEnqueue(t *testing.T) {
+	srv, hygStore, _, conn := hygieneHubServer(t, true)
+	opp, err := hygStore.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "demo-svc", Kind: "records", CheckID: "dup-items",
+		Fingerprint: "fp-generic-bypass", Summary: "Unapproved candidate",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body, _ := json.Marshal(admin.SyncEnqueueRequest{
+		Kind:      "records",
+		JobType:   syncjobs.SyncJobTypeHygieneApply,
+		Service:   "demo-svc",
+		EntityKey: "opp:" + opp.ID,
+		Payload:   map[string]any{"opportunity_id": opp.ID},
+	})
+	w := httptest.NewRecorder()
+	dispatchAdmin(srv, w, adminRequest(http.MethodPost, "/v1/admin/sync", "admin-key", string(body)))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("generic POST /v1/admin/sync hygiene_apply = %d, want 400; body=%s", w.Code, w.Body.String())
+	}
+	if got := len(srv.syncJobs.List(syncjobs.SyncFilter{})); got != 0 {
+		t.Fatalf("generic POST /v1/admin/sync created %d jobs, want 0", got)
+	}
+	if conn.applied != nil {
+		t.Fatalf("generic POST /v1/admin/sync applied upstream: %+v", conn.applied)
+	}
+	if cur, _ := hygStore.GetOpportunity(opp.ID); cur.Status != shared.HygieneStatusPending {
+		t.Fatalf("opportunity status mutated: %+v", cur)
+	}
+}
+
+// Finding 2 & 4 regression (hub routes): batch approve requires per-ID
+// revisions, and reopening after an interrupted approval recovers on BOTH
+// shared-DB and separate-DB layouts.
+func TestAdminHygiene_BatchRevisionRequiredAndReopenRecoveryBothPaths(t *testing.T) {
+	srv, hygStore, _, _ := hygieneHubServer(t, true)
+	opp, _ := hygStore.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "demo-svc", Kind: "records", CheckID: "dup-items",
+		Fingerprint: "fp-hub-batch", Summary: "Hub batch opp",
+	})
+
+	// IDs-only 1-item batch must NOT queue.
+	w := httptest.NewRecorder()
+	dispatchAdmin(srv, w, adminRequest(http.MethodPost, "/v1/admin/hygiene/opportunities/approve", "admin-key", `{"ids":["`+opp.ID+`"]}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("IDs-only batch = %d body=%s", w.Code, w.Body.String())
+	}
+	if len(srv.syncJobs.List(syncjobs.SyncFilter{})) != 0 {
+		t.Fatal("IDs-only batch must not enqueue jobs")
+	}
+
+	// Finding 4 Path 1: shared DB interrupted approval -> reopen -> ReconcileOrphanedApplying -> admin can approve.
+	if _, err := hygStore.ClaimOpportunityApplying(opp.ID, opp.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if recovered, err := syncjobs.ReconcileOrphanedApplying(srv.hygiene, srv.syncJobs); err != nil || recovered != 1 {
+		t.Fatalf("shared-db recovery = (%d,%v), want (1,nil)", recovered, err)
+	}
+	appReq, _ := json.Marshal(admin.HygieneApproveRequest{Revision: opp.Revision})
+	w = httptest.NewRecorder()
+	dispatchAdmin(srv, w, adminRequest(http.MethodPost, "/v1/admin/hygiene/opportunities/"+opp.ID+"/approve", "admin-key", string(appReq)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("approve after shared-db reopen recovery = %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Finding 4 Path 2: separate DBs interrupted approval -> reopen -> ReconcileOrphanedApplying -> admin can dismiss.
+	dir := t.TempDir()
+	hygPath := filepath.Join(dir, "hygiene.db")
+	jobPath := filepath.Join(dir, "sync_jobs.db")
+	hSep, err := hygiene.OpenStore(nil, hygPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jSep, err := syncjobs.OpenJobStore(nil, jobPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sepOpp, _ := hSep.UpsertOpportunity(shared.CleanupOpportunity{
+		Service: "demo-svc", Kind: "records", CheckID: "dup-items",
+		Fingerprint: "fp-sep-hub", Summary: "Separate DB opp",
+	})
+	// Simulate interrupted approval commit in hygiene.db before job insert in sync_jobs.db.
+	if _, err := hSep.ClaimOpportunityApplying(sepOpp.ID, sepOpp.Revision); err != nil {
+		t.Fatal(err)
+	}
+	_ = jSep.Close()
+	_ = hSep.Close()
+
+	hSep2, err := hygiene.OpenStore(nil, hygPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hSep2.Close()
+	jSep2, err := syncjobs.OpenJobStore(nil, jobPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jSep2.Close()
+
+	srvSep := adminSplitServer(t)
+	srvSep.config.EnsureService(Service{ID: "demo-svc", Name: "Demo Service", Action: "inject"})
+	srvSep.hygiene = hSep2
+	srvSep.syncJobs = jSep2
+	srvSep.syncRunners = newSyncRunnerRegistry(srvSep)
+	// Before explicit startup recovery, admin /dismiss also recovers orphaned applying row cleanly!
+	w = httptest.NewRecorder()
+	dispatchAdmin(srvSep, w, adminRequest(http.MethodPost, "/v1/admin/hygiene/opportunities/"+sepOpp.ID+"/dismiss", "admin-key", `{}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("dismiss after separate-db reopen = %d body=%s", w.Code, w.Body.String())
+	}
+	if cur, _ := hSep2.GetOpportunity(sepOpp.ID); cur.Status != shared.HygieneStatusDismissed {
+		t.Fatalf("separate-db opp after dismiss = %+v", cur)
 	}
 }

@@ -156,11 +156,14 @@ opportunities (`cleanup_opportunities`) are stored in SQLite, co-located with
   caller to echo the `revision` returned when the opportunity was reviewed
   (`POST /v1/admin/hygiene/opportunities/{id}/approve` with
   `{"revision": "..."}`). The store verifies and claims the row atomically
-  against that revision so a concurrent re-run cannot swap the proposed fix
-  between review and execution; mismatches answer `409 Conflict` with zero
-  upstream writes. Batch approval (`POST /v1/admin/hygiene/opportunities/approve`)
-  applies the same per-item validation (and validates supplied `revisions` when
-  provided).
+  against that revision and persists `approved_revision` on the row; every
+  worker step verifies that the stored proposal still matches the pinned
+  `approved_revision` so a worker can only execute the exact proposal the admin
+  reviewed. Mismatches answer `409 Conflict` with zero upstream writes. Batch
+  approval (`POST /v1/admin/hygiene/opportunities/approve`) requires a
+  client-supplied revision for every ID in `{"ids":[...],"revisions":{...}}`
+  and applies the same per-item validation (missing revisions answer `400`,
+  stale revisions answer `409`).
 
 ---
 
@@ -177,26 +180,40 @@ long multi-step operations never tie up HTTP request lifetimes:
     `opportunities_cleared`), and updates `last_run_at`, `last_error`, and
     `last_job_id`.
   - `hygiene_apply` — executes one admin-approved cleanup opportunity against
-    its upstream connector.
+    its upstream connector. Reserved strictly for the dedicated admin approval
+    flow: generic `POST /v1/admin/sync` and unapproved `JobStore.Enqueue` calls
+    reject `hygiene_apply` (`400` / `ErrSyncApprovalRequired`), and the worker
+    never auto-claims unapproved `pending` rows.
   Both runners are registered kind-agnostically in `Runners.Register` and stay
   provider-free. They participate automatically in per-service and global pause
   (`POST /v1/admin/sync/pause`), job rollups (`GET /v1/admin/sync`),
   Prometheus sync metrics (with bounded labels — never `check_id` or
   `opportunity_id`), and cancellation (`POST /v1/admin/sync/{id}/cancel`,
-  which restores an in-progress apply opportunity back to `pending`).
-- **Error handling, retries, and chained steps.** `hygiene_check` and
-  `hygiene_apply` classify network, 5xx, and 429 errors (honoring `Retry-After`
-  surfaced via `SyncRetryAfter` or `HygieneRetryAfter`) as retryable, while
-  unauthorized, unknown service/check, blocked service, and unsupported
-  connector errors park terminally. On retryable apply failures, the
-  opportunity stays `applying` with a redacted error summary until either a
-  retry succeeds or attempts exhaust and transition it to `failed`. Multi-step
-  apply chains persist their continuation cursor and accumulated modified IDs in
-  the job payload so long runs resume cleanly across restarts. With
-  `dry_run: true`, `hygiene_apply` validates the plan (calling `DryRunHygiene`
-  when implemented, or validating locally without calling `ApplyHygiene`)
-  without mutating upstream data, changing opportunity status to `applied`, or
-  invalidating caches.
+  which durably cancels the job and restores an in-progress apply opportunity
+  back to `pending`).
+- **Approval atomicity, orphan recovery, retries, and chained steps.** When
+  the hygiene store and sync queue share one SQLite database, claiming an
+  opportunity as `applying` and enqueuing its `hygiene_apply` job commit in a
+  single transaction so a crash or error cannot strand an opportunity. On
+  startup/reopen (and on admin `/approve` or `/dismiss`), any orphaned
+  `applying` row without a live job is recovered back to `pending`. Worker
+  shutdown (`Stop`) and lease loss keep `status=applying` and the pinned
+  `approved_revision` intact (returning the job cleanly to `queued` without
+  burning an attempt) so a subsequent scan cannot alter what a retry executes.
+  `hygiene_check` and `hygiene_apply` classify network, 5xx, and 429 errors
+  (honoring `Retry-After` surfaced via `SyncRetryAfter` or
+  `HygieneRetryAfter`) as retryable, while unauthorized, unknown service/check,
+  blocked service, and unsupported connector errors park terminally. On
+  retryable apply failures, the opportunity stays `applying` with a redacted
+  error summary until either a retry succeeds or attempts exhaust and
+  transition it to `failed`. Multi-step apply chains persist their pinned
+  `approved_revision`, continuation cursor, and accumulated modified IDs in the
+  job payload so long runs resume cleanly across restarts. With `dry_run: true`,
+  `hygiene_apply` validates the plan (calling `DryRunHygiene` when implemented,
+  or validating locally without calling `ApplyHygiene`) without mutating
+  upstream data, changing opportunity status to `applied`, or invalidating
+  caches, and redacts connector dry-run errors before persisting or logging
+  them.
 - **Recurring schedules.** Enabling a hygiene check with `every_seconds > 0` in
   `PUT /v1/admin/hygiene/checks/{service}/{check_id}` upserts an enabled
   `hygiene_check` schedule row in `sync_schedules` keyed on
@@ -250,6 +267,6 @@ listener (see [`api.md`](api.md)):
 | `/v1/admin/hygiene/checks/{service}/{check_id}` | `PUT` | Enable/disable a check, update validated rules/cadence, and arm or disarm its recurring schedule |
 | `/v1/admin/hygiene/checks/{service}/{check_id}/run` | `POST` | Enqueue an idempotent `hygiene_check` job and return the job record (`503` when the sync queue is disabled) |
 | `/v1/admin/hygiene/opportunities` | `GET` | List cleanup opportunities (`?service=&kind=&check_id=&status=`) |
-| `/v1/admin/hygiene/opportunities/approve` | `POST` | Batch approve (`{"ids":[...]}`, optional `revisions`) — validates each item and queues one `hygiene_apply` job per approved opportunity |
+| `/v1/admin/hygiene/opportunities/approve` | `POST` | Batch approve (`{"ids":[...],"revisions":{...}}`) — requires a client-supplied reviewed revision per ID, validates each item, and queues one `hygiene_apply` job per approved opportunity |
 | `/v1/admin/hygiene/opportunities/{id}/approve` | `POST` | Approve a reviewed cleanup opportunity (`{"revision":"..."}`, optional `dry_run: true`), transition status to `applying`, and enqueue an idempotent `hygiene_apply` job (`400` for read-only checks, `409` on revision mismatch, `503` when the sync queue is disabled) |
 | `/v1/admin/hygiene/opportunities/{id}/dismiss` | `POST` | Dismiss a pending or failed cleanup opportunity and record an audit entry |

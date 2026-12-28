@@ -452,6 +452,18 @@ func (w *SyncWorker) runJob(ctx context.Context, job SyncJob) {
 	step, err := w.safeRun(stepCtx, runner, job)
 	elapsed := time.Since(start)
 
+	if err != nil && ctx.Err() != nil && w.store != nil && w.store.Enabled() {
+		// Worker pool is shutting down (Stop): return the job cleanly to
+		// queued without burning a retry attempt or overwriting payload/error.
+		if _, rerr := w.store.ReleaseOnShutdown(job); errors.Is(rerr, ErrSyncJobLost) {
+			w.logger.Info("sync step released on shutdown (job no longer owned)",
+				"job_id", job.ID, "kind", job.Kind, "job_type", job.JobType)
+		} else if rerr != nil {
+			w.logger.Warn("sync release on shutdown failed", "job_id", job.ID, "error", rerr)
+		}
+		return
+	}
+
 	if err == nil {
 		next, cerr := w.store.Complete(job, step)
 		switch {
