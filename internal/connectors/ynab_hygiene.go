@@ -64,10 +64,11 @@ func (c *YNABConnector) HygieneChecks() []shared.HygieneCheckSpec {
 			ID:                  YNABDuplicatePayeesCheckID,
 			Service:             YNABServiceID,
 			Kind:                ynabTransactionsKindID,
-			Label:               "YNAB duplicate-payee hygiene check",
-			Description:         "Detect duplicate payees with similar names inside each YNAB plan so you can review and merge them in YNAB while leaving transfer and system payees untouched.",
-			CanApply:            true,
-			DefaultEverySeconds: 0,
+			Label:                  "YNAB duplicate-payee hygiene check",
+			Description:            "Detect duplicate payees with similar names inside each YNAB plan so you can review and merge them in YNAB while leaving transfer and system payees untouched.",
+			CanApply:               true,
+			SupportsCanonicalRename: true,
+			DefaultEverySeconds:    0,
 			Rules: []shared.HygieneRuleField{
 				{
 					Key:         "strip_bank_prefixes",
@@ -833,8 +834,8 @@ func buildYNABDuplicatePayeeOpportunity(plan ynabBudget, group kinds.DedupeGroup
 		Detail: fmt.Sprintf("proposed canonical · %s", formatYNABTxCount(canonTx)),
 		URL:    ynabPayeeAppURL(plan.ID, canonical.ID),
 		Extra: map[string]any{
-			"role":         "canonical",
-			"transactions": canonTx,
+			shared.HygieneCanonicalRoleKey: shared.HygieneCanonicalRoleValue,
+			"transactions":                  canonTx,
 		},
 	})
 
@@ -883,14 +884,15 @@ func buildYNABDuplicatePayeeOpportunity(plan ynabBudget, group kinds.DedupeGroup
 		len(group.Items), planLabel, group.MatchBasis, strings.Join(breakdownParts, ", "), canonical.Name, canonRationale)
 
 	payload := map[string]any{
-		"plan_id":              plan.ID,
-		"canonical_payee_id":   canonical.ID,
-		"canonical_payee_name": canonical.Name,
-		"duplicate_payee_ids":  dupIDs,
+		"plan_id":               plan.ID,
+		"canonical_payee_id":    canonical.ID,
+		"canonical_payee_name":  canonical.Name,
+		"canonical_name":        canonical.Name,
+		"duplicate_payee_ids":   dupIDs,
 		"duplicate_payee_names": dupNames,
-		"duplicate_count":      len(dupIDs),
-		"total_transactions":   totalTx,
-		"match_basis":          group.MatchBasis,
+		"duplicate_count":       len(dupIDs),
+		"total_transactions":    totalTx,
+		"match_basis":           group.MatchBasis,
 	}
 	if planName := strings.TrimSpace(plan.Name); planName != "" {
 		payload["plan_name"] = planName

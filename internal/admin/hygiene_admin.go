@@ -38,10 +38,11 @@ type HygieneCheckView struct {
 	CheckID             string                     `json:"check_id"`
 	Kind                string                     `json:"kind"`
 	KindLabel           string                     `json:"kind_label,omitempty"`
-	Label               string                     `json:"label"`
-	Description         string                     `json:"description,omitempty"`
-	CanApply            bool                       `json:"can_apply"`
-	Rules               []shared.HygieneRuleField `json:"rules,omitempty"`
+	Label                   string                     `json:"label"`
+	Description             string                     `json:"description,omitempty"`
+	CanApply                bool                       `json:"can_apply"`
+	SupportsCanonicalRename bool                       `json:"supports_canonical_rename,omitempty"`
+	Rules                   []shared.HygieneRuleField `json:"rules,omitempty"`
 	DefaultEverySeconds int                        `json:"default_every_seconds,omitempty"`
 	Enabled             bool                       `json:"enabled"`
 	RuleValues          map[string]any             `json:"rule_values,omitempty"`
@@ -62,11 +63,14 @@ type HygieneOpportunityView struct {
 	ServiceName        string          `json:"service_name,omitempty"`
 	KindLabel          string          `json:"kind_label,omitempty"`
 	CheckLabel         string          `json:"check_label,omitempty"`
-	CanApply           bool            `json:"can_apply"`
-	ReadOnly           bool            `json:"read_only"`
-	SupportsDryRun     bool            `json:"supports_dry_run,omitempty"`
-	HasConnectorDryRun bool            `json:"has_connector_dry_run,omitempty"`
-	ApplyJobState      string          `json:"apply_job_state,omitempty"`
+	CanApply                bool            `json:"can_apply"`
+	ReadOnly                bool            `json:"read_only"`
+	SupportsDryRun          bool            `json:"supports_dry_run,omitempty"`
+	HasConnectorDryRun      bool            `json:"has_connector_dry_run,omitempty"`
+	SupportsCanonicalRename bool            `json:"supports_canonical_rename,omitempty"`
+	DefaultCanonicalName    string          `json:"default_canonical_name,omitempty"`
+	CustomCanonicalName     string          `json:"custom_canonical_name,omitempty"`
+	ApplyJobState           string          `json:"apply_job_state,omitempty"`
 	ApplyJobID         string          `json:"apply_job_id,omitempty"`
 	ApplyProgress      json.RawMessage `json:"apply_progress,omitempty"`
 	DryRunState        string          `json:"dry_run_state,omitempty"`
@@ -100,10 +104,12 @@ type HygieneApproveRequest struct {
 // HygieneBatchApproveRequest is the JSON body for
 // POST /v1/admin/hygiene/opportunities/approve. Every ID must have a
 // client-supplied entry in Revisions so a stale review cannot approve a
-// changed proposal.
+// changed proposal. CanonicalNames optionally maps opportunity IDs to custom
+// clean display names for the surviving item.
 type HygieneBatchApproveRequest struct {
-	IDs       []string          `json:"ids"`
-	Revisions map[string]string `json:"revisions"`
+	IDs            []string          `json:"ids"`
+	Revisions      map[string]string `json:"revisions"`
+	CanonicalNames map[string]string `json:"canonical_names,omitempty"`
 }
 
 // HygieneBatchApproveItem reports one item's outcome in a batch approval.
@@ -575,7 +581,7 @@ func (h *Handlers) handleHygieneBatchApproveOpportunities(w http.ResponseWriter,
 		Failed:   make([]HygieneBatchApproveItem, 0),
 	}
 	for _, id := range ids {
-		item, statusCode, ok := h.approveSingleOpportunityForBatch(r, id, req.Revisions)
+		item, statusCode, ok := h.approveSingleOpportunityForBatch(r, id, req.Revisions, req.CanonicalNames)
 		if ok {
 			result.Approved = append(result.Approved, item)
 		} else {
@@ -589,13 +595,20 @@ func (h *Handlers) handleHygieneBatchApproveOpportunities(w http.ResponseWriter,
 	shared.WriteJSON(w, result)
 }
 
-func (h *Handlers) approveSingleOpportunityForBatch(r *http.Request, id string, revisions map[string]string) (HygieneBatchApproveItem, int, bool) {
+func (h *Handlers) approveSingleOpportunityForBatch(r *http.Request, id string, revisions map[string]string, canonicalNames map[string]string) (HygieneBatchApproveItem, int, bool) {
 	var rev string
 	if revisions != nil {
 		rev = strings.TrimSpace(revisions[id])
 	}
 	if rev == "" {
 		return HygieneBatchApproveItem{ID: id, Error: hygiene.ErrRevisionRequired.Error()}, http.StatusBadRequest, false
+	}
+	var canonicalName string
+	if canonicalNames != nil {
+		canonicalName = strings.TrimSpace(canonicalNames[id])
+		if len(canonicalName) > shared.MaxHygieneCanonicalNameLen {
+			return HygieneBatchApproveItem{ID: id, Error: "canonical_name is too long"}, http.StatusBadRequest, false
+		}
 	}
 
 	opp, ok := h.Hygiene.GetOpportunity(id)
@@ -623,7 +636,19 @@ func (h *Handlers) approveSingleOpportunityForBatch(r *http.Request, id string, 
 		return HygieneBatchApproveItem{ID: id, Error: connectors.ErrHygieneReadOnly.Error()}, http.StatusBadRequest, false
 	}
 
-	claimed, job, err := syncjobs.ApproveAndEnqueueHygieneApply(h.Hygiene, h.SyncJobs, spec.Kind, opp, rev)
+	var claimed shared.CleanupOpportunity
+	var job syncjobs.SyncJob
+	var err error
+	if canonicalName != "" {
+		updatedPayload := shared.CloneHygieneMap(opp.ActionPayload)
+		if updatedPayload == nil {
+			updatedPayload = map[string]any{}
+		}
+		updatedPayload[shared.HygieneCanonicalDisplayNameKey] = canonicalName
+		claimed, job, err = syncjobs.ApproveAndEnqueueHygieneApplyWithPayload(h.Hygiene, h.SyncJobs, spec.Kind, opp, rev, updatedPayload)
+	} else {
+		claimed, job, err = syncjobs.ApproveAndEnqueueHygieneApply(h.Hygiene, h.SyncJobs, spec.Kind, opp, rev)
+	}
 	if err != nil {
 		code := hygieneApplyErrorStatus(err)
 		return HygieneBatchApproveItem{ID: id, Error: err.Error()}, code, false
@@ -731,10 +756,11 @@ func (h *Handlers) buildHygieneCheckView(spec shared.HygieneCheckSpec, cfg share
 		CheckID:             spec.ID,
 		Kind:                spec.Kind,
 		KindLabel:           h.kindDisplayLabel(spec.Kind),
-		Label:               spec.Label,
-		Description:         spec.Description,
-		CanApply:            spec.CanApply,
-		Rules:               spec.Rules,
+		Label:                   spec.Label,
+		Description:             spec.Description,
+		CanApply:                spec.CanApply,
+		SupportsCanonicalRename: spec.SupportsCanonicalRename,
+		Rules:                   spec.Rules,
 		DefaultEverySeconds: spec.DefaultEverySeconds,
 		Enabled:             cfg.Enabled,
 		RuleValues:          shared.CloneHygieneMap(cfg.Rules),
@@ -772,6 +798,10 @@ func (h *Handlers) buildHygieneOpportunityView(opp shared.CleanupOpportunity, qu
 		view.CanApply = spec.CanApply && !h.isServiceBlocked(opp.Service)
 		view.ReadOnly = !view.CanApply
 		view.SupportsDryRun = view.CanApply && queueEnabled
+		view.SupportsCanonicalRename = view.CanApply && spec.SupportsCanonicalRename
+		if view.SupportsCanonicalRename {
+			view.DefaultCanonicalName, view.CustomCanonicalName = shared.HygieneOpportunityCanonicalNames(opp)
+		}
 		if _, ok := provider.(connectors.HygieneDryRunner); ok {
 			view.HasConnectorDryRun = true
 		}

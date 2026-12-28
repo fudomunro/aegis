@@ -571,6 +571,22 @@
     font-size: 0.86rem; line-height: 1.45;
   }
   .hygiene-confirm-box h4 { font-size: 0.9rem; color: var(--text); margin-bottom: 0.35rem; }
+  .hyg-canonical-summary {
+    margin: 0.35rem 0 0.5rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.55rem;
+    font-size: 0.84rem; color: var(--text);
+  }
+  .hyg-canonical-field { display: flex; flex-direction: column; gap: 0.25rem; }
+  .hyg-canonical-field label { font-size: 0.82rem; font-weight: 600; color: var(--text); }
+  .hyg-canonical-input-row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+  .hyg-canonical-input-row input[type="text"] {
+    flex: 1; min-width: 200px; padding: 0.42rem 0.6rem; border-radius: 6px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 0.86rem;
+  }
+  .hyg-canonical-input-row input[type="text"]:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 1px;
+  }
+  .hyg-canonical-input-row .btn { padding: 0.38rem 0.65rem; font-size: 0.82rem; flex-shrink: 0; }
+  .hyg-canonical-err { color: var(--red); font-size: 0.8rem; margin-top: 0.2rem; }
   .hygiene-opp-card { padding: 1rem 1.15rem; margin-bottom: 0.75rem; }
   .hygiene-opp-header {
     display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.55rem;
@@ -4897,7 +4913,11 @@ function selectTab(name, opts) {
   const hygieneSelectedIds = new Set();
   const hygieneFormDrafts = {};
   const hygieneCheckNotices = {};
+  const hygieneCanonicalNameDrafts = {};
+  const hygieneCanonicalNameBeforeEdit = {};
+  const hygieneCanonicalNameErrors = {};
   let hygieneConfirmApproveId = "";
+  let hygieneRenameEditorId = "";
   let hygieneBatchConfirmMode = "";
   let hygieneFeedback = null;
   const hygienePendingCheckRuns = new Set();
@@ -4961,6 +4981,110 @@ function selectTab(name, opts) {
     if (!opp) return false;
     if (opp.can_apply !== undefined) return !!opp.can_apply;
     return !opp.read_only;
+  }
+
+  function hygCanRenameCanonical(opp) {
+    return !!(opp && opp.supports_canonical_rename && hygCanApplyOpp(opp));
+  }
+
+  function hygDefaultCanonicalName(opp) {
+    return (opp && typeof opp.default_canonical_name === "string") ? opp.default_canonical_name : "";
+  }
+
+  function hygServerCustomCanonicalName(opp) {
+    return (opp && typeof opp.custom_canonical_name === "string") ? opp.custom_canonical_name : "";
+  }
+
+  function hygCanonicalInputValue(opp) {
+    if (!opp || !opp.id) return "";
+    if (Object.prototype.hasOwnProperty.call(hygieneCanonicalNameDrafts, opp.id)) {
+      return hygieneCanonicalNameDrafts[opp.id];
+    }
+    const srvCustom = hygServerCustomCanonicalName(opp);
+    if (srvCustom) return srvCustom;
+    return hygDefaultCanonicalName(opp);
+  }
+
+  function hygHasCustomCanonicalName(opp) {
+    if (!opp || !opp.id) return false;
+    const def = hygDefaultCanonicalName(opp);
+    if (Object.prototype.hasOwnProperty.call(hygieneCanonicalNameDrafts, opp.id)) {
+      return String(hygieneCanonicalNameDrafts[opp.id] || "").trim() !== def;
+    }
+    const srvCustom = hygServerCustomCanonicalName(opp);
+    return !!(srvCustom && srvCustom !== def);
+  }
+
+  function hygValidateCanonicalNameDraft(opp) {
+    if (!hygCanRenameCanonical(opp)) return { ok: true, customName: "" };
+    const def = hygDefaultCanonicalName(opp);
+    const hasDraft = Object.prototype.hasOwnProperty.call(hygieneCanonicalNameDrafts, opp.id);
+    const trimmed = String(hygCanonicalInputValue(opp) || "").trim();
+    if (hasDraft && !trimmed && def) {
+      return { ok: false, error: 'Canonical display name cannot be blank — click Reset to keep "' + def + '".' };
+    }
+    if (trimmed.length > 200) {
+      return { ok: false, error: "Canonical display name must be 200 characters or fewer." };
+    }
+    const customName = (trimmed && trimmed !== def) ? trimmed : "";
+    return { ok: true, customName: customName };
+  }
+
+  function hygCanonicalPreviewState(opp) {
+    const def = hygDefaultCanonicalName(opp);
+    const trimmed = String(hygCanonicalInputValue(opp) || "").trim();
+    if (!trimmed && def) {
+      return {
+        text: 'Canonical display name cannot be blank — click Reset to keep "' + def + '".',
+        isError: true,
+        canReset: true,
+      };
+    }
+    if (trimmed.length > 200) {
+      return {
+        text: "Canonical display name must be 200 characters or fewer.",
+        isError: true,
+        canReset: true,
+      };
+    }
+    if (trimmed && trimmed !== def) {
+      return {
+        text: def
+          ? 'Will rename surviving display name from "' + def + '" to "' + trimmed + '".'
+          : 'Will rename surviving display name to "' + trimmed + '".',
+        isError: false,
+        canReset: true,
+      };
+    }
+    return {
+      text: def
+        ? 'Keeping current display name "' + def + '". Edit above to rename during cleanup.'
+        : "Leave blank to keep the current display name, or enter a new one to rename during cleanup.",
+      isError: false,
+      canReset: false,
+    };
+  }
+
+  function hygCanonicalInputHTML(opp, idPrefix) {
+    const def = hygDefaultCanonicalName(opp);
+    const val = hygCanonicalInputValue(opp);
+    const prev = hygCanonicalPreviewState(opp);
+    const errMsg = hygieneCanonicalNameErrors[opp.id] || "";
+    const inputId = "hyg-cname-" + idPrefix + "-" + opp.id;
+    return (
+      '<div class="hyg-canonical-field">' +
+      '<label for="' + escapeHtml(inputId) + '">Canonical display name</label>' +
+      '<div class="hyg-canonical-input-row">' +
+      '<input type="text" id="' + escapeHtml(inputId) + '" data-hyg-canonical-name="' + escapeHtml(opp.id) + '" maxlength="200"' +
+      (def ? ' placeholder="' + escapeHtml(def) + '"' : ' placeholder="Leave unchanged to keep current name"') +
+      ' value="' + escapeHtml(val) + '">' +
+      '<button type="button" class="btn" data-hyg-canonical-reset="' + escapeHtml(opp.id) + '"' +
+      (prev.canReset ? "" : " hidden") + '>Reset</button>' +
+      "</div>" +
+      '<div class="' + (prev.isError || errMsg ? "hyg-canonical-err" : "meta") + '" data-hyg-canonical-preview="' + escapeHtml(opp.id) + '">' +
+      escapeHtml(errMsg || prev.text) + "</div>" +
+      "</div>"
+    );
   }
 
   function hygServiceLabel(serviceId) {
@@ -5619,6 +5743,29 @@ function selectTab(name, opts) {
         "</strong> " + escapeHtml(opp.action_label) + "</div>"
       : "";
 
+    let canonicalSummaryHtml = "";
+    if (actionable && hygCanRenameCanonical(opp) && hygHasCustomCanonicalName(opp)) {
+      const effName = String(hygCanonicalInputValue(opp) || "").trim();
+      const defName = hygDefaultCanonicalName(opp);
+      canonicalSummaryHtml =
+        '<div class="hyg-canonical-summary" data-hyg-canonical-summary="' + escapeHtml(opp.id) + '">' +
+        '<span class="badge badge-blue">Custom canonical name</span>' +
+        (effName
+          ? '<span>Rename surviving item to <strong>' + escapeHtml(effName) + "</strong>" +
+            (defName ? ' (currently "' + escapeHtml(defName) + '")' : "") + "</span>"
+          : '<span class="hyg-canonical-err">Canonical display name is blank</span>') +
+        "</div>";
+    } else if (!actionable) {
+      const srvCustom = hygServerCustomCanonicalName(opp);
+      const srvDefault = hygDefaultCanonicalName(opp);
+      if (srvCustom && srvCustom !== srvDefault) {
+        canonicalSummaryHtml =
+          '<div class="hyg-canonical-summary">' +
+          '<span>Canonical display name: <strong>' + escapeHtml(srvCustom) + "</strong>" +
+          (srvDefault ? ' (was "' + escapeHtml(srvDefault) + '")' : "") + "</span></div>";
+      }
+    }
+
     const errHtml = opp.error
       ? '<div class="error-box" style="margin-top:0.5rem; padding:0.45rem 0.65rem; font-size:0.83rem">Error: ' + escapeHtml(opp.error) + "</div>"
       : "";
@@ -5639,6 +5786,12 @@ function selectTab(name, opts) {
           '<button type="button" class="btn btn-primary" data-hyg-opp-approve="' + escapeHtml(opp.id) + '"' +
           (hygieneSyncQueueEnabled ? "" : " disabled") + ' title="' + escapeHtml(approveTitle) + '">Approve</button>'
         );
+        if (hygCanRenameCanonical(opp) && hygieneRenameEditorId !== opp.id && hygieneConfirmApproveId !== opp.id) {
+          btns.push(
+            '<button type="button" class="btn" data-hyg-opp-edit-canonical="' + escapeHtml(opp.id) + '"' +
+            (!hygieneSyncQueueEnabled ? " disabled" : "") + '>Edit canonical name</button>'
+          );
+        }
         btns.push(
           '<button type="button" class="btn" data-hyg-opp-dry-run="' + escapeHtml(opp.id) + '"' +
           (hygieneSyncQueueEnabled ? "" : " disabled") + ' title="' + escapeHtml(dryTitle) + '">Dry run</button>'
@@ -5668,9 +5821,27 @@ function selectTab(name, opts) {
           '<div class="meta" style="margin-top:0.25rem">This will queue an upstream change on ' + escapeHtml(svcName) +
           (items.length ? " affecting " + items.length + (items.length === 1 ? " item" : " items") : "") +
           ".</div>" +
+          (hygCanRenameCanonical(opp) ? hygCanonicalInputHTML(opp, "confirm") : "") +
           '<div class="actions" style="margin-top:0.55rem">' +
           '<button type="button" class="btn btn-primary" data-hyg-opp-confirm-approve="' + escapeHtml(opp.id) + '">Confirm approve</button>' +
+          (hygCanRenameCanonical(opp)
+            ? '<button type="button" class="btn" data-hyg-opp-dry-run="' + escapeHtml(opp.id) + '"' +
+              (hygieneSyncQueueEnabled ? "" : " disabled") + '>Dry run</button>'
+            : "") +
           '<button type="button" class="btn" data-hyg-opp-cancel-confirm="' + escapeHtml(opp.id) + '">Cancel</button>' +
+          "</div></div>";
+      } else if (hygieneRenameEditorId === opp.id && hygCanRenameCanonical(opp)) {
+        confirmHtml =
+          '<div class="hygiene-confirm-box" data-hyg-rename-box="' + escapeHtml(opp.id) + '">' +
+          "<h4>Edit canonical display name</h4>" +
+          hygCanonicalInputHTML(opp, "edit") +
+          '<div class="actions" style="margin-top:0.55rem">' +
+          '<button type="button" class="btn btn-primary" data-hyg-canonical-done="' + escapeHtml(opp.id) + '">Save name</button>' +
+          '<button type="button" class="btn" data-hyg-opp-approve="' + escapeHtml(opp.id) + '"' +
+          (hygieneSyncQueueEnabled ? "" : " disabled") + '>Approve…</button>' +
+          '<button type="button" class="btn" data-hyg-opp-dry-run="' + escapeHtml(opp.id) + '"' +
+          (hygieneSyncQueueEnabled ? "" : " disabled") + '>Dry run</button>' +
+          '<button type="button" class="btn" data-hyg-canonical-cancel="' + escapeHtml(opp.id) + '">Cancel</button>' +
           "</div></div>";
       }
 
@@ -5694,6 +5865,7 @@ function selectTab(name, opts) {
       (opp.reason ? '<div class="hygiene-opp-reason"><strong>Evidence:</strong> ' + escapeHtml(opp.reason) + "</div>" : "") +
       itemsHtml +
       actionText +
+      canonicalSummaryHtml +
       errHtml +
       hygApplyStatusStripHTML(opp) +
       hygDryRunBoxHTML(opp) +
@@ -5781,9 +5953,11 @@ function selectTab(name, opts) {
         return;
       }
       if (hygieneBatchConfirmMode === "approve" && selectedApply.length) {
-        const preview = selectedApply.slice(0, 5).map((o) =>
-          "<li>" + escapeHtml(o.action_label || o.summary || o.id) + " (" + escapeHtml(o.service_name || o.service) + ")</li>"
-        ).join("");
+        const preview = selectedApply.slice(0, 5).map((o) => {
+          const v = hygValidateCanonicalNameDraft(o);
+          const renameBit = v.ok && v.customName ? ' → rename to "' + escapeHtml(v.customName) + '"' : "";
+          return "<li>" + escapeHtml(o.action_label || o.summary || o.id) + renameBit + " (" + escapeHtml(o.service_name || o.service) + ")</li>";
+        }).join("");
         const more = selectedApply.length > 5 ? "<li>…and " + (selectedApply.length - 5) + " more</li>" : "";
         const roNote = selectedRO.length
           ? '<div class="meta" style="margin-top:0.35rem">' + selectedRO.length + " selected read-only " +
@@ -5862,6 +6036,17 @@ function selectTab(name, opts) {
       return;
     }
 
+    const activeEl = document.activeElement;
+    let restoreInput = null;
+    if (activeEl && activeEl instanceof HTMLInputElement && activeEl.hasAttribute("data-hyg-canonical-name") && host.contains(activeEl)) {
+      restoreInput = {
+        oppId: activeEl.getAttribute("data-hyg-canonical-name") || "",
+        id: activeEl.id || "",
+        start: activeEl.selectionStart,
+        end: activeEl.selectionEnd,
+      };
+    }
+
     const info = paginate(hygieneOpportunities, hygieneOppPage);
     hygieneOppPage = info.page;
     host.innerHTML = info.items.map(hygOpportunityCardHTML).join("");
@@ -5869,6 +6054,19 @@ function selectTab(name, opts) {
       hygieneOppPage = page;
       renderHygieneOpportunities();
     });
+
+    if (restoreInput && restoreInput.oppId) {
+      let target = restoreInput.id ? document.getElementById(restoreInput.id) : null;
+      if (!target) {
+        target = host.querySelector('[data-hyg-canonical-name="' + CSS.escape(restoreInput.oppId) + '"]');
+      }
+      if (target) {
+        target.focus();
+        if (typeof restoreInput.start === "number" && typeof restoreInput.end === "number") {
+          try { target.setSelectionRange(restoreInput.start, restoreInput.end); } catch (_) {}
+        }
+      }
+    }
   }
 
   function renderHygieneNotices() {
@@ -6162,14 +6360,33 @@ function selectTab(name, opts) {
   async function approveHygieneOpportunity(id, dryRun) {
     const opp = hygieneOpportunities.find((o) => o && o.id === id);
     if (!opp) return;
+    const validation = hygValidateCanonicalNameDraft(opp);
+    if (!validation.ok) {
+      hygieneCanonicalNameErrors[id] = validation.error || "Invalid canonical display name.";
+      if (!dryRun && !hygieneConfirmApproveId) hygieneConfirmApproveId = id;
+      renderHygieneOpportunities();
+      const inp = document.querySelector('[data-hyg-canonical-name="' + CSS.escape(id) + '"]');
+      if (inp) inp.focus();
+      return;
+    }
+    delete hygieneCanonicalNameErrors[id];
     hygieneConfirmApproveId = "";
+    hygieneRenameEditorId = "";
     setHygieneFeedback(dryRun ? "Queueing dry run preview…" : "Approving cleanup opportunity…", "");
     try {
+      const reqBody = { revision: opp.revision || "", dry_run: !!dryRun };
+      if (validation.customName) {
+        reqBody.canonical_name = validation.customName;
+      }
       const res = await api("/v1/admin/hygiene/opportunities/" + encodeURIComponent(id) + "/approve", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ revision: opp.revision || "", dry_run: !!dryRun }),
+        body: JSON.stringify(reqBody),
       });
+      if (!dryRun) {
+        delete hygieneCanonicalNameDrafts[id];
+        delete hygieneCanonicalNameBeforeEdit[id];
+      }
       hygienePendingApplyIds.add(id);
       hygienePollCount = 0;
       const jobID = res && res.job && res.job.id ? " (job #" + res.job.id + ")" : "";
@@ -6183,6 +6400,8 @@ function selectTab(name, opts) {
     } catch (err) {
       if (err && err.status === 401) { showAuthGate(true); return; }
       if (err && err.status === 409) {
+        delete hygieneCanonicalNameDrafts[id];
+        delete hygieneCanonicalNameBeforeEdit[id];
         setHygieneFeedback("This cleanup opportunity changed since you reviewed it. Refreshing the latest proposal…", "err");
         await refreshHygieneTabData({ silent: true });
       } else {
@@ -6199,7 +6418,11 @@ function selectTab(name, opts) {
         body: "{}",
       });
       hygieneSelectedIds.delete(id);
+      delete hygieneCanonicalNameDrafts[id];
+      delete hygieneCanonicalNameBeforeEdit[id];
+      delete hygieneCanonicalNameErrors[id];
       if (hygieneConfirmApproveId === id) hygieneConfirmApproveId = "";
+      if (hygieneRenameEditorId === id) hygieneRenameEditorId = "";
       setHygieneFeedback("Cleanup opportunity dismissed and suppressed across future runs.", "ok");
       await loadHygieneBadge();
       await refreshHygieneTabData({ silent: true });
@@ -6229,21 +6452,38 @@ function selectTab(name, opts) {
   async function batchApproveHygieneOpportunities() {
     const selectedApply = hygieneOpportunities.filter((o) => hygIsActionableOpp(o) && hygCanApplyOpp(o) && hygieneSelectedIds.has(o.id));
     if (!selectedApply.length) return;
-    hygieneBatchConfirmMode = "";
     const ids = selectedApply.map((o) => o.id);
     const revisions = {};
-    selectedApply.forEach((o) => { revisions[o.id] = o.revision || ""; });
+    const canonicalNames = {};
+    for (let i = 0; i < selectedApply.length; i++) {
+      const opp = selectedApply[i];
+      const v = hygValidateCanonicalNameDraft(opp);
+      if (!v.ok) {
+        hygieneCanonicalNameErrors[opp.id] = v.error || "Invalid canonical display name.";
+        setHygieneFeedback(escapeHtml((opp.summary || opp.id) + ": " + hygieneCanonicalNameErrors[opp.id]), "err");
+        renderHygieneOpportunities();
+        return;
+      }
+      delete hygieneCanonicalNameErrors[opp.id];
+      revisions[opp.id] = opp.revision || "";
+      if (v.customName) canonicalNames[opp.id] = v.customName;
+    }
+    hygieneBatchConfirmMode = "";
+    const body = { ids: ids, revisions: revisions };
+    if (Object.keys(canonicalNames).length) body.canonical_names = canonicalNames;
     setHygieneFeedback("Approving " + ids.length + " selected cleanup " + (ids.length === 1 ? "opportunity" : "opportunities") + "…", "");
     try {
       const res = await api("/v1/admin/hygiene/opportunities/approve", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ids: ids, revisions: revisions }),
+        body: JSON.stringify(body),
       });
       const approved = (res && res.approved) || [];
       const failed = (res && res.failed) || [];
       approved.forEach((item) => {
         hygieneSelectedIds.delete(item.id);
+        delete hygieneCanonicalNameDrafts[item.id];
+        delete hygieneCanonicalNameBeforeEdit[item.id];
         hygienePendingApplyIds.add(item.id);
       });
       hygienePollCount = 0;
@@ -6964,7 +7204,105 @@ function selectTab(name, opts) {
 
       const oppApproveId = btn.getAttribute("data-hyg-opp-approve");
       if (oppApproveId) {
+        if (hygieneRenameEditorId === oppApproveId) {
+          const opp = hygieneOpportunities.find((o) => o && o.id === oppApproveId);
+          const v = opp ? hygValidateCanonicalNameDraft(opp) : { ok: true };
+          if (!v.ok) {
+            hygieneCanonicalNameErrors[oppApproveId] = v.error || "Invalid canonical display name.";
+            renderHygieneOpportunities();
+            const inp = document.querySelector('[data-hyg-canonical-name="' + CSS.escape(oppApproveId) + '"]');
+            if (inp) inp.focus();
+            return;
+          }
+          delete hygieneCanonicalNameErrors[oppApproveId];
+          hygieneRenameEditorId = "";
+          hygieneConfirmApproveId = oppApproveId;
+          renderHygieneOpportunities();
+          const confirmInp = document.getElementById("hyg-cname-confirm-" + oppApproveId);
+          if (confirmInp) confirmInp.focus();
+          return;
+        }
         hygieneConfirmApproveId = hygieneConfirmApproveId === oppApproveId ? "" : oppApproveId;
+        hygieneRenameEditorId = "";
+        delete hygieneCanonicalNameErrors[oppApproveId];
+        renderHygieneOpportunities();
+        return;
+      }
+
+      const oppEditCanonicalId = btn.getAttribute("data-hyg-opp-edit-canonical");
+      if (oppEditCanonicalId) {
+        hygieneConfirmApproveId = "";
+        if (hygieneRenameEditorId === oppEditCanonicalId) {
+          hygieneRenameEditorId = "";
+        } else {
+          const opp = hygieneOpportunities.find((o) => o && o.id === oppEditCanonicalId);
+          if (opp) {
+            hygieneCanonicalNameBeforeEdit[oppEditCanonicalId] = hygCanonicalInputValue(opp);
+            delete hygieneCanonicalNameErrors[oppEditCanonicalId];
+            hygieneRenameEditorId = oppEditCanonicalId;
+          }
+        }
+        renderHygieneOpportunities();
+        if (hygieneRenameEditorId === oppEditCanonicalId) {
+          const inp = document.getElementById("hyg-cname-edit-" + oppEditCanonicalId);
+          if (inp) { inp.focus(); inp.select(); }
+        }
+        return;
+      }
+
+      const oppCanonicalResetId = btn.getAttribute("data-hyg-canonical-reset");
+      if (oppCanonicalResetId) {
+        const opp = hygieneOpportunities.find((o) => o && o.id === oppCanonicalResetId);
+        if (opp) {
+          delete hygieneCanonicalNameDrafts[oppCanonicalResetId];
+          delete hygieneCanonicalNameErrors[oppCanonicalResetId];
+          renderHygieneOpportunities();
+          const inp = document.querySelector('[data-hyg-canonical-name="' + CSS.escape(oppCanonicalResetId) + '"]');
+          if (inp) inp.focus();
+        }
+        return;
+      }
+
+      const oppCanonicalDoneId = btn.getAttribute("data-hyg-canonical-done");
+      if (oppCanonicalDoneId) {
+        const opp = hygieneOpportunities.find((o) => o && o.id === oppCanonicalDoneId);
+        if (opp) {
+          const v = hygValidateCanonicalNameDraft(opp);
+          if (!v.ok) {
+            hygieneCanonicalNameErrors[oppCanonicalDoneId] = v.error || "Invalid canonical display name.";
+            renderHygieneOpportunities();
+            const inp = document.querySelector('[data-hyg-canonical-name="' + CSS.escape(oppCanonicalDoneId) + '"]');
+            if (inp) inp.focus();
+            return;
+          }
+          delete hygieneCanonicalNameErrors[oppCanonicalDoneId];
+          if (v.customName) {
+            hygieneCanonicalNameDrafts[oppCanonicalDoneId] = v.customName;
+          } else {
+            delete hygieneCanonicalNameDrafts[oppCanonicalDoneId];
+          }
+          delete hygieneCanonicalNameBeforeEdit[oppCanonicalDoneId];
+          hygieneRenameEditorId = "";
+          renderHygieneOpportunities();
+        }
+        return;
+      }
+
+      const oppCanonicalCancelId = btn.getAttribute("data-hyg-canonical-cancel");
+      if (oppCanonicalCancelId) {
+        if (Object.prototype.hasOwnProperty.call(hygieneCanonicalNameBeforeEdit, oppCanonicalCancelId)) {
+          const prevVal = hygieneCanonicalNameBeforeEdit[oppCanonicalCancelId];
+          const opp = hygieneOpportunities.find((o) => o && o.id === oppCanonicalCancelId);
+          const def = hygDefaultCanonicalName(opp);
+          if (prevVal === def) {
+            delete hygieneCanonicalNameDrafts[oppCanonicalCancelId];
+          } else {
+            hygieneCanonicalNameDrafts[oppCanonicalCancelId] = prevVal;
+          }
+          delete hygieneCanonicalNameBeforeEdit[oppCanonicalCancelId];
+        }
+        delete hygieneCanonicalNameErrors[oppCanonicalCancelId];
+        hygieneRenameEditorId = "";
         renderHygieneOpportunities();
         return;
       }
@@ -6978,6 +7316,7 @@ function selectTab(name, opts) {
       const oppCancelConfirmId = btn.getAttribute("data-hyg-opp-cancel-confirm");
       if (oppCancelConfirmId) {
         hygieneConfirmApproveId = "";
+        delete hygieneCanonicalNameErrors[oppCancelConfirmId];
         renderHygieneOpportunities();
         return;
       }
@@ -7027,6 +7366,55 @@ function selectTab(name, opts) {
     const markDraftDirty = (e) => {
       const t = e.target;
       if (!(t instanceof HTMLElement)) return;
+      if (t.hasAttribute("data-hyg-canonical-name")) {
+        const oppId = t.getAttribute("data-hyg-canonical-name") || "";
+        const opp = hygieneOpportunities.find((o) => o && o.id === oppId);
+        if (opp) {
+          hygieneCanonicalNameDrafts[oppId] = t.value;
+          delete hygieneCanonicalNameErrors[oppId];
+          const prev = hygCanonicalPreviewState(opp);
+          const box = t.closest(".hygiene-confirm-box");
+          if (box) {
+            const prevEl = box.querySelector('[data-hyg-canonical-preview="' + CSS.escape(oppId) + '"]');
+            if (prevEl) {
+              prevEl.className = prev.isError ? "hyg-canonical-err" : "meta";
+              prevEl.textContent = prev.text;
+            }
+            const resetBtn = box.querySelector('[data-hyg-canonical-reset="' + CSS.escape(oppId) + '"]');
+            if (resetBtn) resetBtn.hidden = !prev.canReset;
+          }
+          const card = t.closest("[data-hyg-opp-card]");
+          if (card) {
+            const effName = String(t.value || "").trim();
+            const defName = hygDefaultCanonicalName(opp);
+            let sumEl = card.querySelector('[data-hyg-canonical-summary="' + CSS.escape(oppId) + '"]');
+            const hasCustom = hygHasCustomCanonicalName(opp);
+            if (hasCustom) {
+              const html =
+                '<span class="badge badge-blue">Custom canonical name</span>' +
+                (effName
+                  ? '<span>Rename surviving item to <strong>' + escapeHtml(effName) + "</strong>" +
+                    (defName ? ' (currently "' + escapeHtml(defName) + '")' : "") + "</span>"
+                  : '<span class="hyg-canonical-err">Canonical display name is blank</span>');
+              if (!sumEl) {
+                sumEl = document.createElement("div");
+                sumEl.className = "hyg-canonical-summary";
+                sumEl.setAttribute("data-hyg-canonical-summary", oppId);
+                const actionEl = card.querySelector(".hygiene-opp-action");
+                const anchor = card.querySelector(".error-box, .hyg-job-banner, .hyg-dryrun-box, .actions");
+                if (actionEl && actionEl.nextSibling) card.insertBefore(sumEl, actionEl.nextSibling);
+                else if (actionEl) card.appendChild(sumEl);
+                else card.insertBefore(sumEl, anchor || null);
+              }
+              sumEl.innerHTML = html;
+            } else if (sumEl) {
+              sumEl.remove();
+            }
+            renderHygieneBatchBar();
+          }
+        }
+        return;
+      }
       const card = t.closest("[data-hyg-check-card]");
       if (!card) return;
       const key = card.getAttribute("data-hyg-check-card");
@@ -7054,6 +7442,34 @@ function selectTab(name, opts) {
     hygienePanel.addEventListener("keydown", (e) => {
       const t = e.target;
       if (!(t instanceof HTMLElement)) return;
+      if (e.key === "Enter" && t.hasAttribute("data-hyg-canonical-name")) {
+        e.preventDefault();
+        const oppId = t.getAttribute("data-hyg-canonical-name") || "";
+        if (!oppId) return;
+        const confirmBox = t.closest("[data-hyg-confirm-box]");
+        if (confirmBox) {
+          approveHygieneOpportunity(oppId, false);
+          return;
+        }
+        const opp = hygieneOpportunities.find((o) => o && o.id === oppId);
+        if (opp) {
+          const v = hygValidateCanonicalNameDraft(opp);
+          if (!v.ok) {
+            hygieneCanonicalNameErrors[oppId] = v.error || "Invalid canonical display name.";
+            renderHygieneOpportunities();
+            const inp = document.querySelector('[data-hyg-canonical-name="' + CSS.escape(oppId) + '"]');
+            if (inp) inp.focus();
+            return;
+          }
+          delete hygieneCanonicalNameErrors[oppId];
+          if (v.customName) hygieneCanonicalNameDrafts[oppId] = v.customName;
+          else delete hygieneCanonicalNameDrafts[oppId];
+          delete hygieneCanonicalNameBeforeEdit[oppId];
+          hygieneRenameEditorId = "";
+          renderHygieneOpportunities();
+        }
+        return;
+      }
       if (e.key === "Enter" && t.hasAttribute("data-hyg-list-input")) {
         e.preventDefault();
         const card = t.closest("[data-hyg-check-card]");
