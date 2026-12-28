@@ -321,6 +321,31 @@ func (s *Server) AuditAdminAction(r *http.Request, target, kind, action string) 
 	})
 }
 
+// AuditSyncAction implements syncjobs.Host — records a redacted background
+// sync-pipeline state change in the durable audit log (surface "sync", never
+// agent access) without inflating agent access maps. Fail-open when disabled.
+func (s *Server) AuditSyncAction(target, kind, action string, allowed bool) {
+	if s == nil || s.audit == nil {
+		return
+	}
+	decision := audit.DecisionAllow
+	status := http.StatusOK
+	if !allowed {
+		decision = audit.DecisionDeny
+		status = http.StatusBadGateway
+	}
+	s.audit.Write(audit.Event{
+		At:       time.Now().UTC(),
+		Agent:    "sync-pipeline",
+		Surface:  metrics.MetricSurfaceSync,
+		Target:   target,
+		Kind:     kind,
+		Decision: decision,
+		Reason:   action,
+		Status:   status,
+	})
+}
+
 func adminPrincipalForRequest(r *http.Request) string {
 	if r != nil {
 		if id := PeerIdentityFrom(r); id != nil && id.LoginName != "" {
@@ -349,12 +374,16 @@ func (s *Server) runners() *syncjobs.Runners {
 				Copies:      s.copyLedger,
 				Jobs:        s.syncJobs,
 				Conflicts:   s.syncConflicts,
+				Hygiene:     s.hygiene,
 				DataDir:     s.dataDir,
 				Version:     Version,
 				Commit:      Commit,
 			}
 		}
 	})
+	if s.syncDomain != nil && s.syncDomain.Hygiene == nil && s.hygiene != nil {
+		s.syncDomain.Hygiene = s.hygiene
+	}
 	return s.syncDomain
 }
 

@@ -122,7 +122,7 @@ func (c *Cache) Clear() {
 // invalidation (issue #273) uses it so a scoped change does not wipe
 // unrelated caches (e.g. MusicBrainz MBIDs survive library invalidation).
 func (c *Cache) ClearPrefix(prefix string) {
-	if prefix == "" {
+	if c == nil || prefix == "" {
 		return
 	}
 	c.mu.Lock()

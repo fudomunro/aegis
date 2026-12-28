@@ -36,14 +36,25 @@ type fixtureService struct {
 	Headers map[string]string
 }
 
+// fixtureHost tracks hygiene cache invalidations and sync audit calls for tests.
 type fixtureHost struct {
-	baseURL     string
-	services    map[string]fixtureService
-	tokens      map[string]string
-	grants      shared.GrantMap
-	connectors  map[string]connectors.ServiceConnector
-	mailIngests map[string]connectors.MailIngest
-	syncGroups  map[string]fixtureSyncGroup
+	baseURL             string
+	services            map[string]fixtureService
+	tokens              map[string]string
+	grants              shared.GrantMap
+	connectors          map[string]connectors.ServiceConnector
+	mailIngests         map[string]connectors.MailIngest
+	syncGroups          map[string]fixtureSyncGroup
+	invalidatedKinds    []string
+	invalidatedServices []string
+	syncAudits          []fixtureSyncAudit
+}
+
+type fixtureSyncAudit struct {
+	target  string
+	kind    string
+	action  string
+	allowed bool
 }
 
 // fixtureSyncGroup is one kind's configured sync group: the designated
@@ -167,6 +178,20 @@ func (h *fixtureHost) ServiceBlocked(serviceID string) bool {
 func (h *fixtureHost) SyncGroup(kind string) (string, []string) {
 	g := h.syncGroups[kind]
 	return g.hub, append([]string(nil), g.members...)
+}
+
+func (h *fixtureHost) InvalidateLibraryKind(kind string) {
+	h.invalidatedKinds = append(h.invalidatedKinds, kind)
+}
+
+func (h *fixtureHost) InvalidateService(service string) {
+	h.invalidatedServices = append(h.invalidatedServices, service)
+}
+
+func (h *fixtureHost) AuditSyncAction(target, kind, action string, allowed bool) {
+	h.syncAudits = append(h.syncAudits, fixtureSyncAudit{
+		target: target, kind: kind, action: action, allowed: allowed,
+	})
 }
 
 // --- ported test fixtures ---

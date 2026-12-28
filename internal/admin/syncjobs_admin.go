@@ -238,6 +238,11 @@ func (h *Handlers) handleSyncEnqueue(w http.ResponseWriter, r *http.Request) {
 		shared.WriteJSONError(w, http.StatusBadRequest, "kind and job_type are required")
 		return
 	}
+	if req.JobType == syncjobs.SyncJobTypeHygieneApply {
+		shared.WriteJSONError(w, http.StatusBadRequest,
+			"hygiene_apply requires explicit approval via /v1/admin/hygiene/opportunities/{id}/approve")
+		return
+	}
 	if h.SyncRunners != nil {
 		if _, ok := h.SyncRunners.For(req.Kind, req.JobType); !ok {
 			shared.WriteJSONError(w, http.StatusBadRequest,
@@ -294,6 +299,19 @@ func (h *Handlers) HandleAdminSyncCancel(w http.ResponseWriter, r *http.Request)
 	// keep working on work the operator just cancelled.
 	if h.SyncWorker != nil {
 		h.SyncWorker.CancelJob(id)
+	}
+	// Restore an in-progress opportunity back to pending only for an explicit
+	// durable cancellation of its active hygiene_apply job. Worker shutdown and
+	// lease loss keep status=applying so a retry can never execute a changed
+	// proposal.
+	if h.Hygiene != nil && h.Hygiene.Enabled() && job.JobType == syncjobs.SyncJobTypeHygieneApply && job.State == syncjobs.SyncJobCanceled {
+		p := syncjobs.ParseHygieneApplyPayload(job.Payload)
+		if !p.DryRun && p.OpportunityID != "" {
+			approvedRev, approvedJobID, ok := h.Hygiene.GetOpportunityApproval(p.OpportunityID)
+			if ok && ((approvedJobID != "" && approvedJobID == job.ID) || (approvedJobID == "" && approvedRev != "" && p.Revision == approvedRev)) {
+				_, _ = h.Hygiene.RestoreOpportunityPending(p.OpportunityID)
+			}
+		}
 	}
 	shared.WriteJSON(w, job)
 }

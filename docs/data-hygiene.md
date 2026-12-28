@@ -1,12 +1,13 @@
 # Data hygiene
 
-Status: **Phase 1 landed** — shared seam vocabulary (`internal/shared/hygiene.go`),
-the connector-declared `HygieneProvider` seam (`internal/connectors/hygiene.go`),
-shared deduplication primitives (`internal/kinds`), the durable SQLite store
-(`internal/core/hygiene`), and the admin-only `/v1/admin/hygiene/*` HTTP API
-(`internal/admin/hygiene_admin.go`). Scheduled and queued execution through
-`internal/syncjobs` (Phase 2), admin UI panels (Phase 3), and concrete
-connector checks (Phases 4–5) follow on this contract.
+Status: **Phase 2 landed** — shared seam vocabulary (`internal/shared/hygiene.go`),
+the connector-declared `HygieneProvider` and optional `HygieneDryRunner`
+seams (`internal/connectors/hygiene.go`), shared deduplication primitives
+(`internal/kinds`), the durable SQLite store (`internal/core/hygiene`),
+durable queued execution and recurring scheduling through `internal/syncjobs`
+(`internal/syncjobs/hygiene_runner.go`), and the admin-only `/v1/admin/hygiene/*`
+HTTP API (`internal/admin/hygiene_admin.go`). Admin UI panels (Phase 3) and
+concrete connector checks (Phases 4–5) follow on this contract.
 
 Related product rules: named-service connectors; admin listener stays in-tailnet
 and never published; Aegis does not store media (canonical content stays on the
@@ -24,11 +25,14 @@ See [`glossary.md`](glossary.md) for the canonical terms **data hygiene**,
   its hygiene checks, rule input schemas, detection logic, and upstream apply
   logic through the optional `HygieneProvider` interface in
   `internal/connectors` (the same declare-don't-render pattern as connector
-  onboarding and local import store specs).
+  onboarding and local import store specs). Connectors that can validate an
+  apply plan upstream without mutating state may also implement the optional
+  `HygieneDryRunner` interface.
 - **Shared seam vocabulary.** Stdlib-only contract shapes
   (`HygieneCheckSpec`, `HygieneRuleField`, `HygieneCheckConfig`,
-  `HygieneItemRef`, `CleanupOpportunity`, `HygieneApplyResult`) and pure
-  validation/predicate helpers live in `internal/shared/hygiene.go`.
+  `HygieneItemRef`, `CleanupOpportunity`, `HygieneApplyResult`,
+  `HygieneRetryAfter`) and pure validation/predicate helpers live in
+  `internal/shared/hygiene.go`.
 - **Shared kind-level deduplication.** Pure normalization, token similarity,
   duplicate grouping, and deterministic opportunity fingerprinting live in
   `internal/kinds` beside identity and merge helpers so connectors serving the
@@ -37,8 +41,8 @@ See [`glossary.md`](glossary.md) for the canonical terms **data hygiene**,
 - **Aegis-internal metadata.** Enabled check configurations, rule settings, and
   generated cleanup opportunities are persisted in SQLite (co-located with the
   sync job queue and copy ledger by default) by `internal/core/hygiene`.
-  Neither the hub (`internal/core`) nor `internal/syncjobs` names any
-  provider or built-in kind.
+  Neither the hub (`internal/core`), the admin surface, nor `internal/syncjobs`
+  names any provider or built-in kind.
 
 ---
 
@@ -54,6 +58,14 @@ type HygieneProvider interface {
 }
 ```
 
+Connectors that support server-side dry-run validation may also implement:
+
+```go
+type HygieneDryRunner interface {
+    DryRunHygiene(ctx context.Context, opp shared.CleanupOpportunity) (shared.HygieneApplyResult, error)
+}
+```
+
 - **Explicit registration, no `init()`.** The hub and admin surface discover
   checks across the configured connector registry via
   `connectors.CollectHygieneChecks` and `connectors.FindHygieneCheck`.
@@ -62,7 +74,18 @@ type HygieneProvider interface {
   upstream data.
 - **`ApplyHygiene` executes approved cleanups upstream.** Connectors whose check
   declares `CanApply: false` return `connectors.ErrHygieneReadOnly`, and the
-  admin API rejects approval requests for read-only checks cleanly.
+  admin API rejects approval requests for read-only checks cleanly rather than
+  enqueuing doomed work. When the target upstream items were already deleted or
+  merged before execution (for example after a restart or manual cleanup), a
+  connector signals idempotent success via `AlreadyApplied: true` or
+  `shared.ErrHygieneAlreadyApplied` rather than failing.
+- **Rate-limit pacing and bounded sub-steps.** Connectors live below
+  `internal/syncjobs`, so they surface upstream 429 `Retry-After` windows
+  through `shared.HygieneRetryAfter` (and paced continuation or bounded
+  multi-step apply chains through `NextCursor`, `Done`, and `RetryAfter` on
+  `shared.HygieneApplyResult`). Connectors read the active continuation cursor
+  via `shared.HygieneApplyCursor(ctx)` without mutating the reviewed
+  opportunity's `ActionPayload`.
 
 ---
 
@@ -92,10 +115,13 @@ listener allowlist (see [`external-access.md`](external-access.md)):
 - **CSRF and body caps.** Mutating routes (`PUT`, `POST`) go through
   `csrfGuard` (same-origin / `application/json` enforcement for browser
   callers) and `shared.MaxAdminBodyBytes`.
-- **Audit-logged state changes.** Updating a hygiene check configuration and
-  dismissing or approving a cleanup opportunity are recorded in structured logs
-  and the durable audit log using redacted identifiers only (never rule values
-  or payloads).
+- **Redacted audit-logged state changes.** Check configuration updates, manual
+  run triggers, opportunity approvals (single and batch), and dismissals are
+  recorded in structured logs and the durable audit log (`surface: "admin"`).
+  Completed and failed apply executions are recorded by the sync pipeline
+  (`surface: "sync"`). Audit rows carry redacted identifiers and fixed action
+  labels only — never OAuth tokens, secrets, rule values, or raw financial or
+  contact payloads — and never inflate agent access counters.
 
 ---
 
@@ -130,37 +156,103 @@ opportunities (`cleanup_opportunities`) are stored in SQLite, co-located with
   caller to echo the `revision` returned when the opportunity was reviewed
   (`POST /v1/admin/hygiene/opportunities/{id}/approve` with
   `{"revision": "..."}`). The store verifies and claims the row atomically
-  against that revision so a concurrent re-run cannot swap the proposed fix
-  between review and execution; mismatches answer `409 Conflict` with zero
-  upstream writes.
+  against that revision and persists `approved_revision` on the row; every
+  worker step verifies that the stored proposal still matches the pinned
+  `approved_revision` so a worker can only execute the exact proposal the admin
+  reviewed. Mismatches answer `409 Conflict` with zero upstream writes. Batch
+  approval (`POST /v1/admin/hygiene/opportunities/approve`) requires a
+  client-supplied revision for every ID in `{"ids":[...],"revisions":{...}}`
+  and applies the same per-item validation (missing revisions answer `400`,
+  stale revisions answer `409`).
 
 ---
 
-## Execution model (`syncjobs` roadmap)
+## Queued execution, scheduling, and cache invalidation
 
-Phase 1 establishes the domain contract, durable store, and admin-only HTTP
-surface, supporting direct on-demand execution through the registered
-connector seam while exposing an optional `admin.HygieneRunner` seam. In Phase
-2, scheduled hygiene checks and approved cleanup applications are wired into
-`internal/syncjobs` so recurring runs and upstream mutations execute durably on
-the background queue without tying up HTTP request lifetimes.
+Hygiene scans and approved cleanup applications execute asynchronously on the
+durable sync queue (`internal/syncjobs`) so provider latency, rate limits, and
+long multi-step operations never tie up HTTP request lifetimes:
+
+- **Job types.** Two queue job types live in `internal/syncjobs/jobs.go`:
+  - `hygiene_check` — scans one enabled `(service, check_id)` using its
+    configured rules, reconciles cleanup opportunities in the store, records
+    progress counts (`opportunities_found`, `opportunities_new`,
+    `opportunities_cleared`), and updates `last_run_at`, `last_error`, and
+    `last_job_id`.
+  - `hygiene_apply` — executes one admin-approved cleanup opportunity against
+    its upstream connector. Reserved strictly for the dedicated admin approval
+    flow: generic `POST /v1/admin/sync` and unapproved `JobStore.Enqueue` calls
+    reject `hygiene_apply` (`400` / `ErrSyncApprovalRequired`), and the worker
+    never auto-claims unapproved `pending` rows.
+  Both runners are registered kind-agnostically in `Runners.Register` and stay
+  provider-free. They participate automatically in per-service and global pause
+  (`POST /v1/admin/sync/pause`), job rollups (`GET /v1/admin/sync`),
+  Prometheus sync metrics (with bounded labels — never `check_id` or
+  `opportunity_id`), and cancellation (`POST /v1/admin/sync/{id}/cancel`,
+  which durably cancels the job and restores an in-progress apply opportunity
+  back to `pending`).
+- **Approval atomicity, orphan recovery, retries, and chained steps.** When
+  the hygiene store and sync queue share one SQLite database, claiming an
+  opportunity as `applying` and enqueuing its `hygiene_apply` job commit in a
+  single transaction so a crash or error cannot strand an opportunity. On
+  startup/reopen (and on admin `/approve` or `/dismiss`), any orphaned
+  `applying` row without a live job is recovered back to `pending`. Worker
+  shutdown (`Stop`) and lease loss keep `status=applying` and the pinned
+  `approved_revision` intact (returning the job cleanly to `queued` without
+  burning an attempt) so a subsequent scan cannot alter what a retry executes.
+  `hygiene_check` and `hygiene_apply` classify network, 5xx, and 429 errors
+  (honoring `Retry-After` surfaced via `SyncRetryAfter` or
+  `HygieneRetryAfter`) as retryable, while unauthorized, unknown service/check,
+  blocked service, and unsupported connector errors park terminally. On
+  retryable apply failures, the opportunity stays `applying` with a redacted
+  error summary until either a retry succeeds or attempts exhaust and
+  transition it to `failed`. Multi-step apply chains persist their pinned
+  `approved_revision`, continuation cursor, and accumulated modified IDs in the
+  job payload so long runs resume cleanly across restarts. With `dry_run: true`,
+  `hygiene_apply` validates the plan (calling `DryRunHygiene` when implemented,
+  or validating locally without calling `ApplyHygiene`) without mutating
+  upstream data, changing opportunity status to `applied`, or invalidating
+  caches, and redacts connector dry-run errors before persisting or logging
+  them.
+- **Recurring schedules.** Enabling a hygiene check with `every_seconds > 0` in
+  `PUT /v1/admin/hygiene/checks/{service}/{check_id}` upserts an enabled
+  `hygiene_check` schedule row in `sync_schedules` keyed on
+  `(kind, "hygiene_check", service, check_id)`. Disabling the check or setting
+  `every_seconds = 0` removes that schedule row. Defaults remain disabled until
+  explicitly enabled by the user. Scheduled ticks enqueue on the same
+  idempotency key `(kind, "hygiene_check", service, check_id)` as manual runs,
+  so overlapping ticks never stack duplicate scans. Applying a cleanup
+  opportunity is never scheduled automatically — every apply requires explicit
+  admin approval.
+- **Cache invalidation.** When a real (non-dry-run) `hygiene_apply` succeeds,
+  the runner invalidates the affected library kind and service caches
+  (`InvalidateLibraryKind(kind)` and `InvalidateService(service)`) so
+  `/me/{kind}` and admin library views immediately reflect the cleaned-up
+  upstream data while unrelated services and resolution caches stay intact.
+- **Disabled sync queue.** Triggering `/run` or `/approve` (single or batch)
+  when the sync queue is disabled answers `503 Service Unavailable` rather
+  than blocking the HTTP request. Dismissing a cleanup opportunity works even
+  when the sync queue is disabled.
 
 ---
 
-## Connector-level read-only posture
+## Connector-level drift posture and read-only connectors
 
-Some upstream services only expose read APIs (or a connector may declare
-`CanApply: false` for a detection-only check). In that posture:
-
-- Aegis still detects and surfaces **cleanup opportunities** with clear
-  human-readable guidance (`action_label`, `reason`, and item references), but
-  rejects `approve` requests cleanly rather than attempting an upstream write.
-- Aegis **does not** invent a local normalization overlay for read-only
-  connectors. Canonical data stays on the source service (see
-  [`glossary.md`](glossary.md) and [`data-ownership.md`](data-ownership.md)); if
-  a read-only connector cannot execute a fix upstream or upstream state drifts
-  outside Aegis, that drift is treated as an accepted risk rather than a
-  blocker.
+- **Targeted upstream mutation only.** Applying an approved cleanup mutates the
+  targeted upstream connector only. Read-only connectors and sync-group members
+  without delete propagation may drift out of sync relative to the cleaned-up
+  source; that drift is already visible through existing copy freshness and
+  convergence status and is accepted for now rather than blocking hygiene.
+- **Read-only posture.** Some upstream services only expose read APIs (or a
+  connector may declare `CanApply: false` for a detection-only check). In that
+  posture:
+  - Aegis still detects and surfaces **cleanup opportunities** with clear
+    human-readable guidance (`action_label`, `reason`, and item references), but
+    rejects `approve` requests cleanly (`400 Bad Request`) rather than
+    enqueuing doomed work.
+  - Aegis **does not** invent a local normalization overlay for read-only
+    connectors. Canonical data stays on the source service (see
+    [`glossary.md`](glossary.md) and [`data-ownership.md`](data-ownership.md)).
 
 ---
 
@@ -172,8 +264,9 @@ listener (see [`api.md`](api.md)):
 | Route | Method | Purpose |
 |-------|--------|---------|
 | `/v1/admin/hygiene/checks` | `GET` | List declared checks merged with persisted config and pending opportunity counts |
-| `/v1/admin/hygiene/checks/{service}/{check_id}` | `PUT` | Enable/disable a check and update its validated rules and cadence |
-| `/v1/admin/hygiene/checks/{service}/{check_id}/run` | `POST` | Trigger an on-demand check run |
+| `/v1/admin/hygiene/checks/{service}/{check_id}` | `PUT` | Enable/disable a check, update validated rules/cadence, and arm or disarm its recurring schedule |
+| `/v1/admin/hygiene/checks/{service}/{check_id}/run` | `POST` | Enqueue an idempotent `hygiene_check` job and return the job record (`503` when the sync queue is disabled) |
 | `/v1/admin/hygiene/opportunities` | `GET` | List cleanup opportunities (`?service=&kind=&check_id=&status=`) |
-| `/v1/admin/hygiene/opportunities/{id}/approve` | `POST` | Approve a pending cleanup opportunity (refused cleanly for read-only checks) |
-| `/v1/admin/hygiene/opportunities/{id}/dismiss` | `POST` | Dismiss a pending cleanup opportunity |
+| `/v1/admin/hygiene/opportunities/approve` | `POST` | Batch approve (`{"ids":[...],"revisions":{...}}`) — requires a client-supplied reviewed revision per ID, validates each item, and queues one `hygiene_apply` job per approved opportunity |
+| `/v1/admin/hygiene/opportunities/{id}/approve` | `POST` | Approve a reviewed cleanup opportunity (`{"revision":"..."}`, optional `dry_run: true`), transition status to `applying`, and enqueue an idempotent `hygiene_apply` job (`400` for read-only checks, `409` on revision mismatch, `503` when the sync queue is disabled) |
+| `/v1/admin/hygiene/opportunities/{id}/dismiss` | `POST` | Dismiss a pending or failed cleanup opportunity and record an audit entry |

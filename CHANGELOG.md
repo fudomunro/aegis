@@ -7,6 +7,25 @@ issue numbers; this file is where that context lives.
 
 ### Added
 
+- **Data hygiene sync runners, scheduling, cache invalidation, and audit (issue #434).**
+  Hygiene Phase 2 wires connector-declared hygiene checks and admin-approved
+  cleanup opportunities into the durable `internal/syncjobs` queue:
+  `hygiene_check` and `hygiene_apply` job types and kind-agnostic, provider-free
+  runners (`internal/syncjobs/hygiene_runner.go`) with `Retry-After` pacing
+  (`SyncRetryAfter` and `shared.HygieneRetryAfter`), bounded multi-step apply
+  chaining that resumes across restarts, `dry_run: true` validation (including
+  optional `connectors.HygieneDryRunner`), idempotent already-applied handling,
+  and automatic participation in pause, rollups, cancellation, and Prometheus
+  sync metrics. Enabling a check with `every_seconds > 0` arms a recurring
+  `hygiene_check` schedule in `sync_schedules` (disarmed on disable or
+  `every_seconds = 0`; defaults stay disabled). Admin routes (`/run`, single and
+  batch `/approve`, `/dismiss`) queue work without blocking HTTP lifetimes,
+  return `503` when the sync queue is disabled, invalidate affected library kind
+  and service caches on real apply completion (`InvalidateLibraryKind` /
+  `InvalidateService`), and write redacted `admin` and `sync` durable audit
+  events. Updated `docs/data-hygiene.md`, `docs/observability.md`, and
+  `docs/api.md`.
+
 - **Sync maintenance loop on rails (issue #243).** The loop's last manual
   halves are now scheduled — outside the application, like the rest of the
   maintenance tooling. `aegis-dashboard canary` is a synthetic regression

@@ -13,6 +13,8 @@ const (
 	MetricSurfaceAuth = "auth"
 	// MetricSurfaceAdmin is used for admin-surface audit records (issue #433).
 	MetricSurfaceAdmin = "admin"
+	// MetricSurfaceSync is used for background sync-pipeline audit records (issue #434).
+	MetricSurfaceSync = "sync"
 )
 
 // Cache outcome recorded with an access event.

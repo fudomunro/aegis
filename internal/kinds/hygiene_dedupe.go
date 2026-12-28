@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/fudomunro/aegis/internal/shared"
 )
 
 // Shared deduplication primitives for data hygiene (issue #433). Pure,
@@ -823,6 +825,41 @@ func HygieneOpportunityFingerprint(service, checkID string, itemIDs []string) st
 	}
 	sort.Strings(cleaned)
 	return HygieneFingerprintKey(service, checkID, cleaned...)
+}
+
+// NormalizeDetectedHygieneOpportunities normalizes connector-detected cleanup
+// opportunities for (service, checkID, kind): filling identifying defaults,
+// computing fallback fingerprints when items are present, and setting default
+// pending status.
+func NormalizeDetectedHygieneOpportunities(service, checkID, kind string, detected []shared.CleanupOpportunity) []shared.CleanupOpportunity {
+	service = strings.TrimSpace(service)
+	checkID = strings.TrimSpace(checkID)
+	kind = strings.TrimSpace(kind)
+	out := make([]shared.CleanupOpportunity, len(detected))
+	for i, raw := range detected {
+		opp := raw
+		if strings.TrimSpace(opp.Service) == "" {
+			opp.Service = service
+		}
+		if strings.TrimSpace(opp.CheckID) == "" {
+			opp.CheckID = checkID
+		}
+		if strings.TrimSpace(opp.Kind) == "" {
+			opp.Kind = kind
+		}
+		if strings.TrimSpace(opp.Status) == "" {
+			opp.Status = shared.HygieneStatusPending
+		}
+		if strings.TrimSpace(opp.Fingerprint) == "" && len(opp.Items) > 0 {
+			ids := make([]string, 0, len(opp.Items))
+			for _, it := range opp.Items {
+				ids = append(ids, it.ID)
+			}
+			opp.Fingerprint = HygieneOpportunityFingerprint(opp.Service, opp.CheckID, ids)
+		}
+		out[i] = opp
+	}
+	return out
 }
 
 // HygieneFingerprintKey returns a deterministic SHA-256 hex fingerprint over

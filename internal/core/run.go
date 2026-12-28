@@ -404,6 +404,11 @@ func Run() {
 	}
 	if hygieneStore != nil {
 		defer hygieneStore.Close()
+		if hygieneStore.Enabled() {
+			if recovered, err := syncjobs.ReconcileOrphanedApplying(hygieneStore, syncStore); err == nil && recovered > 0 {
+				slog.Info("recovered orphaned applying cleanup opportunities", "count", recovered)
+			}
+		}
 		slog.Info("hygiene store ready", "path", hygieneStore.Path(), "enabled", hygieneStore.Enabled())
 	}
 
@@ -618,10 +623,18 @@ func Run() {
 			// Ingest changes what /me/* would return; drop cached
 			// aggregates (and that service's transport entries) instead of
 			// waiting out the TTL. MBID lookups survive (issue #273).
+			// Hygiene checks do not mutate library data, and hygiene applies
+			// invalidate the targeted kind and service caches inside the
+			// runner only on real (non-dry-run) completion (issue #434).
 			OnDone: func(job syncjobs.SyncJob, succeeded bool) {
-				if succeeded {
-					srv.invalidateService(job.Service)
+				if !succeeded {
+					return
 				}
+				switch job.JobType {
+				case syncjobs.SyncJobTypeHygieneCheck, syncjobs.SyncJobTypeHygieneApply:
+					return
+				}
+				srv.invalidateService(job.Service)
 			},
 		})
 		srv.syncWorker.Start()

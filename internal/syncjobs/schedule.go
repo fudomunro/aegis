@@ -239,6 +239,101 @@ func (s *ScheduleStore) List() []SyncSchedule {
 	return out
 }
 
+// GetByKey looks up one schedule by its unique (kind, job_type, service,
+// entity_key) tuple.
+func (s *ScheduleStore) GetByKey(kind, jobType, service, entityKey string) (SyncSchedule, bool) {
+	if !s.Enabled() {
+		return SyncSchedule{}, false
+	}
+	sc, err := s.getByKey(strings.TrimSpace(kind), strings.TrimSpace(jobType),
+		strings.TrimSpace(service), strings.TrimSpace(entityKey))
+	if err != nil {
+		return SyncSchedule{}, false
+	}
+	return sc, true
+}
+
+// DeleteByKey removes one schedule by its unique (kind, job_type, service,
+// entity_key) tuple. Returns true when a row was removed.
+func (s *ScheduleStore) DeleteByKey(kind, jobType, service, entityKey string) (bool, error) {
+	if !s.Enabled() {
+		return false, nil
+	}
+	res, err := s.db.Exec(`
+DELETE FROM sync_schedules WHERE kind=? AND job_type=? AND service=? AND entity_key=?
+`, strings.TrimSpace(kind), strings.TrimSpace(jobType), strings.TrimSpace(service), strings.TrimSpace(entityKey))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// SyncHygieneCheckSchedule reconciles one hygiene check's recurring schedule
+// row in sync_schedules (issue #434):
+//   - when enabled && everySeconds > 0, upserts an enabled hygiene_check
+//     schedule keyed on (kind, "hygiene_check", service, checkID) carrying
+//     payload {"service": service, "check_id": checkID}.
+//   - when disabled || everySeconds <= 0, removes any matching hygiene_check
+//     schedule row so disabled or manual-only checks never fire.
+//
+// Disabled or nil schedule stores are a no-op (fail-open).
+func (s *ScheduleStore) SyncHygieneCheckSchedule(kind, label, service, checkID string, enabled bool, everySeconds int) (SyncSchedule, bool, error) {
+	service = strings.TrimSpace(service)
+	checkID = strings.TrimSpace(checkID)
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		kind = shared.HygieneKindScope
+	}
+	if service == "" || checkID == "" {
+		return SyncSchedule{}, false, fmt.Errorf("hygiene schedule requires service and check_id")
+	}
+	if !s.Enabled() {
+		return SyncSchedule{}, false, nil
+	}
+	if !enabled || everySeconds <= 0 {
+		_, err := s.DeleteByKey(kind, SyncJobTypeHygieneCheck, service, checkID)
+		if err != nil {
+			return SyncSchedule{}, false, err
+		}
+		// Also clean up a legacy fallback scope row if the spec kind was empty
+		// when originally armed.
+		if kind != shared.HygieneKindScope {
+			if _, ok := s.GetByKey(shared.HygieneKindScope, SyncJobTypeHygieneCheck, service, checkID); ok {
+				if _, err := s.DeleteByKey(shared.HygieneKindScope, SyncJobTypeHygieneCheck, service, checkID); err != nil {
+					return SyncSchedule{}, false, err
+				}
+			}
+		}
+		return SyncSchedule{}, false, nil
+	}
+	name := strings.TrimSpace(label)
+	if name == "" {
+		name = "Hygiene check: " + service + "/" + checkID
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"service":  service,
+		"check_id": checkID,
+	})
+	sc, err := s.Upsert(SyncSchedule{
+		Name:         name,
+		Kind:         kind,
+		JobType:      SyncJobTypeHygieneCheck,
+		Service:      service,
+		EntityKey:    checkID,
+		Payload:      json.RawMessage(raw),
+		EverySeconds: everySeconds,
+		Enabled:      true,
+	})
+	if err != nil {
+		return SyncSchedule{}, false, err
+	}
+	return sc, true, nil
+}
+
 // SetEnabled flips one schedule on or off by id. Returns false when unknown.
 func (s *ScheduleStore) SetEnabled(id int64, enabled bool) (SyncSchedule, bool, error) {
 	if !s.Enabled() {

@@ -1,7 +1,6 @@
 package admin
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -11,11 +10,11 @@ import (
 
 	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/core/hygiene"
-	"github.com/fudomunro/aegis/internal/kinds"
 	"github.com/fudomunro/aegis/internal/shared"
+	"github.com/fudomunro/aegis/internal/syncjobs"
 )
 
-// Admin-only data-hygiene surface (issue #433). Every route lives behind
+// Admin-only data-hygiene surface (issues #433, #434). Every route lives behind
 // AdminMiddleware and is excluded from the published API listener allowlist:
 // hygiene configuration, check runs, approvals, and dismissals stay strictly
 // admin-gated.
@@ -24,27 +23,30 @@ import (
 //	PUT  /v1/admin/hygiene/checks/{service}/{check_id}
 //	POST /v1/admin/hygiene/checks/{service}/{check_id}/run
 //	GET  /v1/admin/hygiene/opportunities
+//	POST /v1/admin/hygiene/opportunities/approve
 //	POST /v1/admin/hygiene/opportunities/{id}/approve
 //	POST /v1/admin/hygiene/opportunities/{id}/dismiss
+
+const maxHygieneBatchApprove = 200
 
 // HygieneCheckView is one connector-declared hygiene check merged with its
 // persisted configuration and pending cleanup opportunity count.
 type HygieneCheckView struct {
-	Service             string                    `json:"service"`
-	CheckID             string                    `json:"check_id"`
-	Kind                string                    `json:"kind"`
-	Label               string                    `json:"label"`
-	Description         string                    `json:"description,omitempty"`
-	CanApply            bool                      `json:"can_apply"`
+	Service             string                     `json:"service"`
+	CheckID             string                     `json:"check_id"`
+	Kind                string                     `json:"kind"`
+	Label               string                     `json:"label"`
+	Description         string                     `json:"description,omitempty"`
+	CanApply            bool                       `json:"can_apply"`
 	Rules               []shared.HygieneRuleField `json:"rules,omitempty"`
-	DefaultEverySeconds int                       `json:"default_every_seconds,omitempty"`
-	Enabled             bool                      `json:"enabled"`
-	RuleValues          map[string]any            `json:"rule_values,omitempty"`
-	EverySeconds        int                       `json:"every_seconds,omitempty"`
-	LastRunAt           time.Time                 `json:"last_run_at,omitempty"`
-	LastError           string                    `json:"last_error,omitempty"`
-	LastJobID           string                    `json:"last_job_id,omitempty"`
-	PendingCount        int                       `json:"pending_count"`
+	DefaultEverySeconds int                        `json:"default_every_seconds,omitempty"`
+	Enabled             bool                       `json:"enabled"`
+	RuleValues          map[string]any             `json:"rule_values,omitempty"`
+	EverySeconds        int                        `json:"every_seconds,omitempty"`
+	LastRunAt           time.Time                  `json:"last_run_at,omitempty"`
+	LastError           string                     `json:"last_error,omitempty"`
+	LastJobID           string                     `json:"last_job_id,omitempty"`
+	PendingCount        int                        `json:"pending_count"`
 }
 
 // HygieneCheckUpdateRequest is the PUT /v1/admin/hygiene/checks/{service}/{check_id}
@@ -58,20 +60,58 @@ type HygieneCheckUpdateRequest struct {
 // HygieneRunRequest is the optional JSON body for POST .../run.
 type HygieneRunRequest struct{}
 
-// HygieneApproveRequest is the required JSON body for POST .../approve. The
-// caller must echo the revision returned when the opportunity was reviewed so
-// a concurrent re-run cannot swap the action between review and execution.
+// HygieneApproveRequest is the JSON body for POST .../approve. The caller must
+// echo the revision returned when the opportunity was reviewed so a concurrent
+// re-run cannot swap the action between review and execution. DryRun queues a
+// validation dry run without changing the opportunity's status.
 type HygieneApproveRequest struct {
 	Revision string `json:"revision"`
+	DryRun   bool   `json:"dry_run,omitempty"`
+}
+
+// HygieneBatchApproveRequest is the JSON body for
+// POST /v1/admin/hygiene/opportunities/approve. Every ID must have a
+// client-supplied entry in Revisions so a stale review cannot approve a
+// changed proposal.
+type HygieneBatchApproveRequest struct {
+	IDs       []string          `json:"ids"`
+	Revisions map[string]string `json:"revisions"`
+}
+
+// HygieneBatchApproveItem reports one item's outcome in a batch approval.
+type HygieneBatchApproveItem struct {
+	ID          string                     `json:"id"`
+	Opportunity shared.CleanupOpportunity `json:"opportunity,omitempty"`
+	Job         *syncjobs.SyncJob         `json:"job,omitempty"`
+	Error       string                     `json:"error,omitempty"`
+	StatusCode  int                        `json:"status_code,omitempty"`
+}
+
+// HygieneBatchApproveResult is the response returned by batch approval.
+type HygieneBatchApproveResult struct {
+	Approved []HygieneBatchApproveItem `json:"approved"`
+	Failed   []HygieneBatchApproveItem `json:"failed"`
+}
+
+// HygieneApproveResult is the response returned when a cleanup opportunity is
+// approved and queued for execution.
+type HygieneApproveResult struct {
+	Status      string                     `json:"status"`
+	Opportunity shared.CleanupOpportunity `json:"opportunity"`
+	Job         *syncjobs.SyncJob         `json:"job"`
 }
 
 // HygieneRunResult is the response returned by triggering a hygiene check run.
+// Embedding SyncJob lets callers decode the response either directly into a
+// SyncJob or into HygieneRunResult.
 type HygieneRunResult struct {
+	syncjobs.SyncJob
 	Status        string                      `json:"status"`
-	Detected      int                         `json:"detected"`
-	Opportunities []shared.CleanupOpportunity `json:"opportunities"`
-	Config        shared.HygieneCheckConfig   `json:"config"`
+	Detected      int                         `json:"detected,omitempty"`
+	Opportunities []shared.CleanupOpportunity `json:"opportunities,omitempty"`
+	Config        shared.HygieneCheckConfig   `json:"config,omitempty"`
 	JobID         string                      `json:"job_id,omitempty"`
+	Job           *syncjobs.SyncJob           `json:"job,omitempty"`
 }
 
 // HandleAdminHygiene dispatches /v1/admin/hygiene/* routes.
@@ -123,6 +163,13 @@ func (h *Handlers) HandleAdminHygiene(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.handleHygieneListOpportunities(w, r)
+
+	case len(parts) == 2 && parts[0] == "opportunities" && parts[1] == "approve":
+		if r.Method != http.MethodPost {
+			shared.WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		h.handleHygieneBatchApproveOpportunities(w, r)
 
 	case len(parts) == 3 && parts[0] == "opportunities" && parts[2] == "approve":
 		if r.Method != http.MethodPost {
@@ -249,6 +296,15 @@ func (h *Handlers) handleHygieneUpdateCheck(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	if h.SyncSchedules != nil && h.SyncSchedules.Enabled() {
+		if _, _, schedErr := h.SyncSchedules.SyncHygieneCheckSchedule(
+			spec.Kind, spec.Label, service, checkID, saved.Enabled, saved.EverySeconds,
+		); schedErr != nil {
+			h.logWarn(r, "admin_hygiene", "failed to sync hygiene check schedule",
+				"service", service, "check_id", checkID, "error", schedErr)
+		}
+	}
+
 	h.logInfo(r, "admin_hygiene", "hygiene check updated",
 		"service", service, "check_id", checkID, "kind", spec.Kind,
 		"enabled", saved.Enabled, "every_seconds", saved.EverySeconds)
@@ -259,7 +315,7 @@ func (h *Handlers) handleHygieneUpdateCheck(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *Handlers) handleHygieneRunCheck(w http.ResponseWriter, r *http.Request, service, checkID string) {
-	spec, provider, ok := connectors.FindHygieneCheck(h.Connectors, service, checkID)
+	spec, _, ok := connectors.FindHygieneCheck(h.Connectors, service, checkID)
 	if !ok {
 		shared.WriteJSONError(w, http.StatusNotFound, "hygiene check not found")
 		return
@@ -280,77 +336,41 @@ func (h *Handlers) handleHygieneRunCheck(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	if h.HygieneRunner != nil {
-		res, err := h.HygieneRunner.TriggerHygieneCheck(r.Context(), service, checkID)
-		if err != nil {
-			h.writeHygieneRunError(w, err)
+	if h.SyncJobs == nil || !h.SyncJobs.Enabled() {
+		shared.WriteJSONError(w, http.StatusServiceUnavailable, syncjobs.ErrSyncQueueDisabled.Error())
+		return
+	}
+
+	job, err := syncjobs.EnqueueHygieneCheck(h.SyncJobs, spec.Kind, service, checkID)
+	if err != nil {
+		if errors.Is(err, syncjobs.ErrSyncQueueDisabled) {
+			shared.WriteJSONError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
-		h.logInfo(r, "admin_hygiene", "hygiene check run triggered",
-			"service", service, "check_id", checkID, "kind", spec.Kind, "job_id", res.JobID)
-		h.auditAdminAction(r, service+"/"+checkID, spec.Kind, "hygiene.check.run")
-		shared.WriteJSON(w, res)
+		shared.WriteJSONError(w, http.StatusInternalServerError, "failed to enqueue hygiene check")
 		return
+	}
+	_ = h.Hygiene.UpdateCheckLastJob(service, checkID, job.ID)
+	if h.SyncWorker != nil {
+		h.SyncWorker.Kick()
 	}
 
-	rules := cfg.Rules
-	if rules == nil {
-		rules = shared.DefaultHygieneRules(spec)
-	}
-	now := time.Now().UTC()
-	detected, err := provider.DetectHygiene(r.Context(), checkID, rules)
-	if err != nil {
-		_, _ = h.Hygiene.RecordCheckRun(service, checkID, now, err.Error(), "")
-		h.logWarn(r, "admin_hygiene", "hygiene check run failed",
-			"service", service, "check_id", checkID, "error", err)
-		h.writeHygieneRunError(w, err)
-		return
-	}
-
-	for i := range detected {
-		if strings.TrimSpace(detected[i].Service) == "" {
-			detected[i].Service = service
-		}
-		if strings.TrimSpace(detected[i].CheckID) == "" {
-			detected[i].CheckID = checkID
-		}
-		if strings.TrimSpace(detected[i].Kind) == "" {
-			detected[i].Kind = spec.Kind
-		}
-		if strings.TrimSpace(detected[i].Status) == "" {
-			detected[i].Status = shared.HygieneStatusPending
-		}
-		if strings.TrimSpace(detected[i].Fingerprint) == "" && len(detected[i].Items) > 0 {
-			ids := make([]string, 0, len(detected[i].Items))
-			for _, it := range detected[i].Items {
-				ids = append(ids, it.ID)
-			}
-			detected[i].Fingerprint = kinds.HygieneOpportunityFingerprint(service, checkID, ids)
-		}
-	}
-
-	opps, err := h.Hygiene.SyncCheckOpportunities(service, checkID, spec.Kind, detected)
-	if err != nil {
-		shared.WriteJSONError(w, http.StatusInternalServerError, "failed to persist cleanup opportunities")
-		return
-	}
-	updatedCfg, err := h.Hygiene.RecordCheckRun(service, checkID, now, "", "")
-	if err != nil {
-		shared.WriteJSONError(w, http.StatusInternalServerError, "failed to record hygiene check run")
-		return
-	}
-	if opps == nil {
-		opps = []shared.CleanupOpportunity{}
-	}
-	h.logInfo(r, "admin_hygiene", "hygiene check completed",
-		"service", service, "check_id", checkID, "kind", spec.Kind, "detected", len(detected))
+	h.logInfo(r, "admin_hygiene", "hygiene check run queued",
+		"service", service, "check_id", checkID, "kind", spec.Kind, "job_id", job.ID)
 	h.auditAdminAction(r, service+"/"+checkID, spec.Kind, "hygiene.check.run")
 
+	updatedCfg, ok := h.Hygiene.GetCheckConfig(service, checkID)
+	if !ok {
+		updatedCfg = cfg
+		updatedCfg.LastJobID = job.ID
+	}
+	jobCopy := job
 	shared.WriteJSON(w, HygieneRunResult{
-		Status:        "completed",
-		Detected:      len(detected),
-		Opportunities: opps,
-		Config:        updatedCfg,
+		SyncJob: job,
+		Status:  "queued",
+		Config:  updatedCfg,
+		JobID:   job.ID,
+		Job:     &jobCopy,
 	})
 }
 
@@ -392,6 +412,9 @@ func (h *Handlers) handleHygieneApproveOpportunity(w http.ResponseWriter, r *htt
 		shared.WriteJSONError(w, http.StatusNotFound, "cleanup opportunity not found")
 		return
 	}
+	if opp.Status == shared.HygieneStatusApplying {
+		h.reconcileOrphanedApplyingOpportunity(&opp)
+	}
 	if opp.Status != shared.HygieneStatusPending && opp.Status != shared.HygieneStatusFailed {
 		shared.WriteJSONError(w, http.StatusConflict, "cleanup opportunity is no longer pending")
 		return
@@ -401,7 +424,7 @@ func (h *Handlers) handleHygieneApproveOpportunity(w http.ResponseWriter, r *htt
 		return
 	}
 
-	spec, provider, found := connectors.FindHygieneCheck(h.Connectors, opp.Service, opp.CheckID)
+	spec, _, found := connectors.FindHygieneCheck(h.Connectors, opp.Service, opp.CheckID)
 	if !found {
 		shared.WriteJSONError(w, http.StatusNotFound, "hygiene check not found")
 		return
@@ -415,61 +438,136 @@ func (h *Handlers) handleHygieneApproveOpportunity(w http.ResponseWriter, r *htt
 		return
 	}
 
-	claimed, err := h.Hygiene.ClaimOpportunityApplying(id, revision)
+	if h.SyncJobs == nil || !h.SyncJobs.Enabled() {
+		shared.WriteJSONError(w, http.StatusServiceUnavailable, syncjobs.ErrSyncQueueDisabled.Error())
+		return
+	}
+
+	var target shared.CleanupOpportunity
+	var job syncjobs.SyncJob
+	var err error
+	if req.DryRun {
+		target = opp
+		job, err = syncjobs.EnqueueHygieneApply(h.SyncJobs, spec.Kind, target, revision, true)
+	} else {
+		target, job, err = syncjobs.ApproveAndEnqueueHygieneApply(h.Hygiene, h.SyncJobs, spec.Kind, opp, revision)
+	}
 	if err != nil {
 		h.writeHygieneApplyError(w, err)
 		return
 	}
+	if h.SyncWorker != nil {
+		h.SyncWorker.Kick()
+	}
 
-	if h.HygieneRunner != nil {
-		updated, applyRes, err := h.HygieneRunner.ApproveCleanupOpportunity(r.Context(), claimed, revision)
-		if err != nil {
-			_, _ = h.Hygiene.RestoreOpportunityPending(id)
-			h.writeHygieneApplyError(w, err)
-			return
+	h.logInfo(r, "admin_hygiene", "cleanup opportunity approved",
+		"opportunity_id", target.ID, "service", target.Service, "check_id", target.CheckID,
+		"kind", target.Kind, "job_id", job.ID, "dry_run", req.DryRun)
+	h.auditAdminAction(r, target.Service+"/"+target.CheckID, target.Kind, "hygiene.opportunity.approve")
+
+	jobCopy := job
+	shared.WriteJSON(w, HygieneApproveResult{
+		Status:      "queued",
+		Opportunity: target,
+		Job:         &jobCopy,
+	})
+}
+
+func (h *Handlers) handleHygieneBatchApproveOpportunities(w http.ResponseWriter, r *http.Request) {
+	var req HygieneBatchApproveRequest
+	if !decodeHygieneJSON(w, r, &req, false) {
+		return
+	}
+	ids := dedupeHygieneIDs(req.IDs)
+	if len(ids) == 0 {
+		shared.WriteJSONError(w, http.StatusBadRequest, "ids must be non-empty")
+		return
+	}
+	if len(ids) > maxHygieneBatchApprove {
+		shared.WriteJSONError(w, http.StatusBadRequest, "too many opportunity ids in one batch")
+		return
+	}
+	if h.SyncJobs == nil || !h.SyncJobs.Enabled() {
+		shared.WriteJSONError(w, http.StatusServiceUnavailable, syncjobs.ErrSyncQueueDisabled.Error())
+		return
+	}
+
+	result := HygieneBatchApproveResult{
+		Approved: make([]HygieneBatchApproveItem, 0, len(ids)),
+		Failed:   make([]HygieneBatchApproveItem, 0),
+	}
+	for _, id := range ids {
+		item, statusCode, ok := h.approveSingleOpportunityForBatch(r, id, req.Revisions)
+		if ok {
+			result.Approved = append(result.Approved, item)
+		} else {
+			item.StatusCode = statusCode
+			result.Failed = append(result.Failed, item)
 		}
-		h.logInfo(r, "admin_hygiene", "cleanup opportunity approved",
-			"opportunity_id", updated.ID, "service", updated.Service, "check_id", updated.CheckID, "kind", updated.Kind)
-		h.auditAdminAction(r, updated.Service+"/"+updated.CheckID, updated.Kind, "hygiene.opportunity.approve")
-		shared.WriteJSON(w, map[string]any{"opportunity": updated, "result": applyRes})
-		return
+	}
+	if len(result.Approved) > 0 && h.SyncWorker != nil {
+		h.SyncWorker.Kick()
+	}
+	shared.WriteJSON(w, result)
+}
+
+func (h *Handlers) approveSingleOpportunityForBatch(r *http.Request, id string, revisions map[string]string) (HygieneBatchApproveItem, int, bool) {
+	var rev string
+	if revisions != nil {
+		rev = strings.TrimSpace(revisions[id])
+	}
+	if rev == "" {
+		return HygieneBatchApproveItem{ID: id, Error: hygiene.ErrRevisionRequired.Error()}, http.StatusBadRequest, false
 	}
 
-	applyRes, applyErr := provider.ApplyHygiene(r.Context(), claimed)
-	if errors.Is(applyErr, connectors.ErrHygieneReadOnly) {
-		_, _ = h.Hygiene.RestoreOpportunityPending(id)
-		shared.WriteJSONError(w, http.StatusBadRequest, connectors.ErrHygieneReadOnly.Error())
-		return
+	opp, ok := h.Hygiene.GetOpportunity(id)
+	if !ok {
+		return HygieneBatchApproveItem{ID: id, Error: "cleanup opportunity not found"}, http.StatusNotFound, false
 	}
-	if applyErr != nil {
-		_, _ = h.Hygiene.MarkOpportunityFailed(id, applyErr.Error())
-		h.logWarn(r, "admin_hygiene", "cleanup opportunity apply failed",
-			"opportunity_id", id, "service", claimed.Service, "check_id", claimed.CheckID, "error", applyErr)
-		shared.WriteJSONError(w, http.StatusBadGateway, applyErr.Error())
-		return
+	if opp.Status == shared.HygieneStatusApplying {
+		h.reconcileOrphanedApplyingOpportunity(&opp)
 	}
-	if !applyRes.Applied {
-		msg := strings.TrimSpace(applyRes.Message)
-		if msg == "" {
-			msg = "cleanup was not applied"
-		}
-		_, _ = h.Hygiene.MarkOpportunityFailed(id, msg)
-		shared.WriteJSONError(w, http.StatusBadGateway, msg)
-		return
+	if opp.Status != shared.HygieneStatusPending && opp.Status != shared.HygieneStatusFailed {
+		return HygieneBatchApproveItem{ID: id, Error: "cleanup opportunity is no longer pending"}, http.StatusConflict, false
+	}
+	if opp.Revision != rev {
+		return HygieneBatchApproveItem{ID: id, Error: hygiene.ErrRevisionMismatch.Error()}, http.StatusConflict, false
 	}
 
-	updated, err := h.Hygiene.MarkOpportunityApplied(id)
+	spec, _, found := connectors.FindHygieneCheck(h.Connectors, opp.Service, opp.CheckID)
+	if !found {
+		return HygieneBatchApproveItem{ID: id, Error: "hygiene check not found"}, http.StatusNotFound, false
+	}
+	if h.isServiceBlocked(opp.Service) {
+		return HygieneBatchApproveItem{ID: id, Error: "service blocked"}, http.StatusForbidden, false
+	}
+	if !spec.CanApply {
+		return HygieneBatchApproveItem{ID: id, Error: connectors.ErrHygieneReadOnly.Error()}, http.StatusBadRequest, false
+	}
+
+	claimed, job, err := syncjobs.ApproveAndEnqueueHygieneApply(h.Hygiene, h.SyncJobs, spec.Kind, opp, rev)
 	if err != nil {
-		shared.WriteJSONError(w, http.StatusInternalServerError, "failed to mark cleanup opportunity applied")
-		return
+		code := hygieneApplyErrorStatus(err)
+		return HygieneBatchApproveItem{ID: id, Error: err.Error()}, code, false
 	}
-	h.logInfo(r, "admin_hygiene", "cleanup opportunity applied",
-		"opportunity_id", updated.ID, "service", updated.Service, "check_id", updated.CheckID, "kind", updated.Kind)
-	h.auditAdminAction(r, updated.Service+"/"+updated.CheckID, updated.Kind, "hygiene.opportunity.approve")
-	shared.WriteJSON(w, map[string]any{"opportunity": updated, "result": applyRes})
+
+	h.logInfo(r, "admin_hygiene", "cleanup opportunity approved",
+		"opportunity_id", claimed.ID, "service", claimed.Service, "check_id", claimed.CheckID,
+		"kind", claimed.Kind, "job_id", job.ID, "dry_run", false)
+	h.auditAdminAction(r, claimed.Service+"/"+claimed.CheckID, claimed.Kind, "hygiene.opportunity.approve")
+
+	jobCopy := job
+	return HygieneBatchApproveItem{
+		ID:          claimed.ID,
+		Opportunity: claimed,
+		Job:         &jobCopy,
+	}, http.StatusOK, true
 }
 
 func (h *Handlers) handleHygieneDismissOpportunity(w http.ResponseWriter, r *http.Request, id string) {
+	if opp, ok := h.Hygiene.GetOpportunity(id); ok && opp.Status == shared.HygieneStatusApplying {
+		h.reconcileOrphanedApplyingOpportunity(&opp)
+	}
 	updated, err := h.Hygiene.DismissOpportunity(id)
 	if err != nil {
 		switch {
@@ -490,34 +588,62 @@ func (h *Handlers) handleHygieneDismissOpportunity(w http.ResponseWriter, r *htt
 	shared.WriteJSON(w, map[string]any{"opportunity": updated})
 }
 
-func (h *Handlers) writeHygieneRunError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, connectors.ErrHygieneCheckNotFound):
-		shared.WriteJSONError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, hygiene.ErrStoreDisabled):
-		shared.WriteJSONError(w, http.StatusServiceUnavailable, err.Error())
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		shared.WriteJSONError(w, http.StatusGatewayTimeout, err.Error())
-	default:
-		shared.WriteJSONError(w, http.StatusBadGateway, err.Error())
+// reconcileOrphanedApplyingOpportunity restores an opportunity stuck in
+// applying state back to pending when no active hygiene_apply job exists for
+// it, so an interrupted approval never blocks subsequent approve or dismiss
+// actions.
+func (h *Handlers) reconcileOrphanedApplyingOpportunity(opp *shared.CleanupOpportunity) bool {
+	if h == nil || opp == nil || h.Hygiene == nil || !h.Hygiene.Enabled() || opp.Status != shared.HygieneStatusApplying {
+		return false
 	}
+	if h.SyncJobs != nil && h.SyncJobs.Enabled() {
+		approvedRev, approvedJobID, ok := h.Hygiene.GetOpportunityApproval(opp.ID)
+		if ok && syncjobs.HasActiveHygieneApplyJob(h.SyncJobs, *opp, approvedRev, approvedJobID) {
+			return false
+		}
+	}
+	restored, err := h.Hygiene.RestoreOpportunityPending(opp.ID)
+	if err != nil {
+		return false
+	}
+	*opp = restored
+	return true
 }
 
 func (h *Handlers) writeHygieneApplyError(w http.ResponseWriter, err error) {
+	code := hygieneApplyErrorStatus(err)
+	shared.WriteJSONError(w, code, err.Error())
+}
+
+func hygieneApplyErrorStatus(err error) int {
 	switch {
 	case errors.Is(err, connectors.ErrHygieneReadOnly):
-		shared.WriteJSONError(w, http.StatusBadRequest, connectors.ErrHygieneReadOnly.Error())
+		return http.StatusBadRequest
 	case errors.Is(err, hygiene.ErrRevisionRequired):
-		shared.WriteJSONError(w, http.StatusBadRequest, err.Error())
+		return http.StatusBadRequest
 	case errors.Is(err, hygiene.ErrRevisionMismatch), errors.Is(err, hygiene.ErrInvalidTransition):
-		shared.WriteJSONError(w, http.StatusConflict, err.Error())
+		return http.StatusConflict
 	case errors.Is(err, hygiene.ErrOpportunityNotFound), errors.Is(err, connectors.ErrHygieneCheckNotFound):
-		shared.WriteJSONError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, hygiene.ErrStoreDisabled):
-		shared.WriteJSONError(w, http.StatusServiceUnavailable, err.Error())
+		return http.StatusNotFound
+	case errors.Is(err, hygiene.ErrStoreDisabled), errors.Is(err, syncjobs.ErrSyncQueueDisabled):
+		return http.StatusServiceUnavailable
 	default:
-		shared.WriteJSONError(w, http.StatusBadGateway, err.Error())
+		return http.StatusInternalServerError
 	}
+}
+
+func dedupeHygieneIDs(raw []string) []string {
+	seen := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		id := strings.TrimSpace(item)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	return out
 }
 
 func buildHygieneCheckView(spec shared.HygieneCheckSpec, cfg shared.HygieneCheckConfig, pending int) HygieneCheckView {

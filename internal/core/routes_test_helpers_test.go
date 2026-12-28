@@ -78,6 +78,7 @@ func adminAuthPathTests() []routeTestCase {
 		{"hygiene-checks-put", "PUT", "/v1/admin/hygiene/checks/svc/dup-check", true, false, dispatchAdmin},
 		{"hygiene-check-run", "POST", "/v1/admin/hygiene/checks/svc/dup-check/run", true, false, dispatchAdmin},
 		{"hygiene-opportunities-get", "GET", "/v1/admin/hygiene/opportunities", true, false, dispatchAdmin},
+		{"hygiene-opportunities-approve-batch", "POST", "/v1/admin/hygiene/opportunities/approve", true, false, dispatchAdmin},
 		{"hygiene-opportunity-approve", "POST", "/v1/admin/hygiene/opportunities/opp1/approve", true, false, dispatchAdmin},
 		{"hygiene-opportunity-dismiss", "POST", "/v1/admin/hygiene/opportunities/opp1/dismiss", true, false, dispatchAdmin},
 		{"admin-shell", "GET", "/v1/admin", true, false, dispatchAdmin},

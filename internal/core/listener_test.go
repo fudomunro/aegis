@@ -57,6 +57,7 @@ func TestAPIRouteAllowed(t *testing.T) {
 		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check"},
 		{http.MethodPost, "/v1/admin/hygiene/checks/svc/dup-check/run"},
 		{http.MethodGet, "/v1/admin/hygiene/opportunities"},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/approve"},
 		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve"},
 		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss"},
 		{http.MethodGet, "/metrics"},
@@ -224,6 +225,7 @@ func TestAdminMiddleware_ExternalAPI_NotFound(t *testing.T) {
 		{http.MethodGet, "/v1/admin/summary"},
 		{http.MethodGet, "/v1/admin/hygiene/checks"},
 		{http.MethodPut, "/v1/admin/hygiene/checks/svc/dup-check"},
+		{http.MethodPost, "/v1/admin/hygiene/opportunities/approve"},
 		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve"},
 		{http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss"},
 	} {

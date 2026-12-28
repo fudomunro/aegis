@@ -843,11 +843,12 @@ PATCH /v1/admin/apps/{id} — update {"name","scopes","disabled"}
 DELETE /v1/admin/apps/{id} — revoke an app
 POST /v1/admin/apps/{id}/rotate — issue a new token; the old one dies
 GET /v1/admin/hygiene/checks — list declared hygiene checks merged with persisted config and pending opportunity counts
-PUT /v1/admin/hygiene/checks/{service}/{check_id} — enable/disable a hygiene check and update its validated rules and cadence
-POST /v1/admin/hygiene/checks/{service}/{check_id}/run — trigger an on-demand hygiene check run
+PUT /v1/admin/hygiene/checks/{service}/{check_id} — enable/disable a hygiene check, update validated rules and cadence, and arm or disarm its recurring schedule
+POST /v1/admin/hygiene/checks/{service}/{check_id}/run — enqueue an idempotent hygiene_check sync job and return the job record (503 when the sync queue is disabled)
 GET /v1/admin/hygiene/opportunities — list cleanup opportunities (?service=&kind=&check_id=&status=)
-POST /v1/admin/hygiene/opportunities/{id}/approve {"revision":"…"} — approve a pending cleanup opportunity (requires reviewed revision; 409 on mismatch; refused for read-only checks)
-POST /v1/admin/hygiene/opportunities/{id}/dismiss — dismiss a pending cleanup opportunity
+POST /v1/admin/hygiene/opportunities/approve {"ids":[...],"revisions":{"<id>":"<rev>"}} — batch approve cleanup opportunities (requires a client-supplied reviewed revision for every ID; enqueues one hygiene_apply job per approved opportunity; 503 when the sync queue is disabled)
+POST /v1/admin/hygiene/opportunities/{id}/approve {"revision":"…","dry_run":false} — approve a reviewed cleanup opportunity, transition status to applying, and enqueue an idempotent hygiene_apply job (requires reviewed revision; 409 on mismatch; 400 for read-only checks; 503 when the sync queue is disabled)
+POST /v1/admin/hygiene/opportunities/{id}/dismiss — dismiss a pending or failed cleanup opportunity
 POST /me/photos/share — publish one photo to a share target (admin; see connect/bluesky.md)
 ```
 

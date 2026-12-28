@@ -40,6 +40,13 @@ Prometheus: `rate()` / `increase()` treat a drop as a counter reset. Agent
 identities are deliberately **not** used as label values (cardinality and
 privacy); per-agent detail stays in the admin Map and the audit log.
 
+Data-hygiene sync jobs (`hygiene_check` and `hygiene_apply`) are observed
+automatically through the same `aegis_sync_*` series (`aegis_sync_jobs_total`,
+`aegis_sync_retries_total`, `aegis_sync_job_duration_seconds`,
+`aegis_sync_queue_depth`, and `aegis_sync_last_success_timestamp_seconds`) with
+bounded labels (`job_type`, `state`, `service`, `error_class`, `kind`) — never
+`check_id` or `opportunity_id`.
+
 Scrape example:
 
 ```bash
@@ -147,5 +154,11 @@ and exposed through admin tooling — treat `audit_log.db` accordingly.
 ```
 
 Admin Library previews (`/v1/admin/library/{kind}`) are **not** audited as
-agent access, matching Map counting rules.
+agent access, matching Map counting rules. Similarly, data-hygiene management
+and background execution events are recorded with `surface="admin"` (check
+updates, manual run triggers, opportunity approvals, and dismissals) and
+`surface="sync"` (completed and failed cleanup applies, agent `sync-pipeline`),
+with redacted identifiers and fixed action reasons only — never tokens, rule
+values, or upstream financial/contact payloads — and never inflate agent access
+counters.
 

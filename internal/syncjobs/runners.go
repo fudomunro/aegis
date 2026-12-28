@@ -5,6 +5,7 @@ import (
 
 	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/core/copies"
+	"github.com/fudomunro/aegis/internal/core/hygiene"
 	"github.com/fudomunro/aegis/internal/core/mail"
 	"github.com/fudomunro/aegis/internal/library"
 	"github.com/fudomunro/aegis/internal/shared"
@@ -22,14 +23,23 @@ type Host interface {
 	// home and the service IDs of every member row (issue #365). Empty hub
 	// means no member is designated. Members are in configuration order.
 	SyncGroup(kind string) (hub string, members []string)
+	// InvalidateLibraryKind drops cached aggregates for one library kind.
+	InvalidateLibraryKind(kind string)
+	// InvalidateService drops cached transport and library entries for one service.
+	InvalidateService(service string)
+	// AuditSyncAction records a redacted background sync-pipeline event in the
+	// durable audit log (surface "sync", never agent access). Fail-open when
+	// audit logging is disabled.
+	AuditSyncAction(target, kind, action string, allowed bool)
 }
 
 // Runners owns the background-consistency execution: the mail ingest walks,
-// mirror repair, canary drift detection, freshness checks, and maintenance
-// capture. The hub constructs it and registers its runners on the queue's
-// RunnerRegistry (issue #358).
+// mirror repair, canary drift detection, freshness checks, data hygiene checks
+// and approved cleanup applies, and maintenance capture. The hub constructs it
+// and registers its runners on the queue's RunnerRegistry (issue #358).
 type Runners struct {
-	// Host is the hub seam (owner grants, service block checks).
+	// Host is the hub seam (owner grants, service block checks, cache
+	// invalidation, and sync-pipeline audit records).
 	Host Host
 	// Mirror is the agent data plane's mirror engine: adapter lookups,
 	// write placement, and copy recording.
@@ -47,6 +57,9 @@ type Runners struct {
 	// Conflicts is the durable conflict queue (issue #365 phase 3): the
 	// detected non-hub edits awaiting an accept/reject decision.
 	Conflicts *ConflictStore
+	// Hygiene is the durable data-hygiene config and cleanup-opportunity store
+	// (issues #433, #434). Nil when disabled.
+	Hygiene *hygiene.Store
 	// DataDir is the resolved local state directory (issue #74).
 	DataDir string
 	// Version and Commit stamp maintenance signal bundles.
@@ -69,4 +82,5 @@ func (r *Runners) Register(reg *RunnerRegistry) {
 	registerCanaryRunners(reg, r)
 	registerFreshnessRunners(reg, r)
 	registerConvergeRunners(reg, r)
+	registerHygieneRunners(reg, r)
 }

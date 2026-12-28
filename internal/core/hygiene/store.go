@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS cleanup_opportunities (
   items_json TEXT NOT NULL DEFAULT '[]',
   action_payload_json TEXT NOT NULL DEFAULT '{}',
   error TEXT NOT NULL DEFAULT '',
+  approved_revision TEXT NOT NULL DEFAULT '',
+  approved_job_id TEXT NOT NULL DEFAULT '',
   detected_at TEXT NOT NULL,
   resolved_at TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
@@ -182,6 +184,16 @@ func migrateHygieneColumns(db *sql.DB) error {
 			return err
 		}
 	}
+	if len(cols) > 0 && !cols["approved_revision"] {
+		if _, err := db.Exec(`ALTER TABLE cleanup_opportunities ADD COLUMN approved_revision TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
+	if len(cols) > 0 && !cols["approved_job_id"] {
+		if _, err := db.Exec(`ALTER TABLE cleanup_opportunities ADD COLUMN approved_job_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
 	return backfillMissingRevisions(db)
 }
 
@@ -246,6 +258,11 @@ func (s *Store) clock() time.Time {
 		return time.Now().UTC()
 	}
 	return s.now().UTC()
+}
+
+// Now returns the store's current UTC clock timestamp.
+func (s *Store) Now() time.Time {
+	return s.clock()
 }
 
 // --- Check configurations ---
@@ -369,6 +386,58 @@ ON CONFLICT(service, check_id) DO UPDATE SET
 		return shared.HygieneCheckConfig{}, fmt.Errorf("failed to read hygiene check config")
 	}
 	return cfg, nil
+}
+
+// UpdateCheckLastJob records the most recently queued job ID for (service,
+// checkID) without modifying LastRunAt or LastError.
+func (s *Store) UpdateCheckLastJob(service, checkID, lastJobID string) error {
+	if !s.Enabled() {
+		return ErrStoreDisabled
+	}
+	service = strings.TrimSpace(service)
+	checkID = strings.TrimSpace(checkID)
+	lastJobID = strings.TrimSpace(lastJobID)
+	if service == "" || checkID == "" {
+		return fmt.Errorf("hygiene check job update requires service and check_id")
+	}
+	nowS := formatHygieneTime(s.clock())
+	_, err := s.db.Exec(`
+INSERT INTO hygiene_check_configs (
+  service, check_id, enabled, rules_json, every_seconds,
+  last_run_at, last_error, last_job_id, created_at, updated_at
+) VALUES (?,?,0,'{}',0, '', '', ?, ?, ?)
+ON CONFLICT(service, check_id) DO UPDATE SET
+  last_job_id=excluded.last_job_id,
+  updated_at=excluded.updated_at
+`, service, checkID, lastJobID, nowS, nowS)
+	return err
+}
+
+// RecordCheckError records a redacted check-run failure and job ID for
+// (service, checkID) while preserving the previous LastRunAt timestamp.
+func (s *Store) RecordCheckError(service, checkID, lastErr, lastJobID string) error {
+	if !s.Enabled() {
+		return ErrStoreDisabled
+	}
+	service = strings.TrimSpace(service)
+	checkID = strings.TrimSpace(checkID)
+	if service == "" || checkID == "" {
+		return fmt.Errorf("hygiene check error requires service and check_id")
+	}
+	nowS := formatHygieneTime(s.clock())
+	lastErr = strings.TrimSpace(lastErr)
+	lastJobID = strings.TrimSpace(lastJobID)
+	_, err := s.db.Exec(`
+INSERT INTO hygiene_check_configs (
+  service, check_id, enabled, rules_json, every_seconds,
+  last_run_at, last_error, last_job_id, created_at, updated_at
+) VALUES (?,?,0,'{}',0, '', ?, ?, ?, ?)
+ON CONFLICT(service, check_id) DO UPDATE SET
+  last_error=excluded.last_error,
+  last_job_id=excluded.last_job_id,
+  updated_at=excluded.updated_at
+`, service, checkID, lastErr, lastJobID, nowS, nowS)
+	return err
 }
 
 // GetCheckConfig returns the persisted configuration for (service, checkID).
@@ -758,7 +827,7 @@ func (s *Store) DismissOpportunity(id string) (shared.CleanupOpportunity, error)
 	}
 	nowS := formatHygieneTime(s.clock())
 	res, err := s.db.Exec(`
-UPDATE cleanup_opportunities SET status=?, error='', resolved_at=?, updated_at=?
+UPDATE cleanup_opportunities SET status=?, error='', approved_revision='', approved_job_id='', resolved_at=?, updated_at=?
 WHERE id=? AND status IN (?, ?)
 `, shared.HygieneStatusDismissed, nowS, nowS, id, shared.HygieneStatusPending, shared.HygieneStatusFailed)
 	if err != nil {
@@ -784,21 +853,16 @@ WHERE id=? AND status IN (?, ?)
 }
 
 // ClaimOpportunityApplying atomically verifies expectedRevision and claims a
-// pending or failed opportunity for applying. Returns ErrRevisionRequired if
-// expectedRevision is empty, ErrOpportunityNotFound if id does not exist,
-// ErrInvalidTransition if the row is no longer pending/failed, and
-// ErrRevisionMismatch if the opportunity's current revision or content differs
-// from expectedRevision.
+// pending or failed opportunity for applying, persisting approved_revision so
+// every subsequent worker step verifies the exact proposal reviewed by the
+// admin. Returns ErrRevisionRequired if expectedRevision is empty,
+// ErrOpportunityNotFound if id does not exist, ErrInvalidTransition if the row
+// is no longer pending/failed, and ErrRevisionMismatch if the opportunity's
+// current revision or content differs from expectedRevision.
 func (s *Store) ClaimOpportunityApplying(id, expectedRevision string) (shared.CleanupOpportunity, error) {
 	if !s.Enabled() {
 		return shared.CleanupOpportunity{}, ErrStoreDisabled
 	}
-	id = strings.TrimSpace(id)
-	expectedRevision = strings.TrimSpace(expectedRevision)
-	if expectedRevision == "" {
-		return shared.CleanupOpportunity{}, ErrRevisionRequired
-	}
-
 	tx, err := s.db.Begin()
 	if err != nil {
 		return shared.CleanupOpportunity{}, err
@@ -809,6 +873,29 @@ func (s *Store) ClaimOpportunityApplying(id, expectedRevision string) (shared.Cl
 			_ = tx.Rollback()
 		}
 	}()
+	claimed, err := s.ClaimOpportunityApplyingTx(tx, id, expectedRevision, s.clock())
+	if err != nil {
+		return shared.CleanupOpportunity{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return shared.CleanupOpportunity{}, err
+	}
+	committed = true
+	return claimed, nil
+}
+
+// ClaimOpportunityApplyingTx atomically verifies expectedRevision and claims a
+// pending or failed opportunity for applying within an existing SQLite
+// transaction, persisting approved_revision and clearing approved_job_id.
+func (s *Store) ClaimOpportunityApplyingTx(tx *sql.Tx, id, expectedRevision string, now time.Time) (shared.CleanupOpportunity, error) {
+	if tx == nil {
+		return shared.CleanupOpportunity{}, ErrStoreDisabled
+	}
+	id = strings.TrimSpace(id)
+	expectedRevision = strings.TrimSpace(expectedRevision)
+	if expectedRevision == "" {
+		return shared.CleanupOpportunity{}, ErrRevisionRequired
+	}
 
 	row := tx.QueryRow(`SELECT `+opportunityColumns+` FROM cleanup_opportunities WHERE id=?`, id)
 	cur, err := scanOpportunity(row)
@@ -826,11 +913,11 @@ func (s *Store) ClaimOpportunityApplying(id, expectedRevision string) (shared.Cl
 		return shared.CleanupOpportunity{}, ErrRevisionMismatch
 	}
 
-	nowS := formatHygieneTime(s.clock())
+	nowS := formatHygieneTime(now)
 	res, err := tx.Exec(`
-UPDATE cleanup_opportunities SET status=?, updated_at=?
+UPDATE cleanup_opportunities SET status=?, error='', approved_revision=?, approved_job_id='', updated_at=?
 WHERE id=? AND status IN (?, ?) AND revision=?
-`, shared.HygieneStatusApplying, nowS, id, shared.HygieneStatusPending, shared.HygieneStatusFailed, expectedRevision)
+`, shared.HygieneStatusApplying, expectedRevision, nowS, id, shared.HygieneStatusPending, shared.HygieneStatusFailed, expectedRevision)
 	if err != nil {
 		return shared.CleanupOpportunity{}, err
 	}
@@ -841,19 +928,178 @@ WHERE id=? AND status IN (?, ?) AND revision=?
 	if n == 0 {
 		return shared.CleanupOpportunity{}, ErrRevisionMismatch
 	}
+	cur.Status = shared.HygieneStatusApplying
+	cur.Error = ""
+	cur.UpdatedAt = now.UTC()
+	return cur, nil
+}
+
+// SetOpportunityApprovedJobTx records the queued hygiene_apply job ID inside an
+// existing SQLite transaction.
+func (s *Store) SetOpportunityApprovedJobTx(tx *sql.Tx, id, jobID string, now time.Time) error {
+	if tx == nil {
+		return ErrStoreDisabled
+	}
+	id = strings.TrimSpace(id)
+	jobID = strings.TrimSpace(jobID)
+	nowS := formatHygieneTime(now)
+	_, err := tx.Exec(`
+UPDATE cleanup_opportunities SET approved_job_id=?, updated_at=?
+WHERE id=? AND status=?
+`, jobID, nowS, id, shared.HygieneStatusApplying)
+	return err
+}
+
+// SetOpportunityApprovedJobID records the queued hygiene_apply job ID for an
+// applying opportunity.
+func (s *Store) SetOpportunityApprovedJobID(id, jobID string) error {
+	if !s.Enabled() {
+		return ErrStoreDisabled
+	}
+	nowS := formatHygieneTime(s.clock())
+	_, err := s.db.Exec(`
+UPDATE cleanup_opportunities SET approved_job_id=?, updated_at=?
+WHERE id=? AND status=?
+`, strings.TrimSpace(jobID), nowS, strings.TrimSpace(id), shared.HygieneStatusApplying)
+	return err
+}
+
+// GetOpportunityApproval returns the persisted approved_revision and
+// approved_job_id for an opportunity ID.
+func (s *Store) GetOpportunityApproval(id string) (approvedRevision, approvedJobID string, ok bool) {
+	if !s.Enabled() {
+		return "", "", false
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return "", "", false
+	}
+	err := s.db.QueryRow(`SELECT approved_revision, approved_job_id FROM cleanup_opportunities WHERE id=?`, id).
+		Scan(&approvedRevision, &approvedJobID)
+	if err != nil {
+		return "", "", false
+	}
+	return strings.TrimSpace(approvedRevision), strings.TrimSpace(approvedJobID), true
+}
+
+// RecoverOrphanedApplying checks every applying opportunity against
+// hasActiveJob and atomically restores any claim that lacks an active apply job
+// back to pending (clearing error, approved_revision, and approved_job_id).
+// Returns the number of recovered opportunities.
+//
+// hasActiveJob is evaluated without holding an open transaction on s.db so
+// co-located callers that query a shared MaxOpenConns(1) SQLite handle inside
+// hasActiveJob cannot deadlock.
+func (s *Store) RecoverOrphanedApplying(hasActiveJob func(opp shared.CleanupOpportunity, approvedRevision, approvedJobID string) bool) (int, error) {
+	if !s.Enabled() {
+		return 0, ErrStoreDisabled
+	}
+	if hasActiveJob == nil {
+		return 0, nil
+	}
+
+	rows, err := s.db.Query(`SELECT `+opportunityColumns+`, approved_revision, approved_job_id FROM cleanup_opportunities WHERE status=?`,
+		shared.HygieneStatusApplying)
+	if err != nil {
+		return 0, err
+	}
+	type applyingRow struct {
+		opp        shared.CleanupOpportunity
+		approvedRv string
+		jobID      string
+	}
+	var applying []applyingRow
+	for rows.Next() {
+		var (
+			opp         shared.CleanupOpportunity
+			itemsJSON   string
+			payloadJSON string
+			detectedS   string
+			resolvedS   string
+			updS        string
+			approvedRev string
+			approvedJob string
+		)
+		if err := rows.Scan(&opp.ID, &opp.Service, &opp.Kind, &opp.CheckID, &opp.Fingerprint, &opp.Revision,
+			&opp.Status, &opp.Summary, &opp.Reason, &opp.ActionLabel,
+			&itemsJSON, &payloadJSON, &opp.Error,
+			&detectedS, &resolvedS, &updS, &approvedRev, &approvedJob); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		if itemsJSON != "" && itemsJSON != "[]" {
+			var items []shared.HygieneItemRef
+			if err := shared.DecodeHygieneJSON([]byte(itemsJSON), &items); err == nil {
+				opp.Items = items
+			}
+		}
+		if payloadJSON != "" && payloadJSON != "{}" {
+			var payload map[string]any
+			if err := shared.DecodeHygieneJSON([]byte(payloadJSON), &payload); err == nil {
+				opp.ActionPayload = payload
+			}
+		}
+		opp.DetectedAt = parseHygieneTime(detectedS)
+		opp.ResolvedAt = parseHygieneTime(resolvedS)
+		opp.UpdatedAt = parseHygieneTime(updS)
+		applying = append(applying, applyingRow{
+			opp:        opp,
+			approvedRv: strings.TrimSpace(approvedRev),
+			jobID:      strings.TrimSpace(approvedJob),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+
+	var orphans []applyingRow
+	for _, row := range applying {
+		if !hasActiveJob(row.opp, row.approvedRv, row.jobID) {
+			orphans = append(orphans, row)
+		}
+	}
+	if len(orphans) == 0 {
+		return 0, nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	nowS := formatHygieneTime(s.clock())
+	recovered := 0
+	for _, o := range orphans {
+		res, err := tx.Exec(`
+UPDATE cleanup_opportunities
+SET status=?, error='', resolved_at='', approved_revision='', approved_job_id='', updated_at=?
+WHERE id=? AND status=? AND approved_revision=? AND approved_job_id=?
+`, shared.HygieneStatusPending, nowS, o.opp.ID, shared.HygieneStatusApplying, o.approvedRv, o.jobID)
+		if err != nil {
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			recovered += int(n)
+		}
+	}
 	if err := tx.Commit(); err != nil {
-		return shared.CleanupOpportunity{}, err
+		return 0, err
 	}
 	committed = true
-	claimed, ok := s.GetOpportunity(id)
-	if !ok {
-		return shared.CleanupOpportunity{}, ErrOpportunityNotFound
-	}
-	return claimed, nil
+	return recovered, nil
 }
 
 // RestoreOpportunityPending returns an applying opportunity back to pending
-// (for example when a connector reports ErrHygieneReadOnly at apply time).
+// (for example on explicit durable job cancellation, orphaned claim recovery,
+// or when a connector reports ErrHygieneReadOnly at apply time).
 func (s *Store) RestoreOpportunityPending(id string) (shared.CleanupOpportunity, error) {
 	if !s.Enabled() {
 		return shared.CleanupOpportunity{}, ErrStoreDisabled
@@ -861,7 +1107,7 @@ func (s *Store) RestoreOpportunityPending(id string) (shared.CleanupOpportunity,
 	id = strings.TrimSpace(id)
 	nowS := formatHygieneTime(s.clock())
 	res, err := s.db.Exec(`
-UPDATE cleanup_opportunities SET status=?, error='', resolved_at='', updated_at=?
+UPDATE cleanup_opportunities SET status=?, error='', resolved_at='', approved_revision='', approved_job_id='', updated_at=?
 WHERE id=? AND status=?
 `, shared.HygieneStatusPending, nowS, id, shared.HygieneStatusApplying)
 	if err != nil {
@@ -893,7 +1139,7 @@ func (s *Store) MarkOpportunityApplied(id string) (shared.CleanupOpportunity, er
 	id = strings.TrimSpace(id)
 	nowS := formatHygieneTime(s.clock())
 	res, err := s.db.Exec(`
-UPDATE cleanup_opportunities SET status=?, error='', resolved_at=?, updated_at=?
+UPDATE cleanup_opportunities SET status=?, error='', approved_job_id='', resolved_at=?, updated_at=?
 WHERE id=? AND status IN (?, ?)
 `, shared.HygieneStatusApplied, nowS, nowS, id, shared.HygieneStatusApplying, shared.HygieneStatusPending)
 	if err != nil {
@@ -925,9 +1171,41 @@ func (s *Store) MarkOpportunityFailed(id, errMsg string) (shared.CleanupOpportun
 	id = strings.TrimSpace(id)
 	nowS := formatHygieneTime(s.clock())
 	res, err := s.db.Exec(`
-UPDATE cleanup_opportunities SET status=?, error=?, resolved_at=?, updated_at=?
+UPDATE cleanup_opportunities SET status=?, error=?, approved_revision='', approved_job_id='', resolved_at=?, updated_at=?
 WHERE id=? AND status IN (?, ?)
 `, shared.HygieneStatusFailed, strings.TrimSpace(errMsg), nowS, nowS, id, shared.HygieneStatusApplying, shared.HygieneStatusPending)
+	if err != nil {
+		return shared.CleanupOpportunity{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return shared.CleanupOpportunity{}, err
+	}
+	if n == 0 {
+		if _, exists := s.GetOpportunity(id); !exists {
+			return shared.CleanupOpportunity{}, ErrOpportunityNotFound
+		}
+		return shared.CleanupOpportunity{}, ErrInvalidTransition
+	}
+	updated, ok := s.GetOpportunity(id)
+	if !ok {
+		return shared.CleanupOpportunity{}, ErrOpportunityNotFound
+	}
+	return updated, nil
+}
+
+// RecordOpportunityApplyingError records a redacted retry error summary on an
+// opportunity that remains in the applying state while retrying.
+func (s *Store) RecordOpportunityApplyingError(id, errMsg string) (shared.CleanupOpportunity, error) {
+	if !s.Enabled() {
+		return shared.CleanupOpportunity{}, ErrStoreDisabled
+	}
+	id = strings.TrimSpace(id)
+	nowS := formatHygieneTime(s.clock())
+	res, err := s.db.Exec(`
+UPDATE cleanup_opportunities SET error=?, updated_at=?
+WHERE id=? AND status=?
+`, strings.TrimSpace(errMsg), nowS, id, shared.HygieneStatusApplying)
 	if err != nil {
 		return shared.CleanupOpportunity{}, err
 	}

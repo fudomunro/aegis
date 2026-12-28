@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fudomunro/aegis/internal/shared"
 )
 
 // Sync worker (issue #227): a small in-process pool that drains the job
@@ -33,10 +35,12 @@ type SyncRunner interface {
 	Run(ctx context.Context, job SyncJob) (SyncStep, error)
 }
 
-// RunnerRegistry maps (kind, job_type) to a runner.
+// RunnerRegistry maps (kind, job_type) to a runner, plus kind-agnostic
+// runners (Kind() == "") matched on job_type across any library kind.
 type RunnerRegistry struct {
-	mu      sync.RWMutex
-	runners map[string]SyncRunner
+	mu        sync.RWMutex
+	runners   map[string]SyncRunner
+	byJobType map[string]SyncRunner
 }
 
 // NewRunnerRegistry creates an empty registry.
@@ -45,27 +49,48 @@ func NewRunnerRegistry() *RunnerRegistry {
 }
 
 // Register adds a runner for each of its job types. Later registrations for
-// the same (kind, job_type) replace earlier ones — tests rely on that.
+// the same (kind, job_type) replace earlier ones — tests rely on that. A
+// runner whose Kind() is empty registers as kind-agnostic for its job types so
+// jobs for built-in, custom, or user-defined kinds all resolve cleanly.
 func (r *RunnerRegistry) Register(runner SyncRunner) {
 	if r == nil || runner == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	kind := strings.TrimSpace(runner.Kind())
 	for _, jt := range runner.JobTypes() {
-		r.runners[runner.Kind()+"\x00"+strings.TrimSpace(jt)] = runner
+		jt = strings.TrimSpace(jt)
+		if jt == "" {
+			continue
+		}
+		if kind == "" {
+			if r.byJobType == nil {
+				r.byJobType = make(map[string]SyncRunner)
+			}
+			r.byJobType[jt] = runner
+			continue
+		}
+		r.runners[kind+"\x00"+jt] = runner
 	}
 }
 
-// For returns the runner for a (kind, job_type) pair.
+// For returns the runner for a (kind, job_type) pair. Exact (kind, job_type)
+// registrations take precedence over kind-agnostic job-type registrations.
 func (r *RunnerRegistry) For(kind, jobType string) (SyncRunner, bool) {
 	if r == nil {
 		return nil, false
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	runner, ok := r.runners[strings.TrimSpace(kind)+"\x00"+strings.TrimSpace(jobType)]
-	return runner, ok
+	jt := strings.TrimSpace(jobType)
+	if runner, ok := r.runners[strings.TrimSpace(kind)+"\x00"+jt]; ok {
+		return runner, true
+	}
+	if runner, ok := r.byJobType[jt]; ok {
+		return runner, true
+	}
+	return nil, false
 }
 
 // Kinds lists the registered kinds (sorted), for the admin surface.
@@ -75,9 +100,12 @@ func (r *RunnerRegistry) Kinds() []string {
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	seen := make(map[string]bool, len(r.runners))
+	seen := make(map[string]bool, len(r.runners)+1)
 	for k := range r.runners {
 		seen[strings.SplitN(k, "\x00", 2)[0]] = true
+	}
+	if r.byJobType[SyncJobTypeHygieneCheck] != nil || r.byJobType[SyncJobTypeHygieneApply] != nil {
+		seen[shared.HygieneKindScope] = true
 	}
 	out := make([]string, 0, len(seen))
 	for k := range seen {
@@ -423,6 +451,18 @@ func (w *SyncWorker) runJob(ctx context.Context, job SyncJob) {
 	start := time.Now()
 	step, err := w.safeRun(stepCtx, runner, job)
 	elapsed := time.Since(start)
+
+	if err != nil && ctx.Err() != nil && w.store != nil && w.store.Enabled() {
+		// Worker pool is shutting down (Stop): return the job cleanly to
+		// queued without burning a retry attempt or overwriting payload/error.
+		if _, rerr := w.store.ReleaseOnShutdown(job); errors.Is(rerr, ErrSyncJobLost) {
+			w.logger.Info("sync step released on shutdown (job no longer owned)",
+				"job_id", job.ID, "kind", job.Kind, "job_type", job.JobType)
+		} else if rerr != nil {
+			w.logger.Warn("sync release on shutdown failed", "job_id", job.ID, "error", rerr)
+		}
+		return
+	}
 
 	if err == nil {
 		next, cerr := w.store.Complete(job, step)

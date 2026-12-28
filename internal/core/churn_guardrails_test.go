@@ -48,6 +48,7 @@ var allowedImports = map[string][]string{
 		"github.com/fudomunro/aegis/internal/connectors",
 		"github.com/fudomunro/aegis/internal/library",
 		"github.com/fudomunro/aegis/internal/core/copies",
+		"github.com/fudomunro/aegis/internal/core/hygiene",
 		"github.com/fudomunro/aegis/internal/core/mail",
 	},
 	// metrics consumes the sync rollup shape (SyncCounts) to render the

@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"runtime"
 	"testing"
+
+	"github.com/fudomunro/aegis/internal/shared"
 )
 
 func TestNormalizeDedupeLabel(t *testing.T) {
@@ -349,4 +351,35 @@ func absFloat(v float64) float64 {
 		return -v
 	}
 	return v
+}
+
+func TestNormalizeDetectedHygieneOpportunities(t *testing.T) {
+	in := []shared.CleanupOpportunity{
+		{
+			Summary: "Auto-filled",
+			Items:   []shared.HygieneItemRef{{ID: "b", Label: "B"}, {ID: "a", Label: "A"}},
+		},
+		{
+			Service:     "explicit-svc",
+			CheckID:     "explicit-chk",
+			Kind:        "explicit-kind",
+			Fingerprint: "fp-explicit",
+			Summary:     "Keep explicit",
+			Status:      shared.HygieneStatusApplied,
+		},
+	}
+	out := NormalizeDetectedHygieneOpportunities("svc", "dup-check", "records", in)
+	if len(out) != 2 {
+		t.Fatalf("len = %d, want 2", len(out))
+	}
+	if out[0].Service != "svc" || out[0].CheckID != "dup-check" || out[0].Kind != "records" || out[0].Status != shared.HygieneStatusPending {
+		t.Fatalf("out[0] defaults = %+v", out[0])
+	}
+	wantFP := HygieneOpportunityFingerprint("svc", "dup-check", []string{"b", "a"})
+	if out[0].Fingerprint != wantFP {
+		t.Fatalf("out[0].Fingerprint = %q, want %q", out[0].Fingerprint, wantFP)
+	}
+	if out[1].Service != "explicit-svc" || out[1].CheckID != "explicit-chk" || out[1].Kind != "explicit-kind" || out[1].Fingerprint != "fp-explicit" {
+		t.Fatalf("out[1] = %+v", out[1])
+	}
 }
