@@ -7,6 +7,14 @@ issue numbers; this file is where that context lives.
 
 ### Added
 
+- **Custom canonical display name controls in the data-hygiene admin UI.** When a
+  hygiene check declares `supports_canonical_rename: true` on apply-capable
+  cleanup opportunities, the admin UI (`internal/admin/web/admin.html`) lets
+  operators edit the surviving item's canonical display name inline on the card
+  or inside the **Approve** confirmation box, with live rename preview, **Reset**,
+  blank/length validation, **Dry run** validation using the edited name, and
+  batch approval support (`canonical_names` on `POST /v1/admin/hygiene/opportunities/approve`).
+
 - **YNAB duplicate-payee hygiene check (issue #436).** Hygiene Phase 4 adds
   YNAB payee listing (`ListPayees`, `ListUserPayees`, with `/plans/{plan_id}`
   to `/budgets/{budget_id}` fallback and optional pagination) and `payee_id` /

@@ -190,7 +190,7 @@ func TestYNABHygiene_EndToEndAdminSyncRunnerCacheInvalidationAndReadOnlyToken(t 
 		t.Fatalf("checksResp = %+v err=%v", checksResp, err)
 	}
 	chk := checksResp.Checks[0]
-	if chk.Service != "ynab" || chk.CheckID != "duplicate-payees" || chk.Kind != "transactions" || !chk.CanApply || len(chk.Rules) != 4 {
+	if chk.Service != "ynab" || chk.CheckID != "duplicate-payees" || chk.Kind != "transactions" || !chk.CanApply || !chk.SupportsCanonicalRename || len(chk.Rules) != 4 {
 		t.Fatalf("declared ynab check = %+v", chk)
 	}
 
@@ -212,15 +212,35 @@ func TestYNABHygiene_EndToEndAdminSyncRunnerCacheInvalidationAndReadOnlyToken(t 
 		t.Fatalf("GET opportunities = %d body=%s", w.Code, w.Body.String())
 	}
 	var oppResp struct {
-		Opportunities []shared.CleanupOpportunity `json:"opportunities"`
+		Opportunities []admin.HygieneOpportunityView `json:"opportunities"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &oppResp); err != nil || len(oppResp.Opportunities) != 1 {
 		t.Fatalf("oppResp = %+v err=%v", oppResp, err)
 	}
 	opp := oppResp.Opportunities[0]
+	if !opp.SupportsCanonicalRename || opp.DefaultCanonicalName != "Blue Bottle Cofee" {
+		t.Fatalf("expected supports_canonical_rename=true and default_canonical_name='Blue Bottle Cofee', got %+v", opp)
+	}
 	if opp.ActionPayload["canonical_payee_id"] != "p-canon" {
 		t.Fatalf("expected p-canon canonical (2 tx vs 1 tx), got %+v", opp.ActionPayload)
 	}
+
+	// 2b. Dry run with custom canonical_name validates rename upstream without mutating YNAB.
+	dryBody, _ := json.Marshal(admin.HygieneApproveRequest{
+		Revision:      opp.Revision,
+		DryRun:        true,
+		CanonicalName: "Blue Bottle Coffee",
+	})
+	w = httptest.NewRecorder()
+	dispatchAdmin(srv, w, adminRequest(http.MethodPost, "/v1/admin/hygiene/opportunities/"+opp.ID+"/approve", "admin-key", string(dryBody)))
+	if w.Code != http.StatusOK || drainSyncWorker(srv) != 1 {
+		t.Fatalf("dry run with canonical_name = %d body=%s", w.Code, w.Body.String())
+	}
+	mu.Lock()
+	if len(deletedPaths) != 0 || len(patchedBodies) != 0 {
+		t.Fatalf("dry run must not mutate upstream: deleted=%v patched=%v", deletedPaths, patchedBodies)
+	}
+	mu.Unlock()
 
 	// 3. Seed caches, approve with custom canonical_name -> worker deletes dup + renames canonical + invalidates caches.
 	srv.cache.Set("library:transactions|agg", "cached-tx", time.Minute)

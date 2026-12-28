@@ -269,7 +269,7 @@ listener (see [`api.md`](api.md)):
 | `/v1/admin/hygiene/checks/{service}/{check_id}` | `PUT` | Enable/disable a check, update validated rules/cadence, and arm or disarm its recurring schedule |
 | `/v1/admin/hygiene/checks/{service}/{check_id}/run` | `POST` | Enqueue an idempotent `hygiene_check` job and return the job record (`503` when the sync queue is disabled) |
 | `/v1/admin/hygiene/opportunities` | `GET` | List cleanup opportunities (`?service=&kind=&check_id=&status=`) |
-| `/v1/admin/hygiene/opportunities/approve` | `POST` | Batch approve (`{"ids":[...],"revisions":{...}}`) — requires a client-supplied reviewed revision per ID, validates each item, and queues one `hygiene_apply` job per approved opportunity |
+| `/v1/admin/hygiene/opportunities/approve` | `POST` | Batch approve (`{"ids":[...],"revisions":{...},"canonical_names":{...}}`) — requires a client-supplied reviewed revision per ID, supports optional per-ID `canonical_names` overrides, validates each item, and queues one `hygiene_apply` job per approved opportunity |
 | `/v1/admin/hygiene/opportunities/{id}/approve` | `POST` | Approve a reviewed cleanup opportunity (`{"revision":"...","canonical_name":"...","dry_run":true}` — `canonical_name` and `dry_run` optional), transition status to `applying`, and enqueue an idempotent `hygiene_apply` job (`400` for read-only checks, `409` on revision mismatch, `503` when the sync queue is disabled) |
 | `/v1/admin/hygiene/opportunities/{id}/dismiss` | `POST` | Dismiss a pending or failed cleanup opportunity and record an audit entry |
 
@@ -303,9 +303,13 @@ and excluded from the published API listener allowlist):
   card renders service, library kind, declared check label, `summary`, `reason`,
   `items[]` (with validated `http://`/`https://` upstream deep links opening in
   a new tab), and declared `action_label`. Apply-capable opportunities
-  (`can_apply: true`) offer inline confirmation before **Approve**, optional
-  **Dry run** preview (`dry_run: true`), and **Dismiss**, while showing inline
-  queued/running apply job state and dry-run results. Read-only checks
+  (`can_apply: true`) offer inline confirmation before **Approve** (including an
+  optional canonical display name input when the check declares
+  `supports_canonical_rename: true`), inline **Edit canonical name** editing
+  with **Reset** and live preview, optional **Dry run** preview (`dry_run: true`,
+  validating any custom canonical name without mutating upstream data), and
+  **Dismiss**, while showing inline queued/running apply job state and dry-run
+  results. Read-only checks
   (`can_apply: false`) show a clear note that the connector cannot apply changes
   automatically plus any declared upstream deep link instead of an Approve
   button. Multi-select checkboxes with **Approve selected** and **Dismiss

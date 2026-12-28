@@ -62,8 +62,13 @@ type hygieneCanonicalDisplayNameKey struct{}
 
 // HygieneCanonicalDisplayNameKey is the generic action_payload key used when an
 // admin supplies a custom clean display name for the surviving item during
-// cleanup approval.
-const HygieneCanonicalDisplayNameKey = "canonical_display_name"
+// cleanup approval. HygieneCanonicalRoleKey and HygieneCanonicalRoleValue mark
+// the proposed surviving canonical item inside CleanupOpportunity.Items[].Extra.
+const (
+	HygieneCanonicalDisplayNameKey = "canonical_display_name"
+	HygieneCanonicalRoleKey         = "role"
+	HygieneCanonicalRoleValue       = "canonical"
+)
 
 // MaxHygieneCanonicalNameLen bounds admin-supplied canonical display names.
 const MaxHygieneCanonicalNameLen = 200
@@ -110,6 +115,34 @@ func HygieneCanonicalDisplayName(ctx context.Context) string {
 	return s
 }
 
+// HygieneOpportunityCanonicalNames returns the default surviving item display
+// name and any custom canonical display name override currently recorded on opp.
+func HygieneOpportunityCanonicalNames(opp CleanupOpportunity) (defaultName, customName string) {
+	if opp.ActionPayload != nil {
+		if s, ok := opp.ActionPayload[HygieneCanonicalDisplayNameKey].(string); ok {
+			customName = strings.TrimSpace(s)
+		}
+		if s, ok := opp.ActionPayload["canonical_name"].(string); ok {
+			defaultName = strings.TrimSpace(s)
+		}
+	}
+	for _, item := range opp.Items {
+		if item.Extra == nil {
+			continue
+		}
+		if role, _ := item.Extra[HygieneCanonicalRoleKey].(string); role == HygieneCanonicalRoleValue {
+			if lbl := strings.TrimSpace(item.Label); lbl != "" {
+				defaultName = lbl
+				break
+			}
+		}
+	}
+	if defaultName == "" {
+		defaultName = customName
+	}
+	return defaultName, customName
+}
+
 // Hygiene rule input field types.
 const (
 	HygieneRuleTypeBool        = "bool"
@@ -141,14 +174,15 @@ type HygieneRuleField struct {
 
 // HygieneCheckSpec is a connector-owned declaration of one data-hygiene check.
 type HygieneCheckSpec struct {
-	ID                  string             `json:"id"`
-	Service             string             `json:"service"`
-	Kind                string             `json:"kind"`
-	Label               string             `json:"label"`
-	Description         string             `json:"description,omitempty"`
-	CanApply            bool               `json:"can_apply"`
-	Rules               []HygieneRuleField `json:"rules,omitempty"`
-	DefaultEverySeconds int                `json:"default_every_seconds,omitempty"`
+	ID                     string             `json:"id"`
+	Service                string             `json:"service"`
+	Kind                   string             `json:"kind"`
+	Label                  string             `json:"label"`
+	Description            string             `json:"description,omitempty"`
+	CanApply               bool               `json:"can_apply"`
+	SupportsCanonicalRename bool              `json:"supports_canonical_rename,omitempty"`
+	Rules                  []HygieneRuleField `json:"rules,omitempty"`
+	DefaultEverySeconds    int                `json:"default_every_seconds,omitempty"`
 }
 
 // HygieneCheckConfig is the persisted per-(service, check_id) configuration.

@@ -1340,3 +1340,106 @@ func TestHandleAdminHygiene_ApproveWithCanonicalNameOverride(t *testing.T) {
 		t.Fatalf("applied payload[%q] = %#v, want Clean Name", shared.HygieneCanonicalDisplayNameKey, got)
 	}
 }
+
+func TestHandleAdminHygiene_SupportsCanonicalRenameAndBatchCanonicalNames(t *testing.T) {
+	h, _, conn, _ := newHygieneTestHandlers(t)
+	conn.specs[0].SupportsCanonicalRename = true
+
+	// 1. GET /v1/admin/hygiene/checks exposes supports_canonical_rename.
+	w := httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodGet, "/v1/admin/hygiene/checks", ""))
+	var checksResp struct {
+		Checks []HygieneCheckView `json:"checks"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &checksResp); err != nil {
+		t.Fatal(err)
+	}
+	var dupPayeesChk *HygieneCheckView
+	for i := range checksResp.Checks {
+		if checksResp.Checks[i].Service == "svc-write" && checksResp.Checks[i].CheckID == "dup-payees" {
+			dupPayeesChk = &checksResp.Checks[i]
+			break
+		}
+	}
+	if dupPayeesChk == nil || !dupPayeesChk.SupportsCanonicalRename {
+		t.Fatalf("expected supports_canonical_rename=true on svc-write/dup-payees: %+v", checksResp.Checks)
+	}
+
+	// 2. GET /v1/admin/hygiene/opportunities exposes supports_canonical_rename, default_canonical_name, and custom_canonical_name.
+	opp1, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service:     "svc-write",
+		Kind:        "records",
+		CheckID:     "dup-payees",
+		Fingerprint: "fp-batch-cname-1",
+		Summary:     "Merge dup 1",
+		Items: []shared.HygieneItemRef{
+			{ID: "r1", Label: "Orig One", Extra: map[string]any{shared.HygieneCanonicalRoleKey: shared.HygieneCanonicalRoleValue}},
+			{ID: "r2", Label: "Dup One", Extra: map[string]any{shared.HygieneCanonicalRoleKey: "duplicate"}},
+		},
+		ActionPayload: map[string]any{"keeper_id": "r1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opp2, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service:     "svc-write",
+		Kind:        "records",
+		CheckID:     "dup-payees",
+		Fingerprint: "fp-batch-cname-2",
+		Summary:     "Merge dup 2",
+		Items: []shared.HygieneItemRef{
+			{ID: "r3", Label: "Orig Two", Extra: map[string]any{shared.HygieneCanonicalRoleKey: shared.HygieneCanonicalRoleValue}},
+			{ID: "r4", Label: "Dup Two", Extra: map[string]any{shared.HygieneCanonicalRoleKey: "duplicate"}},
+		},
+		ActionPayload: map[string]any{"keeper_id": "r3"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodGet, "/v1/admin/hygiene/opportunities?service=svc-write", ""))
+	var oppResp struct {
+		Opportunities []HygieneOpportunityView `json:"opportunities"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &oppResp); err != nil || len(oppResp.Opportunities) != 2 {
+		t.Fatalf("oppResp = %+v err=%v", oppResp, err)
+	}
+	for _, o := range oppResp.Opportunities {
+		if !o.SupportsCanonicalRename || o.DefaultCanonicalName == "" || o.CustomCanonicalName != "" {
+			t.Fatalf("unexpected canonical metadata on opp: %+v", o)
+		}
+	}
+
+	// 3. Batch approve with canonical_names overrides opp1's display name, rejects oversized on opp2.
+	tooLong := strings.Repeat("x", shared.MaxHygieneCanonicalNameLen+1)
+	batchReq, _ := json.Marshal(HygieneBatchApproveRequest{
+		IDs:       []string{opp1.ID, opp2.ID},
+		Revisions: map[string]string{opp1.ID: opp1.Revision, opp2.ID: opp2.Revision},
+		CanonicalNames: map[string]string{
+			opp1.ID: "Clean One",
+			opp2.ID: tooLong,
+		},
+	})
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/approve", string(batchReq)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("batch approve = %d body=%s", w.Code, w.Body.String())
+	}
+	var batchRes HygieneBatchApproveResult
+	if err := json.Unmarshal(w.Body.Bytes(), &batchRes); err != nil {
+		t.Fatal(err)
+	}
+	if len(batchRes.Approved) != 1 || batchRes.Approved[0].ID != opp1.ID || len(batchRes.Failed) != 1 || batchRes.Failed[0].ID != opp2.ID {
+		t.Fatalf("batchRes = %+v", batchRes)
+	}
+	if got := batchRes.Approved[0].Opportunity.ActionPayload[shared.HygieneCanonicalDisplayNameKey]; got != "Clean One" {
+		t.Fatalf("batch approved canonical name = %#v, want Clean One", got)
+	}
+	if batchRes.Approved[0].Opportunity.Revision == opp1.Revision {
+		t.Fatal("expected revision to update when canonical_name is supplied in batch")
+	}
+	runQueuedJobs(t, h)
+	if conn.applyCalled != 1 || conn.lastApplied.ActionPayload[shared.HygieneCanonicalDisplayNameKey] != "Clean One" {
+		t.Fatalf("worker applied = (%d, %+v)", conn.applyCalled, conn.lastApplied.ActionPayload)
+	}
+}

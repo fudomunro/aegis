@@ -548,6 +548,47 @@ func TestHygieneCanonicalDisplayNameContext(t *testing.T) {
 	}
 }
 
+func TestHygieneOpportunityCanonicalNames(t *testing.T) {
+	opp := CleanupOpportunity{
+		Items: []HygieneItemRef{
+			{ID: "d1", Label: "Duplicate", Extra: map[string]any{HygieneCanonicalRoleKey: "duplicate"}},
+			{ID: "c1", Label: "Original Name", Extra: map[string]any{HygieneCanonicalRoleKey: HygieneCanonicalRoleValue}},
+		},
+		ActionPayload: map[string]any{
+			"canonical_name": "Fallback Name",
+		},
+	}
+	def, custom := HygieneOpportunityCanonicalNames(opp)
+	if def != "Original Name" || custom != "" {
+		t.Fatalf("without override = (%q, %q), want (Original Name, \"\")", def, custom)
+	}
+
+	// Custom override in action_payload is returned alongside original default name.
+	opp.ActionPayload[HygieneCanonicalDisplayNameKey] = "  Clean Name  "
+	def, custom = HygieneOpportunityCanonicalNames(opp)
+	if def != "Original Name" || custom != "Clean Name" {
+		t.Fatalf("with override = (%q, %q), want (Original Name, Clean Name)", def, custom)
+	}
+
+	// Falls back to canonical_name in payload when no canonical-role item exists.
+	opp2 := CleanupOpportunity{
+		ActionPayload: map[string]any{"canonical_name": "Payload Default"},
+	}
+	def, custom = HygieneOpportunityCanonicalNames(opp2)
+	if def != "Payload Default" || custom != "" {
+		t.Fatalf("payload fallback = (%q, %q)", def, custom)
+	}
+
+	// When only canonical_display_name exists, default falls back to it.
+	opp3 := CleanupOpportunity{
+		ActionPayload: map[string]any{HygieneCanonicalDisplayNameKey: "Only Custom"},
+	}
+	def, custom = HygieneOpportunityCanonicalNames(opp3)
+	if def != "Only Custom" || custom != "Only Custom" {
+		t.Fatalf("custom-only fallback = (%q, %q)", def, custom)
+	}
+}
+
 func TestHygieneApplyResult_MultiStepAndAlreadyAppliedJSON(t *testing.T) {
 	res := HygieneApplyResult{
 		Applied:        true,
