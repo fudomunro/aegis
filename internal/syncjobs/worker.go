@@ -166,6 +166,8 @@ type SyncWorker struct {
 	// now is the clock for lease/claim decisions. Tests replace it to walk
 	// past backoff windows without sleeping.
 	now func() time.Time
+	// leaseRenewInterval overrides syncJobLease/3 in tests when positive.
+	leaseRenewInterval time.Duration
 
 	mu      sync.Mutex
 	started bool
@@ -623,6 +625,9 @@ func (w *SyncWorker) keepLeaseAlive(job SyncJob, stop <-chan struct{}, cancel co
 	// Renew well before the lease would lapse; a failed renewal cancels the
 	// step so we never write against a job someone else now owns.
 	interval := syncJobLease / 3
+	if w.leaseRenewInterval > 0 {
+		interval = w.leaseRenewInterval
+	}
 	if interval <= 0 {
 		interval = time.Minute
 	}
