@@ -26,7 +26,7 @@ gap — first follow-up consumer, not in scope), **#16** / **#139** (canonical
 home, multi-source mail).
 Related product rules: fail-open; canonical home stays the live provider
 (#16); mail retrieval is the library surface (`/me/messages`);
-Aegis does not store media beyond the compressed mirror; coverage floor 80%.
+Aegis does not store media beyond the compressed mirror; coverage floor 85%.
 
 > **Update (#311):** agent mail retrieval is now one surface —
 > `GET /me/messages` with full-history filters and a fetch
@@ -339,7 +339,7 @@ as before.
       time, `/me/messages` since #311): cursors resume mid-export,
       fail-open holds, Gmail quota pauses without skipping a page,
       multi-source merge on RFC Message-ID intact.
-- [ ] `go vet ./...`, `go test ./... -count=1 -race`, coverage ≥ 80%,
+- [ ] `go vet ./...`, `go test ./... -count=1 -race`, coverage ≥ 85%,
       staticcheck clean, `go build -o aegis .`
 - [ ] AGENTS.md documents the `MailIngest` extension point; the #266
       carve-out note points at the landed result.

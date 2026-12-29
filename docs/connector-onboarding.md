@@ -9,7 +9,7 @@ Related issues: **#265** (this note), **#254** (the cleanup this completes),
 VIP-Service wizard).
 Related product rules: fail-open; Aegis owns OAuth; secrets omitted from
 API/UI responses; admin stays in-tailnet; named-service connectors; coverage
-floor 80%.
+floor 85%.
 
 ---
 
@@ -426,7 +426,7 @@ knowledge.
 | Secret leakage through spec/status/results | Presence flags only; runner strips anything the spec marks `Secret`/`SecretHeaders`; extend the existing secret-hygiene tests to every onboarding response shape |
 | Fail-open regression | Runner treats connector errors as failed checks/hints, never 500s the admin page; pre-request hook untouched |
 | Admin JSON change breaks the UI | `admin.html` migrates in the same PR as each flow; it is the only consumer (admin is in-tailnet, not agent API) |
-| Coverage floor noise from moved files | Tests move with the source; runner + connector suites together must hold the 80% floor each PR |
+| Coverage floor noise from moved files | Tests move with the source; runner + connector suites together must hold the 85% floor each PR |
 | Scope creep into import-store admin | Explicitly out of scope (§2); revisit only if the generic panel is asked for there |
 | OAuth path confusion | Onboarding never authenticates with providers. A future OAuth-needing flow declares a `save` action that *links* to the existing connections flow; tokens stay core-owned |
 
@@ -445,7 +445,7 @@ knowledge.
       tables); it points at the admin surface that renders the live contract.
 - [ ] Fail-open, "Aegis owns OAuth", secrets-omitted, and in-tailnet admin all
       hold — covered by tests, not by convention.
-- [ ] `go vet ./...`, `go test ./... -count=1 -race`, coverage ≥ 80%,
+- [ ] `go vet ./...`, `go test ./... -count=1 -race`, coverage ≥ 85%,
       staticcheck clean, `go build -o aegis .`
 - [ ] AGENTS.md documents the `Onboarder` extension point.
 

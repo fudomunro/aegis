@@ -72,7 +72,7 @@ These are non-negotiable (see `AGENTS.md`). New kinds inherit them.
    `kind_literal_hygiene_test.go` enforces this (its per-file allowlist may
    only shrink).
 7. **Coverage floor stays.** New write paths need tests before merge
-   (`go test` + 80% floor).
+   (`go test` + 85% floor).
 
 ---
 
@@ -246,7 +246,7 @@ directions — a kind missing a route or a route without a kind fails CI.
 - [ ] Tests: merge pairs, aggregate (hit/miss/permission), search if
       `Search` is declared, stamps
 - [ ] README / `docs/api.md` agent-facing semantics
-- [ ] `go vet ./...`, `go test ./... -count=1 -race`, coverage ≥ 80%,
+- [ ] `go vet ./...`, `go test ./... -count=1 -race`, coverage ≥ 85%,
       staticcheck clean
 
 ---

@@ -56,7 +56,7 @@ them away.
   per-service inline OAuth dual paths.
 - **Aegis does not store media.** Canonical content stays on the source
   service. `canonical_for` marks the non-Aegis home per library kind.
-- **Coverage floor stays.** CI fails below **80%** statement coverage. Raise
+- **Coverage floor stays.** CI fails below **85%** statement coverage. Raise
   the floor when the suite grows; do **not** lower it to land untested write
   paths.
 - **Secrets stay out of git.** Never commit `aegis.json`, `tokens.json`,
@@ -410,7 +410,7 @@ diff, and each heavy job runs only when the change can reach it — the Test
 job skips structurally inert diffs, Lint/Build run on Go changes, and each
 fuzz group runs when the code its targets exercise changed. Whenever it
 runs, the Test job is the full suite: `go vet`, race tests + coverage, an
-**80% floor**, plus **staticcheck** (findings are blocking), a **30s fuzz
+**85% floor**, plus **staticcheck** (findings are blocking), a **30s fuzz
 pass** over the hostile-input parsers, and `go build -o aegis .`. Unknown
 scope runs everything.
 
@@ -549,7 +549,7 @@ decided:
 
 - `go vet ./...` clean
 - `go test ./... -count=1 -race` passing
-- Coverage profile meets or beats the 80% floor
+- Coverage profile meets or beats the 85% floor
 - README/SECURITY/example config updated if user-visible behavior or config
   fields changed
 - No secrets or live tokens in the diff

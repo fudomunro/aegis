@@ -168,8 +168,8 @@ type SearchResponse struct {
 	// filtered count only while Truncated is false. The window is sized to
 	// the page (see searchWindow), so a deep page or a big result set loads
 	// more rows and reports a bigger Total.
-	Total int `json:"total"`
-	Limit int `json:"limit"`
+	Total  int `json:"total"`
+	Limit  int `json:"limit"`
 	Offset int `json:"offset"`
 	// NextCursor continues the walk; omitted at the end (issue #185).
 	NextCursor string `json:"next_cursor,omitempty"`
@@ -904,6 +904,9 @@ func (a *Archive) SaveSyncCursor(service string, cur shared.MailIngestCursor) er
 }
 
 func (a *Archive) GetMeta(key string) (string, error) {
+	if a == nil || a.db == nil {
+		return "", fmt.Errorf("mail archive disabled")
+	}
 	var v string
 	err := a.db.QueryRow(`SELECT value FROM mail_meta WHERE key=?`, key).Scan(&v)
 	if err == sql.ErrNoRows {
@@ -1077,6 +1080,9 @@ func scanMailRows(rows *sql.Rows, withBody bool) (Record, error) {
 // Gmail and Takeout may both hold the same RFC Message-ID as separate sources
 // (issue #139).
 func (a *Archive) hasSourceRecord(rec Record) (bool, error) {
+	if a == nil || a.db == nil {
+		return false, fmt.Errorf("mail archive disabled")
+	}
 	if id := kinds.NormalizeMessageID(rec.MessageID); id != "" {
 		var n int
 		err := a.db.QueryRow(`SELECT COUNT(*) FROM mail_messages WHERE message_id=? AND service=?`,

@@ -54,7 +54,7 @@ the shared word “agent”.
 | Example config | `aegis.example.json` | End user, Developer integrator | Self-describing `description` fields. |
 | Site README | `site/README.md` | Maintainer of marketing copy | Claim-sync guardrails. |
 | Walkthrough brief | `experiments/learn.md` | Coding agent | Regenerate walkthrough with commit stamp. |
-| CI workflow | `.github/workflows/ci.yml` | Developer, Coding agent, CI | 80% floor, staticcheck, fuzz. |
+| CI workflow | `.github/workflows/ci.yml` | Developer, Coding agent, CI | 85% floor, staticcheck, fuzz. |
 
 ### API language
 

@@ -185,7 +185,7 @@ jobs:
           total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/,"",$3); print $3}')
           echo "total coverage: ${total}%"
           # Fail if statement coverage drops below the floor (raise as suites grow).
-          floor=80.0
+          floor=85.0
           awk -v t="$total" -v f="$floor" 'BEGIN {
             if (t+0 < f+0) {
               printf "coverage %.1f%% is below floor %.1f%%\n", t+0, f+0

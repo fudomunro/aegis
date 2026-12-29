@@ -31,7 +31,7 @@ go build -o aegis .
 ```
 
 CI fails if statement coverage drops below the floor in `.github/workflows/ci.yml`
-(currently 80%). Raise the floor when the suite grows; do not lower it to land a
+(currently 85%). Raise the floor when the suite grows; do not lower it to land a
 change that only adds untested write paths.
 
 ### Sample data

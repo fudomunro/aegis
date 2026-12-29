@@ -19,7 +19,7 @@ extraction — their final homes are settled here), **#325** (dissolution of
 — the `syncjobs` name), **#312** (kind-owned routes, `Host` seam).
 
 Related product rules: kind-centric surface; named-service connectors;
-fail-open; Aegis owns OAuth; coverage floor 80%. This restructure is
+fail-open; Aegis owns OAuth; coverage floor 85%. This restructure is
 structure only — no route, model, config-schema, or behavior changes.
 
 ---
@@ -266,7 +266,7 @@ file-level rows:
 ## Move phases
 
 Each phase is one `refactor/…` branch and PR; tests move with the code; the
-guardrails table updates in the same commit; the 80% floor never bends.
+guardrails table updates in the same commit; the 85% floor never bends.
 
 | Phase | Scope | Rules/tests touch |
 |-------|-------|-------------------|
