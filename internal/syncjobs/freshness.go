@@ -286,6 +286,11 @@ func (e *FreshnessEngine) recordDivergence(rec copies.Record, cur copies.Version
 		return
 	}
 	if hasTS {
+		// Honor an operator's explicit Reject (kept) on this member copy so
+		// freshness never re-flags it on subsequent runs (issue #369).
+		if activeTS.MemberStates != nil && activeTS.MemberStates[rec.Service].Status == shared.TombstoneMemberKept {
+			return
+		}
 		// An active tombstone exists for this entity on the canonical home:
 		// only flag a delete conflict if the member copy STILL exists AND diverged
 		// from its recorded watermark (otherwise propagation will handle it).

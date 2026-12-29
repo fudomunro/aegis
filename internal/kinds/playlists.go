@@ -355,8 +355,12 @@ func playlistsDeleteOps(h Host) *DeleteOps {
 						return DeleteMemberResult{}, perr
 					}
 					liveCount := ref.TrackCount
-					if liveCount == 0 && len(page.Tracks) > 0 {
-						liveCount = len(page.Tracks)
+					if liveCount == 0 && (len(page.Tracks) > 0 || input.ItemCount > 0) {
+						if memberTracks, terr := playlistTracksFor(ctx, h, input.Member, memberID, "delete count check"); terr == nil {
+							liveCount = len(memberTracks)
+						} else {
+							liveCount = len(page.Tracks)
+						}
 					}
 					if input.Name != "" && ref.Name != "" && ref.Name != input.Name {
 						return DeleteMemberResult{
@@ -457,6 +461,37 @@ func playlistsDeleteOps(h Host) *DeleteOps {
 			if err != nil {
 				return nil, err
 			}
+			var snap playlistDeleteSnapshot
+			hasSnap := false
+			if len(snapshot) > 0 {
+				if json.Unmarshal(snapshot, &snap) == nil && snap.Name != "" {
+					hasSnap = true
+					if subject == "" {
+						subject = snap.Name
+					}
+				}
+			}
+			// Check if already present on hub before placing from snapshot/member so
+			// recovery never creates duplicates (issue #369).
+			if fromService == "" {
+				if src, lerr := OpFor[PlaylistProvider](h, hub, "restore check"); lerr == nil {
+					if all, _, lerr := src.ListUserPlaylists(ctx); lerr == nil {
+						for _, pl := range all {
+							id := playlistSourceID(pl, hub)
+							if (sourceID != "" && id == sourceID) ||
+								(subject != "" && NormalizeIdentityKey(pl.Name) == NormalizeIdentityKey(subject)) ||
+								(hasSnap && NormalizeIdentityKey(pl.Name) == NormalizeIdentityKey(snap.Name)) {
+								return []ItemStamp{{
+									EntityName: CollectionEntityKey("playlists", hub, id),
+									Service:    hub,
+									ExternalID: id,
+									Name:       pl.Name,
+								}}, nil
+							}
+						}
+					}
+				}
+			}
 			if fromService != "" {
 				plID := resolvePlaylistIDFromKey("", entityKey, fromService)
 				if src, err := OpFor[PlaylistProvider](h, fromService, "restore source"); err == nil {
@@ -478,6 +513,23 @@ func playlistsDeleteOps(h Host) *DeleteOps {
 				if plID == "" {
 					plID = sourceID
 				}
+				if subject != "" {
+					if hubSrc, herr := OpFor[PlaylistProvider](h, hub, "restore check"); herr == nil {
+						if all, _, lerr := hubSrc.ListUserPlaylists(ctx); lerr == nil {
+							for _, pl := range all {
+								id := playlistSourceID(pl, hub)
+								if NormalizeIdentityKey(pl.Name) == NormalizeIdentityKey(subject) {
+									return []ItemStamp{{
+										EntityName: CollectionEntityKey("playlists", hub, id),
+										Service:    hub,
+										ExternalID: id,
+										Name:       pl.Name,
+									}}, nil
+								}
+							}
+						}
+					}
+				}
 				tracks, err := playlistTracksFor(ctx, h, fromService, plID, "restore source")
 				if err != nil {
 					return nil, err
@@ -496,36 +548,17 @@ func playlistsDeleteOps(h Host) *DeleteOps {
 					Name:       subject,
 				}}, nil
 			}
-			if len(snapshot) > 0 {
-				var snap playlistDeleteSnapshot
-				if err := json.Unmarshal(snapshot, &snap); err == nil && snap.Name != "" {
-					res, err := dst.PlacePlaylistItems(ctx, "", snap.Name, stripTrackRefs(snap.Tracks))
-					if err != nil {
-						return nil, err
-					}
-					return []ItemStamp{{
-						EntityName: CollectionEntityKey("playlists", hub, res.PlaylistID),
-						Service:    hub,
-						ExternalID: res.PlaylistID,
-						Name:       snap.Name,
-					}}, nil
+			if hasSnap {
+				res, err := dst.PlacePlaylistItems(ctx, "", snap.Name, stripTrackRefs(snap.Tracks))
+				if err != nil {
+					return nil, err
 				}
-			}
-			// Check if the playlist is already back on hub.
-			if src, err := OpFor[PlaylistProvider](h, hub, "restore check"); err == nil {
-				if all, _, lerr := src.ListUserPlaylists(ctx); lerr == nil {
-					for _, pl := range all {
-						id := playlistSourceID(pl, hub)
-						if (sourceID != "" && id == sourceID) || (subject != "" && NormalizeIdentityKey(pl.Name) == NormalizeIdentityKey(subject)) {
-							return []ItemStamp{{
-								EntityName: CollectionEntityKey("playlists", hub, id),
-								Service:    hub,
-								ExternalID: id,
-								Name:       pl.Name,
-							}}, nil
-						}
-					}
-				}
+				return []ItemStamp{{
+					EntityName: CollectionEntityKey("playlists", hub, res.PlaylistID),
+					Service:    hub,
+					ExternalID: res.PlaylistID,
+					Name:       snap.Name,
+				}}, nil
 			}
 			return nil, fmt.Errorf("no playlist snapshot or surviving copy available to restore")
 		},

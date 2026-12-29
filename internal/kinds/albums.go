@@ -108,7 +108,7 @@ func albumsConvergePlan(h Host) *ConvergePlan {
 				return PlaceResult{}, err
 			}
 			res, err := dst.SaveAlbums(ctx, albums)
-			return PlaceResult{Copied: res.Copied, Skips: res.Skips}, err
+			return PlaceResult{Copied: res.Copied, Placed: res.Placed, Skips: res.Skips}, err
 		},
 		MemberExtras: func(ctx context.Context, hub, member, _, _ string) (int, func(context.Context) error, error) {
 			memberList, err := savedAlbumsFor(ctx, h, member, "conflict source")
@@ -149,7 +149,7 @@ func albumsDeleteOps(h Host) *DeleteOps {
 			Note:            "Removes only the previously synced saved album on replicas that support unsave; member-only saves survive untouched.",
 		},
 		ListHubKeys: func(ctx context.Context, hub string) (map[string]bool, bool, error) {
-			albums, err := savedAlbumsFor(ctx, h, hub, "delete detect")
+			albums, truncated, err := savedAlbumsForWithTrunc(ctx, h, hub, "delete detect")
 			if err != nil {
 				return nil, false, err
 			}
@@ -165,7 +165,7 @@ func albumsDeleteOps(h Host) *DeleteOps {
 					keys[ItemEntityKey("albums", name)] = true
 				}
 			}
-			return keys, false, nil
+			return keys, truncated, nil
 		},
 		CaptureSnapshot: func(ctx context.Context, service, sourceID, entityKey, itemKey string) (json.RawMessage, string, error) {
 			albums, err := savedAlbumsFor(ctx, h, service, "delete snapshot")
@@ -221,6 +221,9 @@ func albumsDeleteOps(h Host) *DeleteOps {
 			if err != nil {
 				return false, err
 			}
+			if res.Removed == 0 && res.AlreadyGone == 0 && len(res.Skipped) > 0 {
+				return false, fmt.Errorf("cannot unsave album on canonical home: %s", res.Skipped[0].Reason)
+			}
 			return res.AlreadyGone > 0 && res.Removed == 0, nil
 		},
 		DeleteOnMember: func(ctx context.Context, input DeleteMemberInput) (DeleteMemberResult, error) {
@@ -232,7 +235,7 @@ func albumsDeleteOps(h Host) *DeleteOps {
 					SkippedReason: "unsaving albums on replicas is not supported by this member",
 				}, nil
 			}
-			albums, lerr := savedAlbumsFor(ctx, h, input.Member, "unsave member check")
+			albums, _, lerr := savedAlbumsForWithTrunc(ctx, h, input.Member, "unsave member check")
 			if lerr != nil {
 				return DeleteMemberResult{}, lerr
 			}
@@ -255,6 +258,17 @@ func albumsDeleteOps(h Host) *DeleteOps {
 			if err != nil {
 				return DeleteMemberResult{}, err
 			}
+			if res.Removed == 0 && res.AlreadyGone == 0 && len(res.Skipped) > 0 {
+				reason := res.Skipped[0].Reason
+				if reason == "" {
+					reason = "album could not be unsaved on this member"
+				}
+				return DeleteMemberResult{
+					Status:        shared.TombstoneMemberSkipped,
+					Mode:          "unsave_album",
+					SkippedReason: reason,
+				}, nil
+			}
 			return DeleteMemberResult{
 				Status:      shared.TombstoneMemberUnsaved,
 				Mode:        "unsave_album",
@@ -265,6 +279,41 @@ func albumsDeleteOps(h Host) *DeleteOps {
 			dst, err := OpFor[AlbumWriteProvider](h, hub, "restore hub")
 			if err != nil {
 				return nil, err
+			}
+			var snap albumDeleteSnapshot
+			hasSnap := false
+			if len(snapshot) > 0 {
+				if json.Unmarshal(snapshot, &snap) == nil && snap.Album.Name != "" {
+					hasSnap = true
+					if subject == "" {
+						subject = snap.Album.Name
+					}
+				}
+			}
+			// Check if already present on hub first to avoid duplicates (issue #369).
+			if fromService == "" {
+				if albums, _, lerr := savedAlbumsForWithTrunc(ctx, h, hub, "restore check"); lerr == nil {
+					if a, ok := matchAlbumForDelete(albums, hub, sourceID, entityKey, itemKey, subject); ok {
+						return []ItemStamp{{
+							EntityName: AlbumIdentityKey(a),
+							Service:    hub,
+							ExternalID: sourceID,
+							Name:       a.Name,
+						}}, nil
+					}
+					if hasSnap {
+						for _, existing := range albums {
+							if AlbumsMatch(existing, snap.Album) {
+								return []ItemStamp{{
+									EntityName: AlbumIdentityKey(existing),
+									Service:    hub,
+									ExternalID: sourceID,
+									Name:       existing.Name,
+								}}, nil
+							}
+						}
+					}
+				}
 			}
 			var target Album
 			found := false
@@ -277,24 +326,11 @@ func albumsDeleteOps(h Host) *DeleteOps {
 				if !found {
 					return nil, fmt.Errorf("saved album not found on %s", fromService)
 				}
-			} else if len(snapshot) > 0 {
-				var snap albumDeleteSnapshot
-				if err := json.Unmarshal(snapshot, &snap); err == nil && snap.Album.Name != "" {
-					target = snap.Album
-					found = true
-				}
+			} else if hasSnap {
+				target = snap.Album
+				found = true
 			}
 			if !found {
-				if albums, lerr := savedAlbumsFor(ctx, h, hub, "restore check"); lerr == nil {
-					if a, ok := matchAlbumForDelete(albums, hub, sourceID, entityKey, itemKey, subject); ok {
-						return []ItemStamp{{
-							EntityName: AlbumIdentityKey(a),
-							Service:    hub,
-							ExternalID: sourceID,
-							Name:       a.Name,
-						}}, nil
-					}
-				}
 				return nil, fmt.Errorf("no album snapshot or surviving copy available to restore")
 			}
 			target.Sources = nil
@@ -354,10 +390,16 @@ func matchAlbumForDelete(albums []Album, service, sourceID, entityKey, itemKey, 
 
 // savedAlbumsFor reads one service's full saved-album list.
 func savedAlbumsFor(ctx context.Context, h Host, service, what string) ([]Album, error) {
+	albums, _, err := savedAlbumsForWithTrunc(ctx, h, service, what)
+	return albums, err
+}
+
+// savedAlbumsForWithTrunc reads one service's saved-album list and preserves
+// the upstream truncated flag (issue #369).
+func savedAlbumsForWithTrunc(ctx context.Context, h Host, service, what string) ([]Album, bool, error) {
 	src, err := OpFor[AlbumProvider](h, service, what)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	albums, _, err := src.ListUserSavedAlbums(ctx)
-	return albums, err
+	return src.ListUserSavedAlbums(ctx)
 }

@@ -582,17 +582,20 @@ func (c *AppleMusicConnector) EmptyPlaylist(ctx context.Context, playlistID stri
 		}
 		cursor = page.Next
 	}
-	if len(trackIDs) == 0 {
-		return 0, false, nil
-	}
-	q := url.Values{"ids[tracks]": []string{strings.Join(trackIDs, ",")}}
-	if _, status, err := c.apiJSON(ctx, "DELETE", "/me/library/playlists/"+url.PathEscape(playlistID)+"/tracks", q, nil); err != nil {
-		if status == 404 || status == 410 {
-			return 0, true, nil
+	removed := 0
+	const chunk = 100
+	for i := 0; i < len(trackIDs); i += chunk {
+		end := min(i+chunk, len(trackIDs))
+		q := url.Values{"ids[tracks]": []string{strings.Join(trackIDs[i:end], ",")}}
+		if _, status, err := c.apiJSON(ctx, "DELETE", "/me/library/playlists/"+url.PathEscape(playlistID)+"/tracks", q, nil); err != nil {
+			if status == 404 || status == 410 {
+				return removed, true, nil
+			}
+			return removed, false, err
 		}
-		return 0, false, err
+		removed += end - i
 	}
-	return len(trackIDs), false, nil
+	return removed, false, nil
 }
 
 // UnlikeTracks implements kinds.LikedTrackDeleteProvider by removing library
@@ -619,15 +622,19 @@ func (c *AppleMusicConnector) UnlikeTracks(ctx context.Context, tracks []kinds.T
 	if len(ids) == 0 {
 		return res, nil
 	}
-	q := url.Values{"ids[songs]": []string{strings.Join(ids, ",")}}
-	if _, status, err := c.apiJSON(ctx, "DELETE", "/me/library/songs", q, nil); err != nil {
-		if status == 404 {
-			res.AlreadyGone = len(ids)
-			return res, nil
+	const chunk = 50
+	for i := 0; i < len(ids); i += chunk {
+		end := min(i+chunk, len(ids))
+		q := url.Values{"ids[songs]": []string{strings.Join(ids[i:end], ",")}}
+		if _, status, err := c.apiJSON(ctx, "DELETE", "/me/library/songs", q, nil); err != nil {
+			if status == 404 {
+				res.AlreadyGone += end - i
+				continue
+			}
+			return res, err
 		}
-		return res, err
+		res.Removed += end - i
 	}
-	res.Removed = len(ids)
 	return res, nil
 }
 
@@ -661,15 +668,19 @@ func (c *AppleMusicConnector) UnsaveAlbums(ctx context.Context, albums []kinds.A
 	if len(ids) == 0 {
 		return res, nil
 	}
-	q := url.Values{"ids[albums]": []string{strings.Join(ids, ",")}}
-	if _, status, err := c.apiJSON(ctx, "DELETE", "/me/library/albums", q, nil); err != nil {
-		if status == 404 {
-			res.AlreadyGone = len(ids)
-			return res, nil
+	const chunk = 50
+	for i := 0; i < len(ids); i += chunk {
+		end := min(i+chunk, len(ids))
+		q := url.Values{"ids[albums]": []string{strings.Join(ids[i:end], ",")}}
+		if _, status, err := c.apiJSON(ctx, "DELETE", "/me/library/albums", q, nil); err != nil {
+			if status == 404 {
+				res.AlreadyGone += end - i
+				continue
+			}
+			return res, err
 		}
-		return res, err
+		res.Removed += end - i
 	}
-	res.Removed = len(ids)
 	return res, nil
 }
 

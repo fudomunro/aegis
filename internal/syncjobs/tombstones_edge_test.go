@@ -3,6 +3,7 @@ package syncjobs
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -258,4 +259,227 @@ func TestResolveConflict_DeleteConflictAndMissingErrors(t *testing.T) {
 		t.Fatalf("List filtered = %d, want 1", len(got))
 	}
 	_ = library.MirrorKindContacts
+}
+
+// --- PR #448 review regression tests (MF-2, MF-3 syncjobs, SF-7, SF-8, SF-9, SF-13) ---
+
+type failingDeleteEntityStub struct {
+	*deletableEntityStub
+	deleteErr error
+}
+
+func (c *failingDeleteEntityStub) DeleteContacts(_ context.Context, _ []kinds.DeleteEntityRef) (kinds.DeleteEntitiesResult, error) {
+	return kinds.DeleteEntitiesResult{}, c.deleteErr
+}
+
+// MF-2: Hub external ID is never passed as member external ID when no member copy row exists.
+func TestDeletePropagation_NeverFallsBackToHubExternalIDForMember(t *testing.T) {
+	hub := newDeletablePlaylistStub("google", true, true)
+	hub.seedAs("hub-pl-1", "OnlyHub", "A")
+	mem := newDeletablePlaylistStub("spotify", true, true)
+	mem.seedAs("spotify-own-1", "Personal", "Z")
+
+	run, _, store, w := tombstoneTestRunners(t, "playlists", "google",
+		[]string{"google", "spotify"},
+		map[string]connectors.ServiceConnector{"google": hub, "spotify": mem})
+
+	// Tombstone has hub's ExternalID="hub-pl-1", and spotify has NO copy-ledger row for it.
+	ts, err := run.Tombstones.Upsert(shared.SyncTombstone{
+		Kind: "playlists", SourceService: "google", SourceID: "hub-pl-1",
+		ExternalID: "hub-pl-1", EntityKey: "playlists:google:hub-pl-1",
+		Subject: "OnlyHub", Status: shared.TombstoneStatusPending,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.PropagateTombstone(context.Background(), ts.ID, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	drainJobs(t, w, store)
+
+	// Spotify must NEVER receive DeletePlaylist("hub-pl-1") and its own playlist survives!
+	if len(mem.deletedIDs) != 0 {
+		t.Fatalf("spotify received hub's external ID in DeletePlaylist: %v", mem.deletedIDs)
+	}
+	if len(mem.ids()) != 1 || mem.ids()[0] != "spotify-own-1" {
+		t.Fatalf("spotify playlists = %v, want [spotify-own-1]", mem.ids())
+	}
+}
+
+type retryAfterTestErr struct {
+	msg   string
+	after time.Duration
+}
+
+func (e *retryAfterTestErr) Error() string                     { return e.msg }
+func (e *retryAfterTestErr) RetryAfterDuration() time.Duration { return e.after }
+
+// MF-3 (syncjobs): Transient upstream error triggers retry with Retry-After instead of skipped, and ErrHygieneConfig is terminal.
+func TestDeletePropagation_TransientErrorRetriesWithRetryAfterAndConfigIsTerminal(t *testing.T) {
+	ctx := context.Background()
+	hub := newDeletableEntityStub("google")
+	mem := &failingDeleteEntityStub{
+		deletableEntityStub: newDeletableEntityStub("dav-contacts"),
+		deleteErr:           &retryAfterTestErr{msg: "429 rate limited", after: 45 * time.Second},
+	}
+	mem.contacts = []kinds.Contact{{
+		Name: "Ada", Emails: []string{"a@x"}, Extra: map[string]any{"uid": "u1"},
+		Sources: []kinds.ContactSource{{Service: "dav-contacts", ID: "id-Ada", Extra: map[string]any{"etag": "e1"}}},
+	}}
+	run, _, _, _ := tombstoneTestRunners(t, "contacts", "google",
+		[]string{"google", "dav-contacts"},
+		map[string]connectors.ServiceConnector{"google": hub, "dav-contacts": mem})
+
+	// ClassifyError honors RetryAfterDuration()
+	class, after := ClassifyError(mem.deleteErr, 1, 0)
+	if class != SyncErrorClassRetry || after != 45*time.Second {
+		t.Fatalf("ClassifyError = (%q, %v), want (retryable, 45s)", class, after)
+	}
+	// planErr preserves RetryAfterDuration into *SyncRetryAfter and marks ErrHygieneConfig terminal.
+	var sra *SyncRetryAfter
+	if err := planErr(mem.deleteErr); !errors.As(err, &sra) || sra.After != 45*time.Second {
+		t.Fatalf("planErr(429) = %v, want *SyncRetryAfter{After: 45s}", err)
+	}
+	if err := planErr(shared.ErrHygieneConfig); !errors.Is(err, ErrSyncTerminal) {
+		t.Fatalf("planErr(ErrHygieneConfig) = %v, want ErrSyncTerminal", err)
+	}
+
+	// deletePropagateRunner.Run returns retryable error (NOT skipped) on transient failure.
+	run.Mirror.RecordMirrorItemCopy("contacts", "uid:u1", "dav-contacts", "id-Ada", "Ada", "e1")
+	ts, _ := run.Tombstones.Upsert(shared.SyncTombstone{
+		Kind: "contacts", SourceService: "google", EntityKey: "contacts:uid:u1",
+		Subject: "Ada", Status: shared.TombstoneStatusPending,
+	})
+	runner := &deletePropagateRunner{run: run}
+	step, err := runner.Run(ctx, SyncJob{Payload: []byte(`{"tombstone_id":"` + ts.ID + `"}`)})
+	if err == nil || step.Done {
+		t.Fatalf("transient failure = (step=%+v, err=%v), want retryable error and !Done", step, err)
+	}
+	if cur, _ := run.Tombstones.Get(ts.ID); cur.MemberStates["dav-contacts"].Status == shared.TombstoneMemberSkipped {
+		t.Fatalf("transient error must not be recorded as skipped: %+v", cur.MemberStates)
+	}
+}
+
+// SF-7: Hub-deletion detection runs on full non-delta passes for contacts (where plan.DeltaSource is statically true).
+func TestHubDetect_ContactsNonDeltaFullPassDetectsHubDeletion(t *testing.T) {
+	hub := newDeletableEntityStub("google")
+	hub.contacts = []kinds.Contact{{
+		Name: "Ada", Emails: []string{"ada@example.com"}, Extra: map[string]any{"uid": "u1"},
+		Sources: []kinds.ContactSource{{Service: "google", ID: "h1"}},
+	}}
+	mem := newDeletableEntityStub("dav-contacts")
+	run, _, store, w := tombstoneTestRunners(t, "contacts", "google",
+		[]string{"google", "dav-contacts"},
+		map[string]connectors.ServiceConnector{"google": hub, "dav-contacts": mem})
+
+	runConverge(t, store, w, "contacts")
+	if len(mem.contacts) != 1 {
+		t.Fatalf("initial converge failed: mem=%v", mem.heldContacts())
+	}
+	// Delete Ada directly on canonical home (google).
+	hub.mu.Lock()
+	hub.contacts = nil
+	hub.mu.Unlock()
+
+	// Non-delta Google Contacts full pass detects the hub deletion!
+	runConverge(t, store, w, "contacts")
+	active := run.Tombstones.List(TombstoneFilter{Status: "active"})
+	if len(active) != 1 || active[0].Source != shared.TombstoneSourceHubDetect || active[0].Subject != "Ada" {
+		t.Fatalf("active tombstones = %+v, want pending hub_detect for Ada", active)
+	}
+}
+
+// SF-8: delete_policy="propagate" works uniformly for ItemLevelOnly kinds (tracks) when explicitly configured.
+func TestHubDetect_ItemLevelKindPropagatesWhenPolicyExplicitlyEnabled(t *testing.T) {
+	hub := newDeletableLikedStub("spotify", true)
+	hub.seed("Synced Song", "Keep Song")
+	mem := newDeletableLikedStub("apple-music", true)
+	mem.seed("Member Only")
+
+	_, h, store, w := tombstoneTestRunners(t, "tracks", "spotify",
+		[]string{"spotify", "apple-music"},
+		map[string]connectors.ServiceConnector{"spotify": hub, "apple-music": mem})
+	h.syncDeletePolicies["tracks"] = [2]string{shared.SyncDeletePolicyPropagate, ""}
+
+	runConverge(t, store, w, "tracks")
+	// Unlike "Synced Song" directly on hub.
+	hub.mu.Lock()
+	hub.liked = []kinds.Track{stubTrack("spotify", "Keep Song")}
+	hub.mu.Unlock()
+
+	runConverge(t, store, w, "tracks")
+	drainJobs(t, w, store)
+
+	if got := strings.Join(mem.heldNames(), ","); got != "Member Only,Keep Song" {
+		t.Fatalf("member likes = %q, want Synced Song unliked while Member Only & Keep Song survive", got)
+	}
+}
+
+// SF-9 (delete_runner): deletePropagateRunner skips member previously marked TombstoneMemberKept unless forced.
+func TestDeletePropagation_HonorsKeptMemberStateOnRePropagation(t *testing.T) {
+	hub := newDeletablePlaylistStub("google", true, true)
+	hub.seed("KeptPL", "A")
+	mem := newDeletablePlaylistStub("spotify", true, true)
+	memID := mem.seedAs("sp-1", "KeptPL", "A")
+
+	run, _, store, w := tombstoneTestRunners(t, "playlists", "google",
+		[]string{"google", "spotify"},
+		map[string]connectors.ServiceConnector{"google": hub, "spotify": mem})
+	ek := library.MirrorEntityKey("playlists", "google", "h1")
+	run.Mirror.RecordMirrorCopy("playlists", "google", "h1", "spotify", memID, "KeptPL", 1, "", "")
+
+	ts, _ := run.Tombstones.Upsert(shared.SyncTombstone{
+		Kind: "playlists", SourceService: "google", SourceID: "h1", EntityKey: ek,
+		Subject: "KeptPL", Status: shared.TombstoneStatusPending,
+		MemberStates: map[string]shared.TombstoneMemberResult{
+			"spotify": {Service: "spotify", ExternalID: memID, Status: shared.TombstoneMemberKept},
+		},
+	})
+	if _, err := run.PropagateTombstone(context.Background(), ts.ID, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	drainJobs(t, w, store)
+
+	if len(mem.ids()) != 1 {
+		t.Fatalf("member marked kept must NOT be deleted on re-propagation, got %v", mem.ids())
+	}
+}
+
+// SF-13 & SF-14: resolveDeleteConflict accept does not mark skipped as deleted;
+// CreateTombstone does not double-prefix an entity key passed in subject.
+func TestResolveDeleteConflict_SkippedNotMarkedDeletedAndSubjectEntityKeyNotDoublePrefixed(t *testing.T) {
+	ctx := context.Background()
+	hub := newDeletableEntityStub("google")
+	roMem := &entityStubConn{contacts: []kinds.Contact{{Name: "Ada", Emails: []string{"a@x"}}}}
+	run, _, _, _ := tombstoneTestRunners(t, "contacts", "google",
+		[]string{"google", "dav-contacts"},
+		map[string]connectors.ServiceConnector{"google": hub, "dav-contacts": roMem})
+
+	// SF-14: CreateTombstone with entity key in subject does not double-prefix "contacts:contacts:uid:u9".
+	res, err := run.CreateTombstone(ctx, SyncTombstoneCreateRequest{
+		Kind: "contacts", SourceService: "google", Subject: "contacts:uid:u9",
+	})
+	if err != nil || res.Tombstone.EntityKey != "contacts:uid:u9" {
+		t.Fatalf("CreateTombstone entity key in subject = (%+v, %v), want contacts:uid:u9", res.Tombstone, err)
+	}
+
+	// SF-13: resolveDeleteConflict accept when DeleteOnMember returns skipped does NOT mark copy row deleted or report changed=true.
+	run.Mirror.RecordMirrorItemCopy("contacts", "uid:u9", "dav-contacts", "id-Ada", "Ada", "e1")
+	cf, err := run.Conflicts.Upsert(SyncConflict{
+		Kind: "contacts", Service: "dav-contacts", EntityKey: "contacts:uid:u9",
+		ExternalID: "id-Ada", Subject: "Ada", Field: ConflictFieldDelete, TombstoneID: res.Tombstone.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := run.ResolveConflict(ctx, cf.ID, true)
+	if err != nil {
+		t.Fatalf("ResolveConflict accept on unsupported delete member: %v", err)
+	}
+	if !strings.Contains(resolved.Note, "skipped") {
+		t.Fatalf("resolved note = %q, want skipped", resolved.Note)
+	}
+	if row, ok := run.Copies.Get("contacts", "dav-contacts", "id-Ada"); !ok || row.Status == copies.CopyStatusDeleted {
+		t.Fatalf("skipped delete must NOT mark copy row deleted, got (%+v, %v)", row, ok)
+	}
 }

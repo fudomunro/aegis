@@ -150,9 +150,15 @@ func (r *Runners) CreateTombstone(ctx context.Context, req SyncTombstoneCreateRe
 		}
 	}
 	if entityKey == "" && subject != "" {
-		entityKey = kinds.ItemEntityKey(kind, subject)
-		if itemKey == "" && plan.DeleteOps.Semantics.ItemLevelOnly {
-			itemKey = subject
+		if strings.HasPrefix(subject, kind+":") || strings.HasPrefix(subject, "liked:") {
+			// Caller supplied a full entity key in subject: use it directly so it
+			// is never double-prefixed (e.g. kind:kind:key).
+			entityKey = subject
+		} else {
+			entityKey = kinds.ItemEntityKey(kind, subject)
+			if itemKey == "" && plan.DeleteOps.Semantics.ItemLevelOnly {
+				itemKey = subject
+			}
 		}
 	}
 	if entityKey == "" {
@@ -471,9 +477,6 @@ func (r *Runners) RestoreTombstone(ctx context.Context, id string, req RestoreTo
 	}
 
 	fromService := strings.TrimSpace(req.FromService)
-	if fromService == "" {
-		fromService = strings.TrimSpace(req.FromService)
-	}
 	if fromService != "" {
 		if fromService == hub {
 			fromService = ""
@@ -653,6 +656,7 @@ type deletePropagateJobPayload struct {
 	TombstoneID       string   `json:"tombstone_id"`
 	SourceService     string   `json:"source_service,omitempty"`
 	Targets           []string `json:"targets,omitempty"`
+	SkipService       string   `json:"skip_service,omitempty"`
 	Index             int      `json:"index,omitempty"`
 	DeleteMode        string   `json:"delete_mode,omitempty"`
 	ForceService      string   `json:"force_service,omitempty"`
@@ -749,6 +753,15 @@ func (r *deletePropagateRunner) Run(ctx context.Context, job SyncJob) (SyncStep,
 			hub = ts.SourceService
 		}
 		targets := s.eligibleDeleteTargets(ts.Kind, plan, hub, members)
+		if skip := strings.TrimSpace(p.SkipService); skip != "" {
+			filtered := make([]string, 0, len(targets))
+			for _, m := range targets {
+				if m != skip {
+					filtered = append(filtered, m)
+				}
+			}
+			targets = filtered
+		}
 		if fs := strings.TrimSpace(p.ForceService); fs != "" {
 			filtered := make([]string, 0, 1)
 			for _, m := range targets {
@@ -854,8 +867,13 @@ func (r *deletePropagateRunner) Run(ctx context.Context, job SyncJob) (SyncStep,
 			}
 		}
 	}
-	if extID == "" && !plan.DeleteOps.Semantics.ItemLevelOnly {
-		extID = ts.ExternalID
+	if extID == "" && ts.MemberStates != nil {
+		if ms, ok := ts.MemberStates[target]; ok && ms.ExternalID != "" {
+			extID = ms.ExternalID
+			if etag == "" {
+				etag = ms.ETag
+			}
+		}
 	}
 	if rowName == "" {
 		rowName = ts.Subject
@@ -867,6 +885,22 @@ func (r *deletePropagateRunner) Run(ctx context.Context, job SyncJob) (SyncStep,
 	}
 	force := p.ForceService != "" && p.ForceService == target
 
+	// Honor an operator's prior Reject (kept) on this member unless explicitly
+	// forced via ForceService (issue #369).
+	if !force && ts.MemberStates != nil && ts.MemberStates[target].Status == shared.TombstoneMemberKept {
+		p.Skipped++
+		p.TargetSkipped++
+		summary := fmt.Sprintf("Skipped delete on %s (copy kept by operator)", target)
+		if p.DryRun {
+			summary = fmt.Sprintf("Dry run for %s: copy kept by operator (would skip)", target)
+		}
+		return r.advance(job, p, ts, target, startedAt, shared.SyncEffectRead, summary), nil
+	}
+
+	// Note: never fall back to ts.ExternalID here — ts.ExternalID belongs to
+	// the canonical home, not this member service (issue #369). When no member
+	// copy row exists, extID stays empty so DeleteOnMember resolves by logical
+	// identity or treats the copy as already absent.
 	res, err := plan.DeleteOps.DeleteOnMember(ctx, kinds.DeleteMemberInput{
 		Hub:        p.SourceService,
 		Member:     target,
@@ -1269,14 +1303,16 @@ func (r *Runners) recordTombstoneOperation(kind, service, sourceService, jobType
 // sync relationship explicitly opts into SyncDeletePolicyPropagate. Items that
 // reappear on the canonical home automatically dismiss any pending hub_detect
 // tombstone so stale detections never fire later.
-func (r *Runners) detectHubDeletions(ctx context.Context, kind, sourceService, target string, plan *kinds.ConvergePlan) {
+func (r *Runners) detectHubDeletions(ctx context.Context, kind, sourceService, target string, plan *kinds.ConvergePlan, deltaPass bool) {
 	if r == nil || r.Tombstones == nil || !r.Tombstones.Enabled() || r.Copies == nil || !r.Copies.Enabled() {
 		return
 	}
 	if plan == nil || plan.DeleteOps == nil || !plan.DeleteOps.Semantics.Supported || plan.DeleteOps.ListHubKeys == nil {
 		return
 	}
-	if plan.DeltaSource || connectors.LocalImportStoreIDs()[sourceService] || connectors.LocalImportStoreIDs()[target] {
+	// Only skip when *this pass* actually consumed a partial incremental delta
+	// feed — not merely because the kind supports delta feeds (issue #369).
+	if deltaPass || connectors.LocalImportStoreIDs()[sourceService] || connectors.LocalImportStoreIDs()[target] {
 		return
 	}
 	if r.Host == nil {
@@ -1323,8 +1359,15 @@ func (r *Runners) detectHubDeletions(ctx context.Context, kind, sourceService, t
 		if err := ctx.Err(); err != nil {
 			return
 		}
-		if row.SourceService != sourceService {
-			continue
+		if row.SourceService != "" && row.SourceService != sourceService {
+			// Entity/save per-item copy rows stamped by RecordMirrorItemCopy carry
+			// SourceService==Service==target; accept those when they belong to
+			// this sync group's canonical home (issue #369).
+			isMirrorItemRow := row.SourceService == target && row.Service == target &&
+				row.Role == copies.CopyRoleMirror && strings.HasPrefix(row.EntityKey, kind+":")
+			if !isMirrorItemRow {
+				continue
+			}
 		}
 		// Skip the collection-level watermark row (ExternalID == "" for entity kinds, or collection key).
 		if row.SourceID == "" && row.ExternalID == "" {
@@ -1366,10 +1409,6 @@ func (r *Runners) detectHubDeletions(ctx context.Context, kind, sourceService, t
 			subject = row.SourceID
 		}
 		initialStatus := shared.TombstoneStatusPending
-		if autoPropagate && plan.DeleteOps.Semantics.ItemLevelOnly {
-			// Item-level saves (unlike/unsave) only auto-propagate if policy explicitly enables it.
-			initialStatus = shared.TombstoneStatusPending
-		}
 		ts, uerr := r.Tombstones.Upsert(shared.SyncTombstone{
 			Kind:          kind,
 			SourceService: sourceService,
@@ -1386,7 +1425,7 @@ func (r *Runners) detectHubDeletions(ctx context.Context, kind, sourceService, t
 		if uerr != nil {
 			continue
 		}
-		if autoPropagate && !plan.DeleteOps.Semantics.ItemLevelOnly {
+		if autoPropagate {
 			_, _ = r.PropagateTombstone(ctx, ts.ID, false, "")
 		}
 	}

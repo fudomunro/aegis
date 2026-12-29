@@ -177,7 +177,8 @@ func TestSyncTombstones_HubE2E_CreatePropagateRestoreAndConfigDeletePolicy(t *te
 		"spotify": memConn,
 	}
 
-	// 1. Update sync relationship delete_policy via POST /v1/admin/services/google/sync.
+	// 1. Update sync relationship delete_policy & delete_mode via POST /v1/admin/services/google/sync,
+	// then verify omitting them in a subsequent canonical toggle preserves both (MF-6).
 	polReq := httptest.NewRequest(http.MethodPost, "/v1/admin/services/google/sync",
 		bytes.NewBufferString(`{"kind":"playlists","canonical":true,"delete_policy":"manual","delete_mode":"entity"}`))
 	polReq.Header.Set("Authorization", "Bearer admin-secret")
@@ -189,6 +190,49 @@ func TestSyncTombstones_HubE2E_CreatePropagateRestoreAndConfigDeletePolicy(t *te
 	}
 	if pol, mode := srv.SyncDeletePolicy("playlists"); pol != shared.SyncDeletePolicyManual || mode != "entity" {
 		t.Fatalf("SyncDeletePolicy = (%q, %q), want (manual, entity)", pol, mode)
+	}
+
+	// Enable propagate + empty, then toggle canonical without delete_policy/delete_mode -> must preserve both!
+	setPropReq := httptest.NewRequest(http.MethodPost, "/v1/admin/services/google/sync",
+		bytes.NewBufferString(`{"kind":"playlists","canonical":true,"delete_policy":"propagate","delete_mode":"empty"}`))
+	setPropReq.Header.Set("Authorization", "Bearer admin-secret")
+	setPropReq.Header.Set("Content-Type", "application/json")
+	setPropW := httptest.NewRecorder()
+	srv.AdminMiddleware(srv.admin().HandleAdminServiceSync)(setPropW, setPropReq)
+	if setPropW.Code != http.StatusOK {
+		t.Fatalf("set propagate = %d", setPropW.Code)
+	}
+	toggleReq := httptest.NewRequest(http.MethodPost, "/v1/admin/services/google/sync",
+		bytes.NewBufferString(`{"kind":"playlists","canonical":true}`))
+	toggleReq.Header.Set("Authorization", "Bearer admin-secret")
+	toggleReq.Header.Set("Content-Type", "application/json")
+	toggleW := httptest.NewRecorder()
+	srv.AdminMiddleware(srv.admin().HandleAdminServiceSync)(toggleW, toggleReq)
+	if toggleW.Code != http.StatusOK {
+		t.Fatalf("toggle sync = %d", toggleW.Code)
+	}
+	if pol, mode := srv.SyncDeletePolicy("playlists"); pol != shared.SyncDeletePolicyPropagate || mode != "empty" {
+		t.Fatalf("omitted delete fields must be preserved, got (%q, %q), want (propagate, empty)", pol, mode)
+	}
+	// Explicitly resetting delete_policy="manual" resets policy while preserving delete_mode="empty".
+	resetPolReq := httptest.NewRequest(http.MethodPost, "/v1/admin/services/google/sync",
+		bytes.NewBufferString(`{"kind":"playlists","canonical":true,"delete_policy":"manual"}`))
+	resetPolReq.Header.Set("Authorization", "Bearer admin-secret")
+	resetPolReq.Header.Set("Content-Type", "application/json")
+	resetPolW := httptest.NewRecorder()
+	srv.AdminMiddleware(srv.admin().HandleAdminServiceSync)(resetPolW, resetPolReq)
+	if pol, mode := srv.SyncDeletePolicy("playlists"); pol != shared.SyncDeletePolicyManual || mode != "empty" {
+		t.Fatalf("explicit manual reset = (%q, %q), want (manual, empty)", pol, mode)
+	}
+	// Explicitly clearing delete_mode="" resets mode back to default.
+	clearModeReq := httptest.NewRequest(http.MethodPost, "/v1/admin/services/google/sync",
+		bytes.NewBufferString(`{"kind":"playlists","canonical":true,"delete_mode":""}`))
+	clearModeReq.Header.Set("Authorization", "Bearer admin-secret")
+	clearModeReq.Header.Set("Content-Type", "application/json")
+	clearModeW := httptest.NewRecorder()
+	srv.AdminMiddleware(srv.admin().HandleAdminServiceSync)(clearModeW, clearModeReq)
+	if pol, mode := srv.SyncDeletePolicy("playlists"); pol != shared.SyncDeletePolicyManual || mode != "" {
+		t.Fatalf("explicit delete_mode clear = (%q, %q), want (manual, \"\")", pol, mode)
 	}
 
 	// 2. Converge initial playlist from google -> spotify.

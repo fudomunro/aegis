@@ -41,20 +41,20 @@ const (
 // Job types. Open strings on purpose — user-defined kinds can register their
 // own ingest without core changes (issue #15).
 const (
-	SyncJobTypeIngest         = "ingest"
-	SyncJobTypeImport         = "import_snapshot"
-	SyncJobTypeLocalImport    = "local_import"
-	SyncJobTypeMirror         = "mirror"
-	SyncJobTypeFreshness      = "freshness_check"
-	SyncJobTypeRepair         = "repair"
-	SyncJobTypeCanary         = "canary"
-	SyncJobTypeConverge       = "converge"
-	SyncJobTypeHygieneCheck   = "hygiene_check"
-	SyncJobTypeHygieneApply   = "hygiene_apply"
-	SyncJobTypeConflictAccept = "conflict_accept"
-	SyncJobTypeConflictReject = "conflict_reject"
-	SyncJobTypeDeletePropagate = "delete_propagate"
-	SyncJobTypeTombstoneCreate = "tombstone_create"
+	SyncJobTypeIngest           = "ingest"
+	SyncJobTypeImport           = "import_snapshot"
+	SyncJobTypeLocalImport      = "local_import"
+	SyncJobTypeMirror           = "mirror"
+	SyncJobTypeFreshness        = "freshness_check"
+	SyncJobTypeRepair           = "repair"
+	SyncJobTypeCanary           = "canary"
+	SyncJobTypeConverge         = "converge"
+	SyncJobTypeHygieneCheck     = "hygiene_check"
+	SyncJobTypeHygieneApply     = "hygiene_apply"
+	SyncJobTypeConflictAccept   = "conflict_accept"
+	SyncJobTypeConflictReject   = "conflict_reject"
+	SyncJobTypeDeletePropagate  = "delete_propagate"
+	SyncJobTypeTombstoneCreate  = "tombstone_create"
 	SyncJobTypeTombstoneRestore = "tombstone_restore"
 	SyncJobTypeTombstoneDismiss = "tombstone_dismiss"
 )
@@ -969,6 +969,13 @@ func ClassifyError(runErr error, attempt int, retryAfter time.Duration) (class s
 	if errors.As(runErr, &hra) {
 		if hra.After > 0 {
 			after = hra.After
+		}
+		return SyncErrorClassRetry, after
+	}
+	var raIface interface{ RetryAfterDuration() time.Duration }
+	if errors.As(runErr, &raIface) {
+		if d := raIface.RetryAfterDuration(); d > 0 {
+			after = d
 		}
 		return SyncErrorClassRetry, after
 	}

@@ -2,6 +2,7 @@ package connectors
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -244,6 +245,9 @@ func TestYouTubeMusic_DeletePlaylistEmptyUnlikeUnfollow(t *testing.T) {
 			}
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && r.URL.Path == "/subscriptions":
+			if r.URL.Query().Get("mine") != "true" {
+				t.Fatalf("youtube subscriptions.list missing mine=true: query=%v", r.URL.Query())
+			}
 			_, _ = w.Write([]byte(`{"items":[{"id":"sub1"}]}`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/subscriptions":
 			w.WriteHeader(http.StatusNoContent)
@@ -306,4 +310,57 @@ func TestAppleMusic_DeletePlaylistEmptyUnlikeUnsave(t *testing.T) {
 	if res, err := c.UnsaveAlbums(ctx, []kinds.Album{{Name: "Blue", Sources: []kinds.AlbumSource{{Service: AppleMusicServiceID, ID: "l.1"}}}}); err != nil || res.Removed != 1 {
 		t.Fatalf("UnsaveAlbums = (%+v, %v)", res, err)
 	}
+}
+
+// MF-3: Transient 429 (with Retry-After) and 5xx errors are returned from connector deletes instead of swallowed into Skipped.
+func TestConnectors_DeletePropagatesTransientHTTPAndRateLimitErrors(t *testing.T) {
+	t.Run("google contacts 429 retry-after and 503", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "people/limited") {
+				w.Header().Set("Retry-After", "42")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"error":"rateLimitExceeded"}`))
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"backend"}`))
+		}))
+		defer ts.Close()
+		h := newTestHostWithService(GoogleContactsServiceID, ts.URL, "https://aegis.example.com")
+		h.setToken(GoogleContactsServiceID, "tok")
+		c := NewGoogleContactsConnector(h)
+		_, err := c.DeleteContacts(context.Background(), []kinds.DeleteEntityRef{{ID: "people/limited", Name: "Ada"}})
+		var he *googleHTTPError
+		if err == nil || !errors.As(err, &he) || he.RetryAfterDuration().Seconds() != 42 {
+			t.Fatalf("429 err = %v, want *googleHTTPError with RetryAfter=42s", err)
+		}
+		_, err = c.DeleteContacts(context.Background(), []kinds.DeleteEntityRef{{ID: "people/down", Name: "Bob"}})
+		if err == nil || errors.As(err, &he) == false {
+			t.Fatalf("503 err = %v, want *googleHTTPError", err)
+		}
+	})
+
+	t.Run("microsoft contacts 429 retry-after and 500", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/me/contacts/throttled") {
+				w.Header().Set("Retry-After", "30")
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer ts.Close()
+		h := newTestHostWithService(MicrosoftContactsServiceID, ts.URL, "https://aegis.example.com")
+		h.setToken(MicrosoftContactsServiceID, "tok")
+		c := NewMicrosoftContactsConnector(h)
+		_, err := c.DeleteContacts(context.Background(), []kinds.DeleteEntityRef{{ID: "throttled", Name: "Ada"}})
+		var me *microsoftHTTPError
+		if err == nil || !errors.As(err, &me) || me.RetryAfterDuration().Seconds() != 30 {
+			t.Fatalf("429 err = %v, want *microsoftHTTPError with RetryAfter=30s", err)
+		}
+		_, err = c.DeleteContacts(context.Background(), []kinds.DeleteEntityRef{{ID: "broken", Name: "Bob"}})
+		if err == nil || !errors.As(err, &me) {
+			t.Fatalf("500 err = %v, want *microsoftHTTPError", err)
+		}
+	})
 }

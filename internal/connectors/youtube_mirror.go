@@ -590,7 +590,7 @@ func (c *YouTubeMusicConnector) UnfollowArtists(ctx context.Context, artists []k
 			continue
 		}
 		raw, _, err := apiJSON(ctx, c.host, YouTubeMusicServiceID, "GET", "/subscriptions",
-			url.Values{"part": []string{"id"}, "forChannelId": []string{chID}}, nil)
+			url.Values{"part": []string{"id"}, "mine": []string{"true"}, "forChannelId": []string{chID}}, nil)
 		if err != nil {
 			return res, err
 		}

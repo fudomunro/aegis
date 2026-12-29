@@ -129,8 +129,9 @@ func (c *Config) SetSyncRelationship(id string, rel shared.SyncRelationship) err
 	}
 	// Copy projection (issue #145): a member may narrow what event copies
 	// placed on it carry. Unknown values fall back to a full copy.
-	// DeletePolicy / DeleteMode (issue #369): affirmative delete propagation
-	// policy and optional per-kind delete mode override.
+	// DeletePolicy / DeleteMode (issue #369): preserve existing values when
+	// omitted so toggling canonical or projection never silently resets delete
+	// policy or mode overrides.
 	row := entry.Sync[kind]
 	switch strings.ToLower(strings.TrimSpace(rel.Projection)) {
 	case shared.SyncProjectionFreeBusy:
@@ -138,20 +139,26 @@ func (c *Config) SetSyncRelationship(id string, rel shared.SyncRelationship) err
 	default:
 		row.Projection = ""
 	}
-	policy := strings.ToLower(strings.TrimSpace(rel.DeletePolicy))
-	if !shared.IsValidSyncDeletePolicy(policy) {
-		return fmt.Errorf("invalid delete_policy %q (allowed: manual, propagate)", rel.DeletePolicy)
+	if rawPolicy := strings.TrimSpace(rel.DeletePolicy); rawPolicy != "" {
+		policy := strings.ToLower(rawPolicy)
+		if !shared.IsValidSyncDeletePolicy(policy) {
+			return fmt.Errorf("invalid delete_policy %q (allowed: manual, propagate)", rel.DeletePolicy)
+		}
+		if policy == shared.SyncDeletePolicyManual {
+			row.DeletePolicy = ""
+		} else {
+			row.DeletePolicy = policy
+		}
 	}
-	if policy == shared.SyncDeletePolicyManual {
-		row.DeletePolicy = ""
-	} else {
-		row.DeletePolicy = policy
+	if rel.ClearDeleteMode {
+		row.DeleteMode = ""
+	} else if rawMode := strings.TrimSpace(rel.DeleteMode); rawMode != "" {
+		mode := strings.ToLower(rawMode)
+		if !shared.IsValidTombstoneDeleteMode(mode) {
+			return fmt.Errorf("invalid delete_mode %q (allowed: entity, empty, unsave)", rel.DeleteMode)
+		}
+		row.DeleteMode = mode
 	}
-	mode := strings.ToLower(strings.TrimSpace(rel.DeleteMode))
-	if mode != "" && !shared.IsValidTombstoneDeleteMode(mode) {
-		return fmt.Errorf("invalid delete_mode %q (allowed: entity, empty, unsave)", rel.DeleteMode)
-	}
-	row.DeleteMode = mode
 	entry.Sync[kind] = row
 
 	var claims []string

@@ -496,14 +496,17 @@ func (r *Runners) resolveMissing(ctx context.Context, rec SyncConflict, row copi
 	}
 
 	_, members := r.syncGroup(rec.Kind)
-	remainingTargets := make([]string, 0, len(members))
-	for _, m := range members {
-		if m != hub && m != rec.Service && !connectors.LocalImportStoreIDs()[m] {
-			remainingTargets = append(remainingTargets, m)
+	// Use eligibleDeleteTargets so blocked, non-write-capable, and local-import
+	// members are never targeted for deletion propagation (issue #369).
+	hasRemaining := false
+	for _, m := range r.eligibleDeleteTargets(rec.Kind, plan, hub, members) {
+		if m != rec.Service {
+			hasRemaining = true
+			break
 		}
 	}
 	initialStatus := shared.TombstoneStatusPropagated
-	if len(remainingTargets) > 0 {
+	if hasRemaining {
 		initialStatus = shared.TombstoneStatusPending
 	}
 	ts, err := r.Tombstones.Upsert(shared.SyncTombstone{
@@ -531,13 +534,12 @@ func (r *Runners) resolveMissing(ctx context.Context, rec SyncConflict, row copi
 	if err != nil {
 		return conflictApplyOutcome{isDelete: true, targetService: hub, sourceService: rec.Service}, err
 	}
-	if len(remainingTargets) > 0 && r.Jobs != nil && r.Jobs.Enabled() {
+	if hasRemaining && r.Jobs != nil && r.Jobs.Enabled() {
 		payload := map[string]any{
 			"kind":           rec.Kind,
 			"tombstone_id":   ts.ID,
 			"source_service": hub,
-			"targets":        remainingTargets,
-			"index":          0,
+			"skip_service":   rec.Service,
 			"delete_mode":    deleteMode,
 		}
 		enq := NewSyncEnqueue(rec.Kind, SyncJobTypeDeletePropagate, "", "tombstone:"+ts.ID+":conflict:"+rec.ID, payload)
@@ -550,7 +552,7 @@ func (r *Runners) resolveMissing(ctx context.Context, rec SyncConflict, row copi
 		r.Host.AuditSyncAction(hub, rec.Kind, "sync.tombstone.adopted_delete", true)
 	}
 	note := fmt.Sprintf("adopted deletion onto %s via sync tombstone #%s", hub, ts.ID)
-	if len(remainingTargets) > 0 {
+	if hasRemaining {
 		note += "; propagating to remaining copies"
 	}
 	deletedCount := 1
@@ -580,8 +582,8 @@ func (r *Runners) resolveDeleteConflict(ctx context.Context, rec SyncConflict, r
 		return conflictApplyOutcome{targetService: rec.Service}, fmt.Errorf("%w: read-only local import store cannot be deleted", ErrSyncTerminal)
 	}
 	var (
-		ts       shared.SyncTombstone
-		hasTS    bool
+		ts    shared.SyncTombstone
+		hasTS bool
 	)
 	if r.Tombstones != nil && r.Tombstones.Enabled() {
 		if rec.TombstoneID != "" {
@@ -592,15 +594,24 @@ func (r *Runners) resolveDeleteConflict(ctx context.Context, rec SyncConflict, r
 		}
 	}
 
+	hub := r.conflictHub(rec, row)
+	if hasTS && ts.SourceService != "" {
+		hub = ts.SourceService
+	}
 	if !accept {
 		if hasTS && r.Tombstones != nil && r.Tombstones.Enabled() {
-			_, _ = r.Tombstones.UpdateMemberState(ts.ID, shared.TombstoneMemberResult{
+			if updated, uerr := r.Tombstones.UpdateMemberState(ts.ID, shared.TombstoneMemberResult{
 				Service:      rec.Service,
 				ExternalID:   rec.ExternalID,
 				Status:       shared.TombstoneMemberKept,
 				ConflictID:   rec.ID,
 				PropagatedAt: time.Now().UTC(),
-			}, "")
+			}, ""); uerr == nil {
+				_, members := r.syncGroup(rec.Kind)
+				expected := r.eligibleDeleteTargets(rec.Kind, plan, hub, members)
+				newStatus := shared.DeriveTombstoneStatus(updated.MemberStates, expected)
+				_, _ = r.Tombstones.UpdateStatus(ts.ID, newStatus, "")
+			}
 		}
 		return conflictApplyOutcome{
 			note:          "member copy kept untouched; deletion rejected",
@@ -628,10 +639,6 @@ func (r *Runners) resolveDeleteConflict(ctx context.Context, rec SyncConflict, r
 		}
 		itemCount = row.Version.ItemCount
 	}
-	hub := r.conflictHub(rec, row)
-	if hasTS && ts.SourceService != "" {
-		hub = ts.SourceService
-	}
 	deleteMode := plan.DeleteOps.Semantics.Mode
 	if hasTS && ts.DeleteMode != "" {
 		deleteMode = ts.DeleteMode
@@ -655,6 +662,29 @@ func (r *Runners) resolveDeleteConflict(ctx context.Context, rec SyncConflict, r
 	})
 	if err != nil {
 		return conflictApplyOutcome{isDelete: true, targetService: rec.Service, sourceService: hub}, planErr(err)
+	}
+	if res.Status == shared.TombstoneMemberSkipped {
+		reason := strings.TrimSpace(res.SkippedReason)
+		if reason == "" {
+			reason = "deletion is not supported on this member"
+		}
+		if hasTS && r.Tombstones != nil && r.Tombstones.Enabled() {
+			_, _ = r.Tombstones.UpdateMemberState(ts.ID, shared.TombstoneMemberResult{
+				Service:      rec.Service,
+				ExternalID:   extID,
+				Status:       shared.TombstoneMemberSkipped,
+				Mode:         res.Mode,
+				Error:        reason,
+				PropagatedAt: time.Now().UTC(),
+			}, shared.TombstoneStatusPartial)
+		}
+		return conflictApplyOutcome{
+			note:          "delete skipped: " + reason,
+			changed:       false,
+			isDelete:      false,
+			targetService: rec.Service,
+			sourceService: hub,
+		}, nil
 	}
 	if r.Copies != nil && r.Copies.Enabled() {
 		if extID != "" {

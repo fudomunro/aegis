@@ -108,7 +108,7 @@ func artistsConvergePlan(h Host) *ConvergePlan {
 				return PlaceResult{}, err
 			}
 			res, err := dst.FollowArtists(ctx, artists)
-			return PlaceResult{Copied: res.Copied, Skips: res.Skips}, err
+			return PlaceResult{Copied: res.Copied, Placed: res.Placed, Skips: res.Skips}, err
 		},
 		MemberExtras: func(ctx context.Context, hub, member, _, _ string) (int, func(context.Context) error, error) {
 			memberList, err := followedArtistsFor(ctx, h, member, "conflict source")
@@ -149,7 +149,7 @@ func artistsDeleteOps(h Host) *DeleteOps {
 			Note:            "Unfollows only the previously synced artist on replicas that support unfollow; member-only follows survive untouched.",
 		},
 		ListHubKeys: func(ctx context.Context, hub string) (map[string]bool, bool, error) {
-			artists, err := followedArtistsFor(ctx, h, hub, "delete detect")
+			artists, truncated, err := followedArtistsForWithTrunc(ctx, h, hub, "delete detect")
 			if err != nil {
 				return nil, false, err
 			}
@@ -165,7 +165,7 @@ func artistsDeleteOps(h Host) *DeleteOps {
 					keys[ItemEntityKey("artists", name)] = true
 				}
 			}
-			return keys, false, nil
+			return keys, truncated, nil
 		},
 		CaptureSnapshot: func(ctx context.Context, service, sourceID, entityKey, itemKey string) (json.RawMessage, string, error) {
 			artists, err := followedArtistsFor(ctx, h, service, "delete snapshot")
@@ -221,6 +221,9 @@ func artistsDeleteOps(h Host) *DeleteOps {
 			if err != nil {
 				return false, err
 			}
+			if res.Removed == 0 && res.AlreadyGone == 0 && len(res.Skipped) > 0 {
+				return false, fmt.Errorf("cannot unfollow artist on canonical home: %s", res.Skipped[0].Reason)
+			}
 			return res.AlreadyGone > 0 && res.Removed == 0, nil
 		},
 		DeleteOnMember: func(ctx context.Context, input DeleteMemberInput) (DeleteMemberResult, error) {
@@ -232,7 +235,7 @@ func artistsDeleteOps(h Host) *DeleteOps {
 					SkippedReason: "unfollowing artists on replicas is not supported by this member",
 				}, nil
 			}
-			artists, lerr := followedArtistsFor(ctx, h, input.Member, "unfollow member check")
+			artists, _, lerr := followedArtistsForWithTrunc(ctx, h, input.Member, "unfollow member check")
 			if lerr != nil {
 				return DeleteMemberResult{}, lerr
 			}
@@ -255,6 +258,17 @@ func artistsDeleteOps(h Host) *DeleteOps {
 			if err != nil {
 				return DeleteMemberResult{}, err
 			}
+			if res.Removed == 0 && res.AlreadyGone == 0 && len(res.Skipped) > 0 {
+				reason := res.Skipped[0].Reason
+				if reason == "" {
+					reason = "artist could not be unfollowed on this member"
+				}
+				return DeleteMemberResult{
+					Status:        shared.TombstoneMemberSkipped,
+					Mode:          "unfollow_artist",
+					SkippedReason: reason,
+				}, nil
+			}
 			return DeleteMemberResult{
 				Status:      shared.TombstoneMemberUnsaved,
 				Mode:        "unfollow_artist",
@@ -265,6 +279,41 @@ func artistsDeleteOps(h Host) *DeleteOps {
 			dst, err := OpFor[ArtistWriteProvider](h, hub, "restore hub")
 			if err != nil {
 				return nil, err
+			}
+			var snap artistDeleteSnapshot
+			hasSnap := false
+			if len(snapshot) > 0 {
+				if json.Unmarshal(snapshot, &snap) == nil && snap.Artist.Name != "" {
+					hasSnap = true
+					if subject == "" {
+						subject = snap.Artist.Name
+					}
+				}
+			}
+			// Check if already present on hub first to avoid duplicates (issue #369).
+			if fromService == "" {
+				if artists, _, lerr := followedArtistsForWithTrunc(ctx, h, hub, "restore check"); lerr == nil {
+					if a, ok := matchArtistForDelete(artists, hub, sourceID, entityKey, itemKey, subject); ok {
+						return []ItemStamp{{
+							EntityName: artistNameKey(a),
+							Service:    hub,
+							ExternalID: sourceID,
+							Name:       a.Name,
+						}}, nil
+					}
+					if hasSnap {
+						for _, existing := range artists {
+							if ArtistsMatch(existing, snap.Artist) {
+								return []ItemStamp{{
+									EntityName: artistNameKey(existing),
+									Service:    hub,
+									ExternalID: sourceID,
+									Name:       existing.Name,
+								}}, nil
+							}
+						}
+					}
+				}
 			}
 			var target Artist
 			found := false
@@ -277,24 +326,11 @@ func artistsDeleteOps(h Host) *DeleteOps {
 				if !found {
 					return nil, fmt.Errorf("followed artist not found on %s", fromService)
 				}
-			} else if len(snapshot) > 0 {
-				var snap artistDeleteSnapshot
-				if err := json.Unmarshal(snapshot, &snap); err == nil && snap.Artist.Name != "" {
-					target = snap.Artist
-					found = true
-				}
+			} else if hasSnap {
+				target = snap.Artist
+				found = true
 			}
 			if !found {
-				if artists, lerr := followedArtistsFor(ctx, h, hub, "restore check"); lerr == nil {
-					if a, ok := matchArtistForDelete(artists, hub, sourceID, entityKey, itemKey, subject); ok {
-						return []ItemStamp{{
-							EntityName: artistNameKey(a),
-							Service:    hub,
-							ExternalID: sourceID,
-							Name:       a.Name,
-						}}, nil
-					}
-				}
 				return nil, fmt.Errorf("no artist snapshot or surviving copy available to restore")
 			}
 			target.Sources = nil
@@ -351,10 +387,16 @@ func matchArtistForDelete(artists []Artist, service, sourceID, entityKey, itemKe
 
 // followedArtistsFor reads one service's full followed-artist list.
 func followedArtistsFor(ctx context.Context, h Host, service, what string) ([]Artist, error) {
+	artists, _, err := followedArtistsForWithTrunc(ctx, h, service, what)
+	return artists, err
+}
+
+// followedArtistsForWithTrunc reads one service's followed-artist list and
+// preserves the upstream truncated flag (issue #369).
+func followedArtistsForWithTrunc(ctx context.Context, h Host, service, what string) ([]Artist, bool, error) {
 	src, err := OpFor[ArtistProvider](h, service, what)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	artists, _, err := src.ListUserFollowedArtists(ctx)
-	return artists, err
+	return src.ListUserFollowedArtists(ctx)
 }

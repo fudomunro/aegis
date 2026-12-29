@@ -144,8 +144,11 @@ type SyncWorker struct {
 	runners *RunnerRegistry
 	// schedules feeds the queue on a cadence (issue #227 phase 2). Optional.
 	schedules *ScheduleStore
-	prom      SyncMetrics
-	logger    *slog.Logger
+	// tombstones prunes expired/resolved sync tombstones during housekeeping
+	// (issue #369). Reused across ticks so CREATE TABLE DDL does not re-run.
+	tombstones *TombstoneStore
+	prom       SyncMetrics
+	logger     *slog.Logger
 
 	// workers is the pool size. Per-service provider limits live in the
 	// runners (see mailSyncMu), not here.
@@ -198,6 +201,8 @@ type SyncWorkerOptions struct {
 	Prom SyncMetrics
 	// Schedules, when set, is polled for due recurring templates.
 	Schedules *ScheduleStore
+	// Tombstones, when set, is expired and pruned during housekeeping.
+	Tombstones *TombstoneStore
 	// ServiceConcurrency caps concurrent jobs per service id. Unlisted
 	// services use DefaultConcurrency. Both default to 1.
 	ServiceConcurrency map[string]int
@@ -225,6 +230,7 @@ func NewSyncWorker(store *JobStore, runners *RunnerRegistry, opts SyncWorkerOpti
 		store:              store,
 		runners:            runners,
 		schedules:          opts.Schedules,
+		tombstones:         opts.Tombstones,
 		prom:               opts.Prom,
 		logger:             opts.Logger.With("component", "sync_worker"),
 		workers:            opts.Workers,
@@ -352,8 +358,17 @@ func (w *SyncWorker) housekeep() {
 		if n, err := w.store.PruneOperations(w.store.OperationRetention()); err == nil && n > 0 {
 			w.logger.Info("pruned expired sync operations", "count", n)
 		}
-		if w.store.DB() != nil {
+		if w.tombstones != nil && w.tombstones.Enabled() {
+			w.tombstones.SetNow(w.now)
+			if n, err := w.tombstones.ExpireDue(now); err == nil && n > 0 {
+				w.logger.Info("expired sync tombstones past recovery window", "count", n)
+			}
+			if n, err := w.tombstones.Prune(w.store.TombstoneRetention()); err == nil && n > 0 {
+				w.logger.Info("pruned resolved sync tombstones", "count", n)
+			}
+		} else if w.store.DB() != nil {
 			if ts, err := OpenTombstoneStore(w.store.DB(), w.store.Path()); err == nil && ts.Enabled() {
+				ts.SetNow(w.now)
 				if n, err := ts.ExpireDue(now); err == nil && n > 0 {
 					w.logger.Info("expired sync tombstones past recovery window", "count", n)
 				}

@@ -489,6 +489,8 @@ func TestAdminHTML_TombstonesPanel(t *testing.T) {
 		"data-tombstone-restore",
 		"data-tombstone-dismiss",
 		"delete_propagate: \"Delete propagation\"",
+		"conflicted (",
+		"looksLikeEntityKey",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("admin HTML missing tombstone UI marker %q", want)

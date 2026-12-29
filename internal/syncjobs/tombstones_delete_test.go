@@ -169,6 +169,16 @@ func newDeletableLikedStub(svc string, allowUnlike bool) *deletableLikedStub {
 	return &deletableLikedStub{likedStubConn: newLikedStubConn(svc), allowUnlike: allowUnlike}
 }
 
+func (c *deletableLikedStub) SaveLikedTracks(ctx context.Context, tracks []kinds.Track) (kinds.SaveLikedTracksResult, error) {
+	res, err := c.likedStubConn.SaveLikedTracks(ctx, tracks)
+	for i := range res.Placed {
+		if res.Placed[i].ExternalID == "" {
+			res.Placed[i].ExternalID = "t-" + res.Placed[i].Name
+		}
+	}
+	return res, err
+}
+
 func (c *deletableLikedStub) UnlikeTracks(_ context.Context, tracks []kinds.Track) (kinds.UnsaveResult, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -383,10 +393,49 @@ func TestTombstoneStore_LifecycleRetentionAndDisabled(t *testing.T) {
 	if got, ok := store.Get(ts3.ID); !ok || got.Status != shared.TombstoneStatusExpired {
 		t.Fatalf("expired row = %+v", got)
 	}
+	// SF-10: Expiry excluded by default when !IncludeExpired, included with IncludeExpired or Status=expired.
+	for _, r := range store.List(TombstoneFilter{}) {
+		if r.ID == ts3.ID || r.Status == shared.TombstoneStatusExpired {
+			t.Fatalf("default List must exclude expired tombstones when IncludeExpired=false, got %+v", r)
+		}
+	}
+	if got := store.List(TombstoneFilter{IncludeExpired: true}); len(got) != 2 {
+		t.Fatalf("List with IncludeExpired=true = %d, want 2", len(got))
+	}
+	if got := store.List(TombstoneFilter{Status: "expired"}); len(got) != 1 || got[0].ID != ts3.ID {
+		t.Fatalf("List with Status=expired = %+v, want [%s]", got, ts3.ID)
+	}
 	now = now.Add(35 * 24 * time.Hour)
 	nPruned, err := store.Prune(30 * 24 * time.Hour)
 	if err != nil || nPruned < 2 {
 		t.Fatalf("Prune = (%d, %v), want >=2 pruned", nPruned, err)
+	}
+	if _, ok := store.Get(ts3.ID); ok {
+		t.Fatal("pruned tombstone must be removed")
+	}
+	// Reopening an expired tombstone without a new snapshot clears stale snapshot from prior lifecycle.
+	tsOldSnap, err := store.Upsert(shared.SyncTombstone{
+		Kind: "contacts", SourceService: "hub", EntityKey: "contacts:uid:snap-reset", Subject: "Old",
+		Snapshot: json.RawMessage(`{"contact":{"name":"Old"}}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.MarkRestored(tsOldSnap.ID, "done", now); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.Upsert(shared.SyncTombstone{
+		Kind: "contacts", SourceService: "hub", EntityKey: "contacts:uid:snap-reset", Subject: "New",
+	})
+	if err != nil || reopened.HasSnapshot() {
+		t.Fatalf("reopened tombstone without new snapshot must clear stale snapshot: (%+v, %v)", reopened, err)
+	}
+	// Exact member-service filtering must not false-match substrings (e.g. "hub" vs "hub-2").
+	_, _ = store.Upsert(shared.SyncTombstone{
+		Kind: "contacts", SourceService: "hub-2", EntityKey: "contacts:uid:sub", Subject: "Sub",
+	})
+	if got := store.List(TombstoneFilter{Service: "hub"}); len(got) != 1 || got[0].EntityKey != "contacts:uid:snap-reset" {
+		t.Fatalf("exact service filter = %+v, must not substring-match hub-2", got)
 	}
 	if _, ok := store.Get("9999"); ok {
 		t.Fatal("unknown id must not be found")
@@ -394,8 +443,14 @@ func TestTombstoneStore_LifecycleRetentionAndDisabled(t *testing.T) {
 	if _, err := store.UpdateStatus("9999", "propagated", ""); !errors.Is(err, ErrTombstoneNotFound) {
 		t.Fatalf("UpdateStatus unknown = %v", err)
 	}
-	if got := store.List(TombstoneFilter{Status: "restorable"}); len(got) != 0 {
-		t.Fatalf("expected 0 restorable after expiry, got %d", len(got))
+	if got := store.List(TombstoneFilter{Status: "restorable"}); len(got) != 2 {
+		t.Fatalf("expected only the 2 fresh tombstones to be restorable after expiry, got %+v", got)
+	} else {
+		for _, r := range got {
+			if r.ID == ts3.ID {
+				t.Fatalf("expired tombstone %s must not appear in restorable list", ts3.ID)
+			}
+		}
 	}
 }
 
@@ -474,13 +529,27 @@ func TestDeletePropagation_PlaylistsEntityDeleteConflictAndRestore(t *testing.T)
 		t.Fatalf("spotify copy row = (%+v, %v), want preserved with status=deleted", spRow, ok)
 	}
 
-	// Reject the delete conflict -> youtube-music copy kept untouched!
+	// Reject the delete conflict -> youtube-music copy kept untouched and tombstone status updates!
 	rej, err := run.ResolveConflict(ctx, open[0].ID, false)
 	if err != nil || rej.Status != ConflictStatusRejected {
 		t.Fatalf("reject delete conflict = (%+v, %v)", rej, err)
 	}
 	if len(divergedMem.trackNames(ymID)) != 3 {
 		t.Fatal("rejected delete conflict must keep member copy untouched")
+	}
+	// SF-9: Rejecting the last conflicted member transitions tombstone out of partial to propagated!
+	tsAfterReject, ok := run.Tombstones.Get(created.Tombstone.ID)
+	if !ok || tsAfterReject.Status != shared.TombstoneStatusPropagated {
+		t.Fatalf("tombstone after rejecting last conflict = (%+v, %v), want status=propagated", tsAfterReject, ok)
+	}
+	// SF-9: Freshness must not re-flag a diverged member copy marked kept by operator.
+	divergedMem.renameTo(ymID, "Mine edited again")
+	engine := NewFreshnessEngine(run, newCheckerRegistry(run))
+	if _, err := engine.RunBatch(ctx, "playlists", 0, 50); err != nil {
+		t.Fatalf("freshness after kept: %v", err)
+	}
+	if moreOpen := run.Conflicts.List(ConflictFilter{Status: ConflictStatusOpen, Kind: "playlists"}); len(moreOpen) != 0 {
+		t.Fatalf("kept member copy must not raise new conflicts on freshness, got %+v", moreOpen)
 	}
 
 	// Recovery story: undo the propagated delete from tombstone snapshot!

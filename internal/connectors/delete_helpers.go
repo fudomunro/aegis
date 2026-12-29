@@ -89,10 +89,10 @@ func runEntityDeletes(service string, refs []kinds.DeleteEntityRef, conflictReas
 			})
 			continue
 		}
-		if errors.Is(err, kinds.ErrUnauthorized) {
-			return res, err
-		}
-		res.Skipped = append(res.Skipped, kinds.PlaceSkip{Name: name, Reason: err.Error()})
+		// Propagate upstream HTTP (429/5xx/403), auth, and transport errors so
+		// SyncWorker retry/backoff and Retry-After pacing trigger cleanly rather
+		// than misclassifying transient failures as skips (issue #369).
+		return res, err
 	}
 	return res, nil
 }

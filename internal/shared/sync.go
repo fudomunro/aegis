@@ -23,24 +23,27 @@ const SyncProjectionFreeBusy = "freebusy"
 // DeleteMode optionally overrides the kind's default delete mode ("entity",
 // "empty", or "unsave").
 type SyncRelationship struct {
-	Kind         string   `json:"kind"`
-	Canonical    bool     `json:"canonical,omitempty"`
-	ReadOnly     bool     `json:"read_only,omitempty"`
-	Projection   string   `json:"projection,omitempty"`
-	DeletePolicy string   `json:"delete_policy,omitempty"`
-	DeleteMode   string   `json:"delete_mode,omitempty"`
-	Members      []string `json:"members,omitempty"`
+	Kind         string `json:"kind"`
+	Canonical    bool   `json:"canonical,omitempty"`
+	ReadOnly     bool   `json:"read_only,omitempty"`
+	Projection   string `json:"projection,omitempty"`
+	DeletePolicy string `json:"delete_policy,omitempty"`
+	DeleteMode   string `json:"delete_mode,omitempty"`
+	// ClearDeleteMode explicitly clears a stored DeleteMode when set via an
+	// admin update (internal control field, not serialized).
+	ClearDeleteMode bool     `json:"-"`
+	Members         []string `json:"members,omitempty"`
 }
 
 // Upstream effect vocabulary for recorded sync operations (issue #443).
 // Provider-neutral and job-type-level: distinguishes observational/read-only
 // work from external writes and deletions performed on connected services.
 const (
-	SyncEffectRead         = "read"
-	SyncEffectWrite        = "write"
-	SyncEffectDelete       = "delete"
-	SyncEffectWriteDelete  = "write_delete"
-	SyncEffectFilterAll    = "all"
+	SyncEffectRead           = "read"
+	SyncEffectWrite          = "write"
+	SyncEffectDelete         = "delete"
+	SyncEffectWriteDelete    = "write_delete"
+	SyncEffectFilterAll      = "all"
 	SyncEffectFilterMutating = "mutating"
 )
 

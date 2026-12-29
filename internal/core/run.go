@@ -654,6 +654,7 @@ func Run() {
 			Logger:             slog.Default(),
 			Prom:               srv.prom,
 			Schedules:          scheduleStore,
+			Tombstones:         tombstonesStore,
 			ServiceConcurrency: parseServiceConcurrency(*syncServiceConcurrency),
 			DefaultConcurrency: 1,
 			// Ingest changes what /me/* would return; drop cached

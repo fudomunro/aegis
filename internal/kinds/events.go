@@ -193,7 +193,7 @@ func eventsConvergePlan(h Host, kind string) *ConvergePlan {
 				// A change feed is a partial view: the extras check stays
 				// with the freshness pass, and the unknown full count is
 				// recorded as 0 so count comparisons skip it.
-				return SourcePage{Items: batchOf(events), SourceMark: next, Truncated: true}, nil
+				return SourcePage{Items: batchOf(events), SourceMark: next, Truncated: true, Delta: true}, nil
 			}
 			events, truncated, err := src.ListCalendarEvents(ctx)
 			if err != nil {
@@ -336,7 +336,7 @@ func eventsDeleteOps(h Host, kind string, placeOn func(ctx context.Context, serv
 			Note:            "Deletes the member calendar event with If-Match etag protection; a modified event raises a conflict instead of being deleted.",
 		},
 		ListHubKeys: func(ctx context.Context, hub string) (map[string]bool, bool, error) {
-			list, err := eventListFor(ctx, h, hub, "delete detect")
+			list, truncated, err := eventListForWithTrunc(ctx, h, hub, "delete detect")
 			if err != nil {
 				return nil, false, err
 			}
@@ -351,7 +351,7 @@ func eventsDeleteOps(h Host, kind string, placeOn func(ctx context.Context, serv
 					keys[ItemEntityKey(kind, id)] = true
 				}
 			}
-			return keys, false, nil
+			return keys, truncated, nil
 		},
 		CaptureSnapshot: func(ctx context.Context, service, sourceID, entityKey, _ string) (json.RawMessage, string, error) {
 			list, err := eventListFor(ctx, h, service, "delete snapshot")
@@ -440,11 +440,20 @@ func eventsDeleteOps(h Host, kind string, placeOn func(ctx context.Context, serv
 				memberID = strings.TrimSpace(input.MemberID)
 			}
 			etagGuard := strings.TrimSpace(input.ETag)
+			// Clear etag guard up front when Force is set so a failed list read
+			// or missing event never sends a stale If-Match header (issue #369).
+			if input.Force {
+				etagGuard = ""
+			}
 			subject := strings.TrimSpace(input.Subject)
 			itemKey := itemKeyFromEntityKey(input.EntityKey, kind)
 			calID := ""
 
-			if list, lerr := eventListFor(ctx, h, input.Member, "delete member check"); lerr == nil {
+			if list, lerr := eventListFor(ctx, h, input.Member, "delete member check"); lerr != nil {
+				if !input.Force {
+					return DeleteMemberResult{}, lerr
+				}
+			} else {
 				liveEV, found := matchEventForDelete(list, input.Member, memberID, input.EntityKey, subject)
 				if !found && memberID == "" {
 					return DeleteMemberResult{
@@ -472,9 +481,7 @@ func eventsDeleteOps(h Host, kind string, placeOn func(ctx context.Context, serv
 							LastValue:      subject,
 						}, nil
 					}
-					if input.Force {
-						etagGuard = ""
-					} else if etagGuard == "" && liveETag != "" {
+					if !input.Force && etagGuard == "" && liveETag != "" {
 						etagGuard = liveETag
 					}
 				}
@@ -536,6 +543,50 @@ func eventsDeleteOps(h Host, kind string, placeOn func(ctx context.Context, serv
 			return DeleteMemberResult{Status: shared.TombstoneMemberDeleted, Mode: "delete_event"}, nil
 		},
 		RestoreOnHub: func(ctx context.Context, hub, sourceID, entityKey, _, subject, fromService string, snapshot json.RawMessage) ([]ItemStamp, error) {
+			var snap eventDeleteSnapshot
+			hasSnap := false
+			if len(snapshot) > 0 {
+				if json.Unmarshal(snapshot, &snap) == nil && (snap.Event.Title != "" || snap.Event.StartAt != "") {
+					hasSnap = true
+					if subject == "" {
+						subject = snap.Event.Title
+					}
+				}
+			}
+			if fromService == "" {
+				if list, lerr := eventListFor(ctx, h, hub, "restore check"); lerr == nil {
+					if ev, found := matchEventForDelete(list, hub, sourceID, entityKey, subject); found {
+						return []ItemStamp{{
+							EntityName: EventItemKey(ev),
+							Service:    hub,
+							ExternalID: eventRefID(ev, hub),
+							Name:       ev.Title,
+							ETag:       eventRefETag(ev, hub),
+						}}, nil
+					}
+					if hasSnap {
+						if ev := findEventByKey(list, CalendarEventIdentityKey(snap.Event)); ev.Title != "" {
+							return []ItemStamp{{
+								EntityName: EventItemKey(ev),
+								Service:    hub,
+								ExternalID: eventRefID(ev, hub),
+								Name:       ev.Title,
+								ETag:       eventRefETag(ev, hub),
+							}}, nil
+						}
+						sk := EventItemKey(snap.Event)
+						if ev, found := matchEventForDelete(list, hub, "", sk, snap.Event.Title); found {
+							return []ItemStamp{{
+								EntityName: EventItemKey(ev),
+								Service:    hub,
+								ExternalID: eventRefID(ev, hub),
+								Name:       ev.Title,
+								ETag:       eventRefETag(ev, hub),
+							}}, nil
+						}
+					}
+				}
+			}
 			if fromService != "" {
 				list, err := eventListFor(ctx, h, fromService, "restore source")
 				if err != nil {
@@ -544,6 +595,17 @@ func eventsDeleteOps(h Host, kind string, placeOn func(ctx context.Context, serv
 				ev, found := matchEventForDelete(list, fromService, sourceID, entityKey, subject)
 				if !found {
 					return nil, fmt.Errorf("event not found on %s", fromService)
+				}
+				if hubList, lerr := eventListFor(ctx, h, hub, "restore check"); lerr == nil {
+					if existing := findEventByKey(hubList, CalendarEventIdentityKey(ev)); existing.Title != "" {
+						return []ItemStamp{{
+							EntityName: EventItemKey(existing),
+							Service:    hub,
+							ExternalID: eventRefID(existing, hub),
+							Name:       existing.Title,
+							ETag:       eventRefETag(existing, hub),
+						}}, nil
+					}
 				}
 				clean := ev
 				clean.Sources = nil
@@ -556,28 +618,14 @@ func eventsDeleteOps(h Host, kind string, placeOn func(ctx context.Context, serv
 				}
 				return itemStampsFrom(res.Placed, hub), nil
 			}
-			if len(snapshot) > 0 {
-				var snap eventDeleteSnapshot
-				if err := json.Unmarshal(snapshot, &snap); err == nil && (snap.Event.Title != "" || snap.Event.StartAt != "") {
-					clean := snap.Event
-					clean.Sources = nil
-					res, err := placeOn(ctx, hub, "restore hub", []CalendarEvent{clean})
-					if err != nil {
-						return nil, err
-					}
-					return itemStampsFrom(res.Placed, hub), nil
+			if hasSnap {
+				clean := snap.Event
+				clean.Sources = nil
+				res, err := placeOn(ctx, hub, "restore hub", []CalendarEvent{clean})
+				if err != nil {
+					return nil, err
 				}
-			}
-			if list, lerr := eventListFor(ctx, h, hub, "restore check"); lerr == nil {
-				if ev, found := matchEventForDelete(list, hub, sourceID, entityKey, subject); found {
-					return []ItemStamp{{
-						EntityName: EventItemKey(ev),
-						Service:    hub,
-						ExternalID: eventRefID(ev, hub),
-						Name:       ev.Title,
-						ETag:       eventRefETag(ev, hub),
-					}}, nil
-				}
+				return itemStampsFrom(res.Placed, hub), nil
 			}
 			return nil, fmt.Errorf("no event snapshot or surviving copy available to restore")
 		},
@@ -620,12 +668,18 @@ func eventRefCalendarID(e CalendarEvent, service string) string {
 
 // eventListFor reads one service's full calendar list.
 func eventListFor(ctx context.Context, h Host, service, what string) ([]CalendarEvent, error) {
+	events, _, err := eventListForWithTrunc(ctx, h, service, what)
+	return events, err
+}
+
+// eventListForWithTrunc reads one service's calendar list and preserves the
+// upstream truncated flag (issue #369).
+func eventListForWithTrunc(ctx context.Context, h Host, service, what string) ([]CalendarEvent, bool, error) {
 	src, err := OpFor[CalendarEventProvider](h, service, what)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	events, _, err := src.ListCalendarEvents(ctx)
-	return events, err
+	return src.ListCalendarEvents(ctx)
 }
 
 // upsertEventRef patches an event's source for service with id+etag,

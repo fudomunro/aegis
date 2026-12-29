@@ -24,10 +24,10 @@ func newTracksKind(h Host, e *Engine, d Deps) Kind {
 	k.mark, k.copies = Stamps(h, "tracks", forEachTrackSource)
 	def := *BuiltinKindByID("tracks")
 	k.providerKind = providerKind{
-		def:      def,
-		provides: providerProvides[LikedTrackProvider],
+		def:          def,
+		provides:     providerProvides[LikedTrackProvider],
 		writeCapable: providerProvides[LikedTrackWriteProvider],
-		converge: tracksConvergePlan(h),
+		converge:     tracksConvergePlan(h),
 		routes: []Route{{
 			Pattern:     def.Path,
 			AppReadable: def.AppReadable,
@@ -133,7 +133,7 @@ func tracksConvergePlan(h Host) *ConvergePlan {
 				return PlaceResult{}, err
 			}
 			res, err := dst.SaveLikedTracks(ctx, tracks)
-			return PlaceResult{Copied: res.Copied, Skips: res.Skips}, err
+			return PlaceResult{Copied: res.Copied, Placed: res.Placed, Skips: res.Skips}, err
 		},
 		MemberExtras: func(ctx context.Context, hub, member, _, _ string) (int, func(context.Context) error, error) {
 			memberTracks, err := likedTracksFor(ctx, h, member, "conflict source")
@@ -174,24 +174,24 @@ func tracksDeleteOps(h Host) *DeleteOps {
 			Note:            "Unlikes only the previously synced track on replicas that support unlike; member-only likes are never touched.",
 		},
 		ListHubKeys: func(ctx context.Context, hub string) (map[string]bool, bool, error) {
-			tracks, err := likedTracksFor(ctx, h, hub, "delete detect")
+			tracks, truncated, err := likedTracksForWithTrunc(ctx, h, hub, "delete detect")
 			if err != nil {
 				return nil, false, err
 			}
 			keys := make(map[string]bool, len(tracks)*3)
 			for _, t := range tracks {
-				if k, _ := TrackMatchKey(t); k != "" {
-					keys[ItemEntityKey("tracks", k)] = true
-					keys[ItemEntityKey("tracks", "isrc:"+TrackEntityID(t))] = TrackEntityID(t) != ""
-				}
 				if id := TrackEntityID(t); id != "" {
+					if k, _ := TrackMatchKey(t); k != "" {
+						keys[ItemEntityKey("tracks", k)] = true
+					}
+					keys[ItemEntityKey("tracks", "isrc:"+id)] = true
 					keys[ItemEntityKey("tracks", id)] = true
 				}
 				if name := strings.TrimSpace(t.Name); name != "" {
 					keys[ItemEntityKey("tracks", name)] = true
 				}
 			}
-			return keys, false, nil
+			return keys, truncated, nil
 		},
 		CaptureSnapshot: func(ctx context.Context, service, sourceID, entityKey, itemKey string) (json.RawMessage, string, error) {
 			tracks, err := likedTracksFor(ctx, h, service, "delete snapshot")
@@ -247,6 +247,9 @@ func tracksDeleteOps(h Host) *DeleteOps {
 			if err != nil {
 				return false, err
 			}
+			if res.Removed == 0 && res.AlreadyGone == 0 && len(res.Skipped) > 0 {
+				return false, fmt.Errorf("cannot unlike track on canonical home: %s", res.Skipped[0].Reason)
+			}
 			return res.AlreadyGone > 0 && res.Removed == 0, nil
 		},
 		DeleteOnMember: func(ctx context.Context, input DeleteMemberInput) (DeleteMemberResult, error) {
@@ -258,7 +261,7 @@ func tracksDeleteOps(h Host) *DeleteOps {
 					SkippedReason: "unlike on replicas is not supported by this member",
 				}, nil
 			}
-			tracks, lerr := likedTracksFor(ctx, h, input.Member, "unlike member check")
+			tracks, _, lerr := likedTracksForWithTrunc(ctx, h, input.Member, "unlike member check")
 			if lerr != nil {
 				return DeleteMemberResult{}, lerr
 			}
@@ -281,6 +284,17 @@ func tracksDeleteOps(h Host) *DeleteOps {
 			if err != nil {
 				return DeleteMemberResult{}, err
 			}
+			if res.Removed == 0 && res.AlreadyGone == 0 && len(res.Skipped) > 0 {
+				reason := res.Skipped[0].Reason
+				if reason == "" {
+					reason = "track could not be unliked on this member"
+				}
+				return DeleteMemberResult{
+					Status:        shared.TombstoneMemberSkipped,
+					Mode:          "unlike_track",
+					SkippedReason: reason,
+				}, nil
+			}
 			return DeleteMemberResult{
 				Status:      shared.TombstoneMemberUnsaved,
 				Mode:        "unlike_track",
@@ -292,26 +306,19 @@ func tracksDeleteOps(h Host) *DeleteOps {
 			if err != nil {
 				return nil, err
 			}
-			var target Track
-			found := false
-			if fromService != "" {
-				tracks, lerr := likedTracksFor(ctx, h, fromService, "restore source")
-				if lerr != nil {
-					return nil, lerr
-				}
-				target, found = matchTrackForDelete(tracks, fromService, sourceID, entityKey, itemKey, subject)
-				if !found {
-					return nil, fmt.Errorf("liked track not found on %s", fromService)
-				}
-			} else if len(snapshot) > 0 {
-				var snap trackDeleteSnapshot
-				if err := json.Unmarshal(snapshot, &snap); err == nil && snap.Track.Name != "" {
-					target = snap.Track
-					found = true
+			var snap trackDeleteSnapshot
+			hasSnap := false
+			if len(snapshot) > 0 {
+				if json.Unmarshal(snapshot, &snap) == nil && snap.Track.Name != "" {
+					hasSnap = true
+					if subject == "" {
+						subject = snap.Track.Name
+					}
 				}
 			}
-			if !found {
-				if tracks, lerr := likedTracksFor(ctx, h, hub, "restore check"); lerr == nil {
+			// Check if already present on hub first to avoid duplicates (issue #369).
+			if fromService == "" {
+				if tracks, _, lerr := likedTracksForWithTrunc(ctx, h, hub, "restore check"); lerr == nil {
 					if t, ok := matchTrackForDelete(tracks, hub, sourceID, entityKey, itemKey, subject); ok {
 						stampName := TrackIdentityKey(t)
 						if k, _ := TrackMatchKey(t); k != "" {
@@ -324,7 +331,40 @@ func tracksDeleteOps(h Host) *DeleteOps {
 							Name:       t.Name,
 						}}, nil
 					}
+					if hasSnap {
+						for _, existing := range tracks {
+							if TracksMatch(existing, snap.Track) {
+								stampName := TrackIdentityKey(existing)
+								if k, _ := TrackMatchKey(existing); k != "" {
+									stampName = k
+								}
+								return []ItemStamp{{
+									EntityName: stampName,
+									Service:    hub,
+									ExternalID: sourceID,
+									Name:       existing.Name,
+								}}, nil
+							}
+						}
+					}
 				}
+			}
+			var target Track
+			found := false
+			if fromService != "" {
+				tracks, lerr := likedTracksFor(ctx, h, fromService, "restore source")
+				if lerr != nil {
+					return nil, lerr
+				}
+				target, found = matchTrackForDelete(tracks, fromService, sourceID, entityKey, itemKey, subject)
+				if !found {
+					return nil, fmt.Errorf("liked track not found on %s", fromService)
+				}
+			} else if hasSnap {
+				target = snap.Track
+				found = true
+			}
+			if !found {
 				return nil, fmt.Errorf("no track snapshot or surviving copy available to restore")
 			}
 			target.Sources = nil
@@ -391,22 +431,31 @@ func trackFilterHeld(state MemberState, items Batch) (Batch, int) {
 
 // likedTracksFor pages one service's full liked/saved list.
 func likedTracksFor(ctx context.Context, h Host, service, what string) ([]Track, error) {
+	tracks, _, err := likedTracksForWithTrunc(ctx, h, service, what)
+	return tracks, err
+}
+
+// likedTracksForWithTrunc pages one service's liked/saved list and reports
+// whether the page cap was reached with more pages remaining (issue #369).
+func likedTracksForWithTrunc(ctx context.Context, h Host, service, what string) ([]Track, bool, error) {
 	src, err := OpFor[LikedTrackPageProvider](h, service, what)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var out []Track
 	cursor := ""
+	truncated := false
 	for i := 0; i < shared.LibraryPageCap; i++ {
 		page, err := src.ListUserLikedTracksPage(ctx, cursor, 100)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		out = append(out, page.Tracks...)
 		if page.Next == "" {
-			return out, nil
+			return out, false, nil
 		}
 		cursor = page.Next
+		truncated = true
 	}
-	return out, nil
+	return out, truncated, nil
 }

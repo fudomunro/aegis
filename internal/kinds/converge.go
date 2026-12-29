@@ -135,6 +135,10 @@ type SourcePage struct {
 	// Truncated is true when the list is known incomplete — the extras
 	// check is then left to the freshness pass.
 	Truncated bool
+	// Delta is true when this page came from a partial incremental change feed
+	// rather than a complete collection listing (issue #369: hub-deletion
+	// detection must only run on complete non-delta passes).
+	Delta bool
 }
 
 // SourceEntry is one fan-out source on the canonical home (the playlist

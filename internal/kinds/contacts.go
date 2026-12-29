@@ -101,7 +101,7 @@ func contactsConvergePlan(h Host, kind string) *ConvergePlan {
 				// A change feed is a partial view: the extras check stays
 				// with the freshness pass, and the unknown full count is
 				// recorded as 0 so count comparisons skip it.
-				return SourcePage{Items: batchOf(contacts), SourceMark: next, Truncated: true}, nil
+				return SourcePage{Items: batchOf(contacts), SourceMark: next, Truncated: true, Delta: true}, nil
 			}
 			contacts, truncated, err := src.ListUserContacts(ctx)
 			if err != nil {
@@ -266,7 +266,7 @@ func contactsDeleteOps(h Host, kind string) *DeleteOps {
 			Note:            "Deletes the member contact with If-Match etag protection; a modified contact raises a conflict instead of being deleted.",
 		},
 		ListHubKeys: func(ctx context.Context, hub string) (map[string]bool, bool, error) {
-			list, err := contactListFor(ctx, h, hub, "delete detect")
+			list, truncated, err := contactListForWithTrunc(ctx, h, hub, "delete detect")
 			if err != nil {
 				return nil, false, err
 			}
@@ -283,7 +283,7 @@ func contactsDeleteOps(h Host, kind string) *DeleteOps {
 					keys[ItemEntityKey(kind, id)] = true
 				}
 			}
-			return keys, false, nil
+			return keys, truncated, nil
 		},
 		CaptureSnapshot: func(ctx context.Context, service, sourceID, entityKey, _ string) (json.RawMessage, string, error) {
 			list, err := contactListFor(ctx, h, service, "delete snapshot")
@@ -372,10 +372,19 @@ func contactsDeleteOps(h Host, kind string) *DeleteOps {
 				memberID = strings.TrimSpace(input.MemberID)
 			}
 			etagGuard := strings.TrimSpace(input.ETag)
+			// Clear etag guard up front when Force is set so a failed list read
+			// or missing contact never sends a stale If-Match header (issue #369).
+			if input.Force {
+				etagGuard = ""
+			}
 			subject := strings.TrimSpace(input.Subject)
 			itemKey := itemKeyFromEntityKey(input.EntityKey, kind)
 
-			if list, lerr := contactListFor(ctx, h, input.Member, "delete member check"); lerr == nil {
+			if list, lerr := contactListFor(ctx, h, input.Member, "delete member check"); lerr != nil {
+				if !input.Force {
+					return DeleteMemberResult{}, lerr
+				}
+			} else {
 				liveCT, found := matchContactForDelete(list, input.Member, memberID, input.EntityKey, subject)
 				if !found && memberID == "" {
 					return DeleteMemberResult{
@@ -402,9 +411,7 @@ func contactsDeleteOps(h Host, kind string) *DeleteOps {
 							LastValue:      subject,
 						}, nil
 					}
-					if input.Force {
-						etagGuard = ""
-					} else if etagGuard == "" && liveETag != "" {
+					if !input.Force && etagGuard == "" && liveETag != "" {
 						etagGuard = liveETag
 					}
 				}
@@ -469,6 +476,42 @@ func contactsDeleteOps(h Host, kind string) *DeleteOps {
 			if err != nil {
 				return nil, err
 			}
+			// Parse optional snapshot up front so we can check whether the item is
+			// already back on the canonical home before creating a duplicate (issue #369).
+			var snap contactDeleteSnapshot
+			hasSnap := false
+			if len(snapshot) > 0 {
+				if json.Unmarshal(snapshot, &snap) == nil && (contactDisplayName(snap.Contact) != "" || len(snap.Contact.Emails) > 0 || len(snap.Contact.Phones) > 0) {
+					hasSnap = true
+					if subject == "" {
+						subject = contactDisplayName(snap.Contact)
+					}
+				}
+			}
+			if fromService == "" {
+				if list, lerr := contactListFor(ctx, h, hub, "restore check"); lerr == nil {
+					if ct, found := matchContactForDelete(list, hub, sourceID, entityKey, subject); found {
+						return []ItemStamp{{
+							EntityName: ContactItemKey(ct),
+							Service:    hub,
+							ExternalID: contactRefID(ct, hub),
+							Name:       contactDisplayName(ct),
+							ETag:       contactRefETag(ct, hub),
+						}}, nil
+					}
+					if hasSnap {
+						if ct := findContactMatch(list, snap.Contact); contactDisplayName(ct) != "" || len(ct.Emails) > 0 || len(ct.Phones) > 0 {
+							return []ItemStamp{{
+								EntityName: ContactItemKey(ct),
+								Service:    hub,
+								ExternalID: contactRefID(ct, hub),
+								Name:       contactDisplayName(ct),
+								ETag:       contactRefETag(ct, hub),
+							}}, nil
+						}
+					}
+				}
+			}
 			if fromService != "" {
 				list, err := contactListFor(ctx, h, fromService, "restore source")
 				if err != nil {
@@ -477,6 +520,18 @@ func contactsDeleteOps(h Host, kind string) *DeleteOps {
 				ct, found := matchContactForDelete(list, fromService, sourceID, entityKey, subject)
 				if !found {
 					return nil, fmt.Errorf("contact not found on %s", fromService)
+				}
+				// Check if already present on hub before placing from surviving member.
+				if hubList, lerr := contactListFor(ctx, h, hub, "restore check"); lerr == nil {
+					if existing := findContactMatch(hubList, ct); contactDisplayName(existing) != "" || len(existing.Emails) > 0 || len(existing.Phones) > 0 {
+						return []ItemStamp{{
+							EntityName: ContactItemKey(existing),
+							Service:    hub,
+							ExternalID: contactRefID(existing, hub),
+							Name:       contactDisplayName(existing),
+							ETag:       contactRefETag(existing, hub),
+						}}, nil
+					}
 				}
 				clean := stripContactServiceRefs(ct)
 				if uid := ContactUID(ct); uid != "" {
@@ -491,28 +546,13 @@ func contactsDeleteOps(h Host, kind string) *DeleteOps {
 				}
 				return itemStampsFrom(res.Placed, hub), nil
 			}
-			if len(snapshot) > 0 {
-				var snap contactDeleteSnapshot
-				if err := json.Unmarshal(snapshot, &snap); err == nil && (contactDisplayName(snap.Contact) != "" || len(snap.Contact.Emails) > 0 || len(snap.Contact.Phones) > 0) {
-					clean := stripContactServiceRefs(snap.Contact)
-					res, err := dst.PlaceContacts(ctx, []Contact{clean})
-					if err != nil {
-						return nil, err
-					}
-					return itemStampsFrom(res.Placed, hub), nil
+			if hasSnap {
+				clean := stripContactServiceRefs(snap.Contact)
+				res, err := dst.PlaceContacts(ctx, []Contact{clean})
+				if err != nil {
+					return nil, err
 				}
-			}
-			// Already back on hub?
-			if list, lerr := contactListFor(ctx, h, hub, "restore check"); lerr == nil {
-				if ct, found := matchContactForDelete(list, hub, sourceID, entityKey, subject); found {
-					return []ItemStamp{{
-						EntityName: ContactItemKey(ct),
-						Service:    hub,
-						ExternalID: contactRefID(ct, hub),
-						Name:       contactDisplayName(ct),
-						ETag:       contactRefETag(ct, hub),
-					}}, nil
-				}
+				return itemStampsFrom(res.Placed, hub), nil
 			}
 			return nil, fmt.Errorf("no contact snapshot or surviving copy available to restore")
 		},
@@ -559,12 +599,19 @@ func itemKeyFromEntityKey(entityKey, kind string) string {
 
 // contactListFor reads one service's full contact list.
 func contactListFor(ctx context.Context, h Host, service, what string) ([]Contact, error) {
+	contacts, _, err := contactListForWithTrunc(ctx, h, service, what)
+	return contacts, err
+}
+
+// contactListForWithTrunc reads one service's contact list and preserves the
+// upstream truncated flag (required so hub-deletion detection never infers
+// deletes from a partial listing; issue #369).
+func contactListForWithTrunc(ctx context.Context, h Host, service, what string) ([]Contact, bool, error) {
 	src, err := OpFor[ContactProvider](h, service, what)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	contacts, _, err := src.ListUserContacts(ctx)
-	return contacts, err
+	return src.ListUserContacts(ctx)
 }
 
 // contactDisplayName is the placement-side display name convention

@@ -161,6 +161,14 @@ func (s *TombstoneStore) Path() string {
 	return s.path
 }
 
+// SetNow overrides the store clock (used by SyncWorker housekeeping so tests
+// with synthetic clocks stay deterministic).
+func (s *TombstoneStore) SetNow(fn func() time.Time) {
+	if s != nil && fn != nil {
+		s.now = fn
+	}
+}
+
 // SetRetention configures the default recovery window for newly created tombstones.
 func (s *TombstoneStore) SetRetention(d time.Duration) {
 	if s == nil || d <= 0 {
@@ -291,7 +299,7 @@ ON CONFLICT(kind, source_service, entity_key, item_key) DO UPDATE SET
   status=excluded.status,
   source=excluded.source,
   reason=excluded.reason,
-  snapshot_json=CASE WHEN excluded.snapshot_json <> '' THEN excluded.snapshot_json ELSE sync_tombstones.snapshot_json END,
+  snapshot_json=excluded.snapshot_json,
   member_states_json=excluded.member_states_json,
   retention_days=excluded.retention_days,
   deleted_at=excluded.deleted_at,
@@ -408,8 +416,8 @@ func (s *TombstoneStore) List(f TombstoneFilter) []shared.SyncTombstone {
 	switch st {
 	case "", "all":
 		if !f.IncludeExpired {
-			// Keep expired rows visible only when explicitly requested, unless status=expired.
-			// Default includes active, restored, dismissed so history is visible.
+			where = append(where, "status <> ?")
+			args = append(args, shared.TombstoneStatusExpired)
 		}
 	case "active":
 		where = append(where, "status IN ('pending','propagating','propagated','partial')")
@@ -429,16 +437,17 @@ func (s *TombstoneStore) List(f TombstoneFilter) []shared.SyncTombstone {
 		where = append(where, "entity_key=?")
 		args = append(args, ek)
 	}
-	if svc := strings.TrimSpace(f.Service); svc != "" {
-		// Source service match; member_states filter applied after scan.
-		where = append(where, "(source_service=? OR member_states_json LIKE ?)")
-		args = append(args, svc, "%\""+svc+"\"%")
-	}
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
 	}
 	q += " ORDER BY deleted_at DESC, id DESC LIMIT ?"
-	args = append(args, limit)
+	// Over-fetch when filtering in Go by service or restorable status so the
+	// limit applies accurately after exact matching.
+	queryLimit := limit
+	if strings.TrimSpace(f.Service) != "" || st == "restorable" {
+		queryLimit = 500
+	}
+	args = append(args, queryLimit)
 
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
@@ -446,18 +455,37 @@ func (s *TombstoneStore) List(f TombstoneFilter) []shared.SyncTombstone {
 	}
 	defer rows.Close()
 	now := s.clock()
+	wantService := strings.TrimSpace(f.Service)
 	out := make([]shared.SyncTombstone, 0, 8)
 	for rows.Next() {
 		rec, serr := scanSyncTombstone(rows)
 		if serr != nil {
 			break
 		}
+		if wantService != "" && !tombstoneMatchesService(rec, wantService) {
+			continue
+		}
 		if st == "restorable" && !rec.CanRestore(now) {
 			continue
 		}
 		out = append(out, rec)
+		if len(out) >= limit {
+			break
+		}
 	}
 	return out
+}
+
+func tombstoneMatchesService(rec shared.SyncTombstone, service string) bool {
+	if rec.SourceService == service {
+		return true
+	}
+	if rec.MemberStates != nil {
+		if _, ok := rec.MemberStates[service]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // UpdateStatus transitions a tombstone's status and optional reason.
@@ -492,27 +520,40 @@ func (s *TombstoneStore) UpdateStatus(id, status, reason string) (shared.SyncTom
 	return out, nil
 }
 
-// UpdateMemberState merges one member's propagation outcome onto the tombstone
-// and updates its aggregate status when newStatus is non-empty.
+// UpdateMemberState atomically merges one member's propagation outcome onto
+// the tombstone inside a SQLite transaction and updates its aggregate status
+// when newStatus is non-empty.
 func (s *TombstoneStore) UpdateMemberState(id string, member shared.TombstoneMemberResult, newStatus string) (shared.SyncTombstone, error) {
 	if !s.Enabled() {
 		return shared.SyncTombstone{}, ErrTombstoneStoreDisabled
-	}
-	rec, ok := s.Get(id)
-	if !ok {
-		return shared.SyncTombstone{}, ErrTombstoneNotFound
 	}
 	member.Service = strings.TrimSpace(member.Service)
 	if member.Service == "" {
 		return shared.SyncTombstone{}, fmt.Errorf("member result requires service")
 	}
+	now := s.clock()
 	if member.PropagatedAt.IsZero() {
-		member.PropagatedAt = s.clock()
+		member.PropagatedAt = now
 	} else {
 		member.PropagatedAt = member.PropagatedAt.UTC()
 	}
 	member.Error = scrubSignalError(member.Error)
 	member.ConflictReason = scrubOperationText(member.ConflictReason, maxOpSummaryLen)
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return shared.SyncTombstone{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	row := tx.QueryRow(`SELECT `+syncTombstoneColumns+` FROM sync_tombstones WHERE id=?`, strings.TrimSpace(id))
+	rec, err := scanSyncTombstone(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return shared.SyncTombstone{}, ErrTombstoneNotFound
+	}
+	if err != nil {
+		return shared.SyncTombstone{}, err
+	}
 	if rec.MemberStates == nil {
 		rec.MemberStates = map[string]shared.TombstoneMemberResult{}
 	}
@@ -526,9 +567,12 @@ func (s *TombstoneStore) UpdateMemberState(id string, member shared.TombstoneMem
 	if err != nil {
 		return shared.SyncTombstone{}, err
 	}
-	nowS := formatSyncTime(s.clock())
-	if _, err := s.db.Exec(`UPDATE sync_tombstones SET member_states_json=?, status=?, updated_at=? WHERE id=?`,
+	nowS := formatSyncTime(now)
+	if _, err := tx.Exec(`UPDATE sync_tombstones SET member_states_json=?, status=?, updated_at=? WHERE id=?`,
 		string(b), status, nowS, strings.TrimSpace(id)); err != nil {
+		return shared.SyncTombstone{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return shared.SyncTombstone{}, err
 	}
 	out, ok := s.Get(id)

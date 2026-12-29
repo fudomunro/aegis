@@ -2450,7 +2450,12 @@
     return keys.sort().map((svc) => {
       const m = memberStates[svc] || {};
       const st = m.status || "pending";
-      const label = m.mode ? m.mode : st;
+      let label = st;
+      if ((st === "deleted" || st === "emptied" || st === "unsaved") && m.mode) {
+        label = m.mode;
+      } else if (st === "conflicted" && m.mode) {
+        label = "conflicted (" + m.mode + ")";
+      }
       return svc + ": " + label;
     }).join(" · ");
   }
@@ -2594,15 +2599,16 @@
       const submitBtn = $("tombstone-create-submit");
       if (submitBtn) {
         submitBtn.addEventListener("click", async () => {
-          const subject = ($("tombstone-create-subject") && $("tombstone-create-subject").value || "").trim();
+          const rawInput = ($("tombstone-create-subject") && $("tombstone-create-subject").value || "").trim();
           const sourceId = ($("tombstone-create-source-id") && $("tombstone-create-source-id").value || "").trim();
           const mode = ($("tombstone-create-mode") && $("tombstone-create-mode").value || "").trim();
           const deleteOnHub = !!($("tombstone-create-hub") && $("tombstone-create-hub").checked);
           const propagate = !!($("tombstone-create-propagate") && $("tombstone-create-propagate").checked);
-          if (!subject && !sourceId) {
+          if (!rawInput && !sourceId) {
             showGlobalError("Enter an item name, entity key, or hub item ID");
             return;
           }
+          const looksLikeEntityKey = rawInput && (rawInput.indexOf(":") > 0 || rawInput.indexOf("liked:") === 0);
           if (deleteOnHub && !confirm("Delete this item on the canonical home and record a sync tombstone?")) return;
           submitBtn.disabled = true;
           try {
@@ -2610,7 +2616,8 @@
               method: "POST",
               body: JSON.stringify({
                 kind: kind,
-                subject: subject,
+                entity_key: looksLikeEntityKey ? rawInput : "",
+                subject: looksLikeEntityKey ? "" : rawInput,
                 source_id: sourceId,
                 delete_mode: mode,
                 delete_on_hub: deleteOnHub,
