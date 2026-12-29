@@ -48,3 +48,33 @@ func TestAtomicWriteFile_CreatesParentDir(t *testing.T) {
 		t.Fatalf("content = %q", data)
 	}
 }
+
+func TestAtomicWriteFile_PermsAndErrorPaths(t *testing.T) {
+	dir := t.TempDir()
+	secretPath := filepath.Join(dir, "secret.json")
+	if err := AtomicWriteFile(secretPath, []byte("top-secret\n"), 0o600); err != nil {
+		t.Fatalf("0600 write: %v", err)
+	}
+	info, err := os.Stat(secretPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("perm = %o, want 600", info.Mode().Perm())
+	}
+
+	// Parent path is an existing regular file -> MkdirAll fails.
+	blockedParent := filepath.Join(secretPath, "child.json")
+	if err := AtomicWriteFile(blockedParent, []byte("x"), 0o600); err == nil {
+		t.Fatal("expected error when parent is a regular file")
+	}
+
+	// Target path is an existing directory -> Rename fails and leaves no temp files behind.
+	targetDir := filepath.Join(dir, "already-a-dir")
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWriteFile(targetDir, []byte("x"), 0o600); err == nil {
+		t.Fatal("expected error when target is a directory")
+	}
+}

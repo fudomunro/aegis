@@ -364,3 +364,97 @@ func TestConnectors_DeletePropagatesTransientHTTPAndRateLimitErrors(t *testing.T
 		}
 	})
 }
+
+func TestAppleMusic_DeletePropagation_EmptyIDsIdempotencyPagingAndChunking(t *testing.T) {
+	deleteSongsCalls := 0
+	c, _ := newAppleMusicTest(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/me/library/playlists/p.gone"):
+			w.WriteHeader(http.StatusGone)
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/me/library/playlists/p.err"):
+			http.Error(w, "server err", http.StatusInternalServerError)
+		case r.Method == http.MethodGet && r.URL.Path == "/me/library/playlists/p.page":
+			_, _ = w.Write([]byte(`{"data":[{"id":"p.page","attributes":{"name":"Paged"}}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/me/library/playlists/p.page/tracks":
+			if r.URL.Query().Get("offset") == "2" {
+				_, _ = w.Write([]byte(`{"data":[{"id":"i.3","attributes":{"name":"C"}}],"meta":{"total":3}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"i.1","attributes":{"name":"A"}},{"id":"i.2","attributes":{"name":"B"}}],"next":"/v1/me/library/playlists/p.page/tracks?offset=2","meta":{"total":3}}`))
+		case r.Method == http.MethodDelete && r.URL.Path == "/me/library/playlists/p.page/tracks":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && r.URL.Path == "/me/library/playlists/p.missing":
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodGet && r.URL.Path == "/me/library/playlists/p.fail":
+			http.Error(w, "fail", http.StatusInternalServerError)
+		case r.Method == http.MethodDelete && r.URL.Path == "/me/library/songs":
+			deleteSongsCalls++
+			if r.URL.Query().Get("ids[songs]") == "gone.song" {
+				http.NotFound(w, r)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && r.URL.Path == "/me/library/albums":
+			if r.URL.Query().Get("ids[albums]") == "gone.alb" {
+				http.NotFound(w, r)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	ctx := context.Background()
+
+	// Empty IDs -> alreadyGone=true without upstream calls
+	if ag, err := c.DeletePlaylist(ctx, "  "); err != nil || !ag {
+		t.Fatalf("DeletePlaylist empty = (%v, %v), want (true, nil)", ag, err)
+	}
+	if rem, ag, err := c.EmptyPlaylist(ctx, ""); err != nil || rem != 0 || !ag {
+		t.Fatalf("EmptyPlaylist empty = (%d, %v, %v), want (0, true, nil)", rem, ag, err)
+	}
+	// 410 Gone -> idempotent alreadyGone=true; 500 -> error
+	if ag, err := c.DeletePlaylist(ctx, "p.gone"); err != nil || !ag {
+		t.Fatalf("DeletePlaylist 410 = (%v, %v), want (true, nil)", ag, err)
+	}
+	if _, err := c.DeletePlaylist(ctx, "p.err"); err == nil {
+		t.Fatal("expected DeletePlaylist 500 error")
+	}
+	// EmptyPlaylist multi-page cursor walk removes all 3 tracks across 2 pages
+	if rem, ag, err := c.EmptyPlaylist(ctx, "p.page"); err != nil || ag || rem != 3 {
+		t.Fatalf("EmptyPlaylist multi-page = (%d, %v, %v), want (3, false, nil)", rem, ag, err)
+	}
+	if rem, ag, err := c.EmptyPlaylist(ctx, "p.missing"); err != nil || rem != 0 || !ag {
+		t.Fatalf("EmptyPlaylist 404 = (%d, %v, %v), want (0, true, nil)", rem, ag, err)
+	}
+	if _, _, err := c.EmptyPlaylist(ctx, "p.fail"); err == nil {
+		t.Fatal("expected EmptyPlaylist 500 error")
+	}
+	// UnlikeTracks: 404 -> AlreadyGone, >50 items -> chunked into 2 DELETE requests, empty/skipped handled
+	if res, err := c.UnlikeTracks(ctx, nil); err != nil || res.Removed != 0 {
+		t.Fatalf("UnlikeTracks empty = (%+v, %v)", res, err)
+	}
+	resGone, err := c.UnlikeTracks(ctx, []kinds.Track{{Name: "Gone", Sources: []kinds.TrackSource{{Service: AppleMusicServiceID, ID: "gone.song"}}}})
+	if err != nil || resGone.AlreadyGone != 1 || resGone.Removed != 0 {
+		t.Fatalf("UnlikeTracks 404 = (%+v, %v), want AlreadyGone=1", resGone, err)
+	}
+	deleteSongsCalls = 0
+	batch := make([]kinds.Track, 52)
+	for i := range batch {
+		id := "a." + strings.Repeat("0", 1) + string(rune('a'+(i%26))) + string(rune('0'+(i/26)))
+		batch[i] = kinds.Track{Name: id, Sources: []kinds.TrackSource{{Service: AppleMusicServiceID, ID: id}}}
+	}
+	resChunk, err := c.UnlikeTracks(ctx, batch)
+	if err != nil || resChunk.Removed != 52 || deleteSongsCalls != 2 {
+		t.Fatalf("UnlikeTracks 52 items = (%+v, %v), calls=%d want 2", resChunk, err, deleteSongsCalls)
+	}
+	// UnsaveAlbums: 404 -> AlreadyGone, empty -> 0
+	if res, err := c.UnsaveAlbums(ctx, nil); err != nil || res.Removed != 0 {
+		t.Fatalf("UnsaveAlbums empty = (%+v, %v)", res, err)
+	}
+	resAlbGone, err := c.UnsaveAlbums(ctx, []kinds.Album{{Name: "Gone", Sources: []kinds.AlbumSource{{Service: AppleMusicServiceID, ID: "gone.alb"}}}})
+	if err != nil || resAlbGone.AlreadyGone != 1 {
+		t.Fatalf("UnsaveAlbums 404 = (%+v, %v), want AlreadyGone=1", resAlbGone, err)
+	}
+}

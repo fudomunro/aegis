@@ -52,10 +52,11 @@ func (l imapLine) firstLiteral() []byte {
 // imapClient is one IMAP session. Not safe for concurrent use; the mail
 // runner serializes ingest calls (docs/mail-ingest.md).
 type imapClient struct {
-	conn net.Conn
-	r    *bufio.Reader
-	w    *bufio.Writer
-	tag  int
+	conn      net.Conn
+	r         *bufio.Reader
+	w         *bufio.Writer
+	tag       int
+	tlsConfig *tls.Config
 }
 
 // imapDial opens a session and consumes the server greeting.
@@ -111,7 +112,11 @@ func (c *imapClient) startTLS(host string) error {
 	if !strings.HasPrefix(resp, "OK") {
 		return fmt.Errorf("imap STARTTLS rejected: %s", resp)
 	}
-	tlsConn := tls.Client(c.conn, &tls.Config{ServerName: host})
+	tlsCfg := c.tlsConfig
+	if tlsCfg == nil {
+		tlsCfg = &tls.Config{ServerName: host}
+	}
+	tlsConn := tls.Client(c.conn, tlsCfg)
 	if err := tlsConn.Handshake(); err != nil {
 		return fmt.Errorf("imap STARTTLS handshake: %w", err)
 	}

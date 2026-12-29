@@ -32,9 +32,10 @@ type pop3Entry struct {
 
 // pop3Client is one POP3 session. Not safe for concurrent use.
 type pop3Client struct {
-	conn net.Conn
-	r    *bufio.Reader
-	w    *bufio.Writer
+	conn      net.Conn
+	r         *bufio.Reader
+	w         *bufio.Writer
+	tlsConfig *tls.Config
 }
 
 // pop3Dial opens a session, consumes the greeting, and upgrades to TLS via
@@ -71,7 +72,11 @@ func (c *pop3Client) startTLS(host string) error {
 	if err := c.cmd("STLS"); err != nil {
 		return fmt.Errorf("pop3 STLS rejected (server may not support it): %w", err)
 	}
-	tlsConn := tls.Client(c.conn, &tls.Config{ServerName: host})
+	tlsCfg := c.tlsConfig
+	if tlsCfg == nil {
+		tlsCfg = &tls.Config{ServerName: host}
+	}
+	tlsConn := tls.Client(c.conn, tlsCfg)
 	if err := tlsConn.Handshake(); err != nil {
 		return fmt.Errorf("pop3 STLS handshake: %w", err)
 	}

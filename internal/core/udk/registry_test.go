@@ -1,6 +1,7 @@
 package udk
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -158,5 +159,97 @@ func TestLoadSaveUserKindsOverlay(t *testing.T) {
 	}
 	if back.Kinds["reading-list"].FileSources["sample-export"].Paths[0] != "/tmp/books.json" {
 		t.Fatalf("roundtrip = %+v", back)
+	}
+}
+
+func TestDefaultOverlayPath(t *testing.T) {
+	if got := DefaultOverlayPath(""); got != "user_kinds.json" {
+		t.Fatalf("empty = %q", got)
+	}
+	if got := DefaultOverlayPath("aegis.json"); got != "user_kinds.json" {
+		t.Fatalf("bare = %q", got)
+	}
+	if got := DefaultOverlayPath("/var/aegis/aegis.json"); got != "/var/aegis/user_kinds.json" {
+		t.Fatalf("nested = %q", got)
+	}
+}
+
+func TestLoadUserDefinedKinds_FailOpenLoggingAndDuplicateSkip(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+
+	// Missing directory fails open cleanly with non-nil logger.
+	regEmpty, loaded := LoadUserDefinedKinds(filepath.Join(t.TempDir(), "missing-dir"), "", logger)
+	if len(loaded) != 0 || regEmpty == nil {
+		t.Fatalf("missing dir = (%+v, %d)", regEmpty, len(loaded))
+	}
+
+	// Empty dir argument returns empty registry.
+	regNilDir, loaded := LoadUserDefinedKinds("", "", logger)
+	if len(loaded) != 0 || regNilDir.BaseDir() != "" {
+		t.Fatalf("empty dir = (%+v, %d)", regNilDir, len(loaded))
+	}
+
+	// Directory with duplicate id across two schema files + pack subdir + unreadable subdir.
+	dir := t.TempDir()
+	writeSchemaFile(t, dir, "a-first.json", `{
+		"id": "dup-kind",
+		"label": "First",
+		"path": "/me/dup-kind",
+		"fields": {"name": {"type": "string", "required": true}},
+		"identity": {"fields": ["name"]}
+	}`)
+	writeSchemaFile(t, dir, "b-dup.json", `{
+		"id": "dup-kind",
+		"label": "Second",
+		"path": "/me/dup-kind-2",
+		"fields": {"name": {"type": "string", "required": true}},
+		"identity": {"fields": ["name"]}
+	}`)
+	// Pack directory layout: dir/pack-one/schema.json
+	packDir := filepath.Join(dir, "pack-one")
+	writeSchemaFile(t, packDir, "schema.json", `{
+		"id": "pack-one",
+		"label": "Pack One",
+		"path": "/me/pack-one",
+		"fields": {"name": {"type": "string", "required": true}},
+		"identity": {"fields": ["name"]}
+	}`)
+	// Unreadable pack file (directory named schema.json) triggers read-failed warn and continues.
+	badPack := filepath.Join(dir, "bad-pack", "schema.json")
+	if err := os.MkdirAll(badPack, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Also a non-existent path inside LoadOverlay (corrupt overlay) falls back gracefully.
+	overlayPath := filepath.Join(dir, "bad-overlay.json")
+	if err := os.WriteFile(overlayPath, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, loaded := LoadUserDefinedKinds(dir, overlayPath, logger)
+	if len(loaded) != 2 {
+		t.Fatalf("loaded %d schemas, want 2 (dup-kind + pack-one): %+v", len(loaded), loaded)
+	}
+	if reg.OverlayPath() != overlayPath || reg.BaseDir() != dir {
+		t.Fatalf("paths = (%q, %q)", reg.OverlayPath(), reg.BaseDir())
+	}
+	if _, ok := reg.SchemaIDForPath("/me/pack-one"); !ok {
+		t.Fatal("SchemaIDForPath(/me/pack-one) missing")
+	}
+	if reg.DirFor("pack-one") != packDir {
+		t.Fatalf("DirFor(pack-one) = %q, want %q", reg.DirFor("pack-one"), packDir)
+	}
+	if len(reg.All()) != 2 {
+		t.Fatalf("All() len = %d, want 2", len(reg.All()))
+	}
+	// SchemaWithOverlay falls back gracefully on corrupt overlay and handles nil registry.
+	if got := reg.SchemaWithOverlay("dup-kind"); got.ID != "dup-kind" {
+		t.Fatalf("SchemaWithOverlay = %+v", got)
+	}
+	var nilReg *Registry
+	if got := nilReg.SchemaWithOverlay("x"); got.ID != "" {
+		t.Fatalf("nil SchemaWithOverlay = %+v", got)
+	}
+	if nilReg.Overlay() == nil {
+		t.Fatal("nil Overlay() should return empty overlay")
 	}
 }

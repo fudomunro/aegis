@@ -221,6 +221,56 @@ func TestRequestInstructions_ResponsesNoInputUsesInstructions(t *testing.T) {
 	}
 }
 
+func TestRequestInstructions_ResponsesEdgeAndErrorPaths(t *testing.T) {
+	// Existing instructions string is prepended rather than overwritten.
+	origBytes := []byte(`{"model":"gpt-4o","instructions":"keep me"}`)
+	res, err := RequestInstructions(origBytes, "USE AEGIS PROXY", "openai", "gpt-4o")
+	if err != nil {
+		t.Fatalf("existing instructions: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(res.Body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["instructions"] != "USE AEGIS PROXY\n\nkeep me" {
+		t.Fatalf("merged instructions = %q", out["instructions"])
+	}
+
+	// Single object input item is wrapped with system message.
+	objBytes := []byte(`{"model":"gpt-4o","input":{"type":"message","role":"user","content":"hi"}}`)
+	res, err = RequestInstructions(objBytes, "USE AEGIS PROXY", "openai", "gpt-4o")
+	if err != nil {
+		t.Fatalf("object input: %v", err)
+	}
+	if err := json.Unmarshal(res.Body, &out); err != nil {
+		t.Fatal(err)
+	}
+	if items, ok := out["input"].([]any); !ok || len(items) != 2 {
+		t.Fatalf("object input wrapped = %#v, want 2 items", out["input"])
+	}
+
+	// Empty string instructions replaces cleanly without extra blank lines.
+	emptyInstr := []byte(`{"model":"gpt-4o","instructions":""}`)
+	res, err = RequestInstructions(emptyInstr, "USE AEGIS PROXY", "openai", "gpt-4o")
+	if err != nil {
+		t.Fatalf("empty instructions: %v", err)
+	}
+	_ = json.Unmarshal(res.Body, &out)
+	if out["instructions"] != "USE AEGIS PROXY" {
+		t.Fatalf("empty instructions merged = %q", out["instructions"])
+	}
+
+	// Non-string instructions or non-object/string/array input fails open with ErrUnrecognizedBodyShape.
+	badInstr := []byte(`{"model":"gpt-4o","instructions":123}`)
+	if _, err := RequestInstructions(badInstr, "USE AEGIS PROXY", "openai", "gpt-4o"); err == nil {
+		t.Fatal("expected error for non-string instructions")
+	}
+	badInput := []byte(`{"model":"gpt-4o","input":42}`)
+	if _, err := RequestInstructions(badInput, "USE AEGIS PROXY", "openai", "gpt-4o"); err == nil {
+		t.Fatal("expected error for numeric input")
+	}
+}
+
 func TestRequestInstructions_Idempotent(t *testing.T) {
 	original := map[string]any{
 		"model": "gpt-4",
