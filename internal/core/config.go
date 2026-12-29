@@ -130,6 +130,13 @@ type Service struct {
 	// source declares (issue #145): kind -> projection. Stored on the
 	// service-connections overlay entry; not part of aegis.json.
 	SyncProjections map[string]string `json:"-"`
+	// SyncDeletePolicies is the in-memory view of the delete-propagation
+	// policy per kind (issue #369): kind -> "manual" | "propagate". Stored on
+	// the service-connections overlay entry; not part of aegis.json.
+	SyncDeletePolicies map[string]string `json:"-"`
+	// SyncDeleteModes is the in-memory view of optional per-kind delete mode
+	// overrides (issue #369): kind -> "entity" | "empty" | "unsave".
+	SyncDeleteModes map[string]string `json:"-"`
 }
 
 // OAuthConfig holds the OAuth2 credentials and endpoints for a service.
@@ -291,6 +298,18 @@ func (s Service) clone() Service {
 		cp.SyncProjections = make(map[string]string, len(s.SyncProjections))
 		for k, v := range s.SyncProjections {
 			cp.SyncProjections[k] = v
+		}
+	}
+	if s.SyncDeletePolicies != nil {
+		cp.SyncDeletePolicies = make(map[string]string, len(s.SyncDeletePolicies))
+		for k, v := range s.SyncDeletePolicies {
+			cp.SyncDeletePolicies[k] = v
+		}
+	}
+	if s.SyncDeleteModes != nil {
+		cp.SyncDeleteModes = make(map[string]string, len(s.SyncDeleteModes))
+		for k, v := range s.SyncDeleteModes {
+			cp.SyncDeleteModes[k] = v
 		}
 	}
 	return cp

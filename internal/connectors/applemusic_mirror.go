@@ -536,6 +536,143 @@ func (c *AppleMusicConnector) addToLibrary(ctx context.Context, kind string, ids
 	return err
 }
 
+// --- delete propagation (issue #369) ---
+
+// DeletePlaylist implements kinds.PlaylistDeleteProvider by removing the
+// library playlist (DELETE /me/library/playlists/{id}).
+func (c *AppleMusicConnector) DeletePlaylist(ctx context.Context, playlistID string) (bool, error) {
+	playlistID = strings.TrimSpace(playlistID)
+	if playlistID == "" {
+		return true, nil
+	}
+	_, status, err := c.apiJSON(ctx, "DELETE", "/me/library/playlists/"+url.PathEscape(playlistID), nil, nil)
+	if err != nil {
+		if status == 404 || status == 410 {
+			return true, nil
+		}
+		return false, err
+	}
+	return false, nil
+}
+
+// EmptyPlaylist implements kinds.PlaylistEmptyProvider by removing all tracks
+// from an Apple Music library playlist without deleting the playlist itself.
+func (c *AppleMusicConnector) EmptyPlaylist(ctx context.Context, playlistID string) (int, bool, error) {
+	playlistID = strings.TrimSpace(playlistID)
+	if playlistID == "" {
+		return 0, true, nil
+	}
+	var trackIDs []string
+	cursor := ""
+	for i := 0; i < shared.LibraryPageCap; i++ {
+		_, page, err := c.ListPlaylistItems(ctx, playlistID, cursor, 100)
+		if err != nil {
+			if strings.Contains(err.Error(), "404") {
+				return 0, true, nil
+			}
+			return 0, false, err
+		}
+		for _, t := range page.Tracks {
+			if id, _ := placeTrackLocalRef(t, AppleMusicServiceID); id != "" {
+				trackIDs = append(trackIDs, id)
+			}
+		}
+		if page.Next == "" {
+			break
+		}
+		cursor = page.Next
+	}
+	if len(trackIDs) == 0 {
+		return 0, false, nil
+	}
+	q := url.Values{"ids[tracks]": []string{strings.Join(trackIDs, ",")}}
+	if _, status, err := c.apiJSON(ctx, "DELETE", "/me/library/playlists/"+url.PathEscape(playlistID)+"/tracks", q, nil); err != nil {
+		if status == 404 || status == 410 {
+			return 0, true, nil
+		}
+		return 0, false, err
+	}
+	return len(trackIDs), false, nil
+}
+
+// UnlikeTracks implements kinds.LikedTrackDeleteProvider by removing library
+// songs from Apple Music (DELETE /me/library/songs).
+func (c *AppleMusicConnector) UnlikeTracks(ctx context.Context, tracks []kinds.Track) (kinds.UnsaveResult, error) {
+	var res kinds.UnsaveResult
+	var ids []string
+	seen := map[string]bool{}
+	for _, t := range tracks {
+		p, ok := c.resolveSongPlacement(ctx, t, &res.Skipped)
+		if !ok {
+			continue
+		}
+		id := p.libraryID
+		if id == "" {
+			id = p.catalog
+		}
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return res, nil
+	}
+	q := url.Values{"ids[songs]": []string{strings.Join(ids, ",")}}
+	if _, status, err := c.apiJSON(ctx, "DELETE", "/me/library/songs", q, nil); err != nil {
+		if status == 404 {
+			res.AlreadyGone = len(ids)
+			return res, nil
+		}
+		return res, err
+	}
+	res.Removed = len(ids)
+	return res, nil
+}
+
+// UnsaveAlbums implements kinds.AlbumDeleteProvider by removing saved library
+// albums from Apple Music (DELETE /me/library/albums).
+func (c *AppleMusicConnector) UnsaveAlbums(ctx context.Context, albums []kinds.Album) (kinds.UnsaveResult, error) {
+	var res kinds.UnsaveResult
+	var ids []string
+	seen := map[string]bool{}
+	for _, a := range albums {
+		id := ""
+		for _, src := range a.Sources {
+			if src.Service == AppleMusicServiceID && src.ID != "" {
+				id = src.ID
+				break
+			}
+		}
+		if id == "" {
+			p, ok := c.resolveAlbumPlacement(ctx, a, &res.Skipped)
+			if !ok {
+				continue
+			}
+			id = p.catalog
+		}
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return res, nil
+	}
+	q := url.Values{"ids[albums]": []string{strings.Join(ids, ",")}}
+	if _, status, err := c.apiJSON(ctx, "DELETE", "/me/library/albums", q, nil); err != nil {
+		if status == 404 {
+			res.AlreadyGone = len(ids)
+			return res, nil
+		}
+		return res, err
+	}
+	res.Removed = len(ids)
+	return res, nil
+}
+
 // appleMusicLibrarySongPrefix marks a MusicKit library-song id ("a." + the
 // song id). A source id carrying it is a library resource, so playlist
 // writes send it as a library-songs ref rather than a catalog song.

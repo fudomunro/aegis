@@ -2,7 +2,12 @@ package kinds
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
+
+	"github.com/fudomunro/aegis/internal/shared"
 )
 
 type albumsKind struct {
@@ -125,7 +130,226 @@ func albumsConvergePlan(h Host) *ConvergePlan {
 				})
 			return count, adopt, nil
 		},
+		DeleteOps: albumsDeleteOps(h),
 	}
+}
+
+type albumDeleteSnapshot struct {
+	Album Album `json:"album"`
+}
+
+func albumsDeleteOps(h Host) *DeleteOps {
+	return &DeleteOps{
+		Semantics: DeleteSemantics{
+			Supported:       true,
+			Mode:            shared.TombstoneDeleteModeUnsave,
+			SupportedModes:  []string{shared.TombstoneDeleteModeUnsave},
+			ItemLevelOnly:   true,
+			DivergenceGuard: true,
+			Note:            "Removes only the previously synced saved album on replicas that support unsave; member-only saves survive untouched.",
+		},
+		ListHubKeys: func(ctx context.Context, hub string) (map[string]bool, bool, error) {
+			albums, err := savedAlbumsFor(ctx, h, hub, "delete detect")
+			if err != nil {
+				return nil, false, err
+			}
+			keys := make(map[string]bool, len(albums)*3)
+			for _, a := range albums {
+				if k, _ := AlbumMatchKey(a); k != "" {
+					keys[ItemEntityKey("albums", k)] = true
+				}
+				if id := AlbumEntityID(a); id != "" {
+					keys[ItemEntityKey("albums", id)] = true
+				}
+				if name := strings.TrimSpace(a.Name); name != "" {
+					keys[ItemEntityKey("albums", name)] = true
+				}
+			}
+			return keys, false, nil
+		},
+		CaptureSnapshot: func(ctx context.Context, service, sourceID, entityKey, itemKey string) (json.RawMessage, string, error) {
+			albums, err := savedAlbumsFor(ctx, h, service, "delete snapshot")
+			if err != nil {
+				return nil, "", err
+			}
+			a, found := matchAlbumForDelete(albums, service, sourceID, entityKey, itemKey, "")
+			if !found {
+				return nil, "", nil
+			}
+			snap, err := json.Marshal(albumDeleteSnapshot{Album: a})
+			if err != nil {
+				return nil, "", err
+			}
+			return snap, a.Name, nil
+		},
+		FindSurvivingSource: func(ctx context.Context, member, sourceID, entityKey, itemKey, subject string) (bool, error) {
+			albums, err := savedAlbumsFor(ctx, h, member, "restore source")
+			if err != nil {
+				return false, err
+			}
+			_, found := matchAlbumForDelete(albums, member, sourceID, entityKey, itemKey, subject)
+			return found, nil
+		},
+		DeleteOnHub: func(ctx context.Context, hub, sourceID, entityKey, itemKey, _, _ string, snapshot json.RawMessage) (bool, error) {
+			dp, err := OpFor[AlbumDeleteProvider](h, hub, "unsave hub")
+			if err != nil {
+				return false, err
+			}
+			var target Album
+			found := false
+			if albums, lerr := savedAlbumsFor(ctx, h, hub, "unsave hub read"); lerr == nil {
+				target, found = matchAlbumForDelete(albums, hub, sourceID, entityKey, itemKey, "")
+				if !found && strings.TrimSpace(sourceID) == "" && len(snapshot) == 0 {
+					return true, nil
+				}
+			}
+			if !found && len(snapshot) > 0 {
+				var snap albumDeleteSnapshot
+				if json.Unmarshal(snapshot, &snap) == nil && snap.Album.Name != "" {
+					target = snap.Album
+					found = true
+				}
+			}
+			if !found && sourceID != "" {
+				target = Album{Name: sourceID, Sources: []AlbumSource{{Service: hub, ID: sourceID}}}
+				found = true
+			}
+			if !found {
+				return true, nil
+			}
+			res, err := dp.UnsaveAlbums(ctx, []Album{target})
+			if err != nil {
+				return false, err
+			}
+			return res.AlreadyGone > 0 && res.Removed == 0, nil
+		},
+		DeleteOnMember: func(ctx context.Context, input DeleteMemberInput) (DeleteMemberResult, error) {
+			dp, err := OpFor[AlbumDeleteProvider](h, input.Member, "unsave target")
+			if err != nil {
+				return DeleteMemberResult{
+					Status:        shared.TombstoneMemberSkipped,
+					Mode:          "unsave_album",
+					SkippedReason: "unsaving albums on replicas is not supported by this member",
+				}, nil
+			}
+			albums, lerr := savedAlbumsFor(ctx, h, input.Member, "unsave member check")
+			if lerr != nil {
+				return DeleteMemberResult{}, lerr
+			}
+			target, found := matchAlbumForDelete(albums, input.Member, input.ExternalID, input.EntityKey, input.ItemKey, input.Subject)
+			if !found {
+				return DeleteMemberResult{
+					Status:      shared.TombstoneMemberUnsaved,
+					Mode:        "unsave_album",
+					AlreadyGone: true,
+				}, nil
+			}
+			if input.DryRun {
+				return DeleteMemberResult{
+					Status:      shared.TombstoneMemberUnsaved,
+					Mode:        "unsave_album",
+					WouldDelete: true,
+				}, nil
+			}
+			res, err := dp.UnsaveAlbums(ctx, []Album{target})
+			if err != nil {
+				return DeleteMemberResult{}, err
+			}
+			return DeleteMemberResult{
+				Status:      shared.TombstoneMemberUnsaved,
+				Mode:        "unsave_album",
+				AlreadyGone: res.AlreadyGone > 0 && res.Removed == 0,
+			}, nil
+		},
+		RestoreOnHub: func(ctx context.Context, hub, sourceID, entityKey, itemKey, subject, fromService string, snapshot json.RawMessage) ([]ItemStamp, error) {
+			dst, err := OpFor[AlbumWriteProvider](h, hub, "restore hub")
+			if err != nil {
+				return nil, err
+			}
+			var target Album
+			found := false
+			if fromService != "" {
+				albums, lerr := savedAlbumsFor(ctx, h, fromService, "restore source")
+				if lerr != nil {
+					return nil, lerr
+				}
+				target, found = matchAlbumForDelete(albums, fromService, sourceID, entityKey, itemKey, subject)
+				if !found {
+					return nil, fmt.Errorf("saved album not found on %s", fromService)
+				}
+			} else if len(snapshot) > 0 {
+				var snap albumDeleteSnapshot
+				if err := json.Unmarshal(snapshot, &snap); err == nil && snap.Album.Name != "" {
+					target = snap.Album
+					found = true
+				}
+			}
+			if !found {
+				if albums, lerr := savedAlbumsFor(ctx, h, hub, "restore check"); lerr == nil {
+					if a, ok := matchAlbumForDelete(albums, hub, sourceID, entityKey, itemKey, subject); ok {
+						return []ItemStamp{{
+							EntityName: AlbumIdentityKey(a),
+							Service:    hub,
+							ExternalID: sourceID,
+							Name:       a.Name,
+						}}, nil
+					}
+				}
+				return nil, fmt.Errorf("no album snapshot or surviving copy available to restore")
+			}
+			target.Sources = nil
+			res, err := dst.SaveAlbums(ctx, []Album{target})
+			if err != nil {
+				return nil, err
+			}
+			var stamps []ItemStamp
+			for _, rec := range res.Placed {
+				stamps = append(stamps, ItemStamp{
+					EntityName: rec.StampName(),
+					Service:    hub,
+					ExternalID: rec.ExternalID,
+					Name:       rec.Name,
+					ETag:       rec.ETag,
+				})
+			}
+			return stamps, nil
+		},
+	}
+}
+
+func matchAlbumForDelete(albums []Album, service, sourceID, entityKey, itemKey, subject string) (Album, bool) {
+	wantKey := itemKey
+	if wantKey == "" {
+		wantKey = itemKeyFromEntityKey(entityKey, "albums")
+	}
+	for _, a := range albums {
+		if sourceID != "" {
+			for _, src := range a.Sources {
+				if src.Service == service && src.ID == sourceID {
+					return a, true
+				}
+			}
+		}
+		if entityKey != "" {
+			if k, _ := AlbumMatchKey(a); k != "" && (ItemEntityKey("albums", k) == entityKey || "albums:"+k == entityKey) {
+				return a, true
+			}
+			if AlbumEntityID(a) != "" && (ItemEntityKey("albums", AlbumEntityID(a)) == entityKey ||
+				ItemEntityKey("albums", AlbumIdentityKey(a)) == entityKey) {
+				return a, true
+			}
+			if ItemEntityKey("albums", a.Name) == entityKey {
+				return a, true
+			}
+		}
+		if wantKey != "" && (a.Name == wantKey || AlbumIdentityKey(a) == wantKey || AlbumEntityID(a) == wantKey) {
+			return a, true
+		}
+		if subject != "" && NormalizeIdentityKey(a.Name) == NormalizeIdentityKey(subject) {
+			return a, true
+		}
+	}
+	return Album{}, false
 }
 
 // savedAlbumsFor reads one service's full saved-album list.

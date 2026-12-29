@@ -1059,6 +1059,7 @@ type noopSyncHost struct{}
 func (noopSyncHost) OwnerGrants() shared.GrantMap                           { return nil }
 func (noopSyncHost) ServiceBlocked(string) bool                             { return false }
 func (noopSyncHost) SyncGroup(string) (string, []string)                    { return "", nil }
+func (noopSyncHost) SyncDeletePolicy(string) (string, string)                { return shared.SyncDeletePolicyManual, "" }
 func (noopSyncHost) InvalidateLibraryKind(string)                           {}
 func (noopSyncHost) InvalidateService(string)                               {}
 func (noopSyncHost) AuditSyncAction(string, string, string, bool)           {}

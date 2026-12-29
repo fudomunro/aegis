@@ -366,6 +366,23 @@ func (s *JobStore) OperationRetention() time.Duration {
 	return s.opRetention
 }
 
+// SetTombstoneRetention configures the recovery window for sync tombstones
+// before housekeeping expires/prunes them (issue #369).
+func (s *JobStore) SetTombstoneRetention(d time.Duration) {
+	if s == nil || d <= 0 {
+		return
+	}
+	s.tombstoneRetention = d
+}
+
+// TombstoneRetention returns the configured sync tombstone recovery window.
+func (s *JobStore) TombstoneRetention() time.Duration {
+	if s == nil || s.tombstoneRetention <= 0 {
+		return DefaultTombstoneRetention
+	}
+	return s.tombstoneRetention
+}
+
 // RecordOperation appends one sync operation record to sync_operations.
 // Fail-open when disabled or when the table cannot be written.
 func (s *JobStore) RecordOperation(op SyncOperation) (SyncOperation, error) {

@@ -2,6 +2,8 @@ package kinds
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -313,7 +315,307 @@ func eventsConvergePlan(h Host, kind string) *ConvergePlan {
 			}
 			return ClassifyEntityRefs(want, held), nil
 		},
+		DeleteOps: eventsDeleteOps(h, kind, placeOn),
 	}
+}
+
+type eventDeleteSnapshot struct {
+	Event    CalendarEvent `json:"event"`
+	SourceID string        `json:"source_id,omitempty"`
+	ETag     string        `json:"etag,omitempty"`
+}
+
+func eventsDeleteOps(h Host, kind string, placeOn func(ctx context.Context, service, what string, events []CalendarEvent) (PlaceEntitiesResult, error)) *DeleteOps {
+	return &DeleteOps{
+		Semantics: DeleteSemantics{
+			Supported:       true,
+			Mode:            shared.TombstoneDeleteModeEntity,
+			SupportedModes:  []string{shared.TombstoneDeleteModeEntity},
+			ItemLevelOnly:   false,
+			DivergenceGuard: true,
+			Note:            "Deletes the member calendar event with If-Match etag protection; a modified event raises a conflict instead of being deleted.",
+		},
+		ListHubKeys: func(ctx context.Context, hub string) (map[string]bool, bool, error) {
+			list, err := eventListFor(ctx, h, hub, "delete detect")
+			if err != nil {
+				return nil, false, err
+			}
+			keys := make(map[string]bool, len(list)*3)
+			for _, ev := range list {
+				keys[ItemEntityKey(kind, EventItemKey(ev))] = true
+				keys[ItemEntityKey(kind, CalendarEventIdentityKey(ev))] = true
+				if ev.Title != "" {
+					keys[ItemEntityKey(kind, ev.Title)] = true
+				}
+				if id := eventRefID(ev, hub); id != "" {
+					keys[ItemEntityKey(kind, id)] = true
+				}
+			}
+			return keys, false, nil
+		},
+		CaptureSnapshot: func(ctx context.Context, service, sourceID, entityKey, _ string) (json.RawMessage, string, error) {
+			list, err := eventListFor(ctx, h, service, "delete snapshot")
+			if err != nil {
+				return nil, "", err
+			}
+			ev, found := matchEventForDelete(list, service, sourceID, entityKey, "")
+			if !found {
+				return nil, "", nil
+			}
+			snap, err := json.Marshal(eventDeleteSnapshot{
+				Event:    ev,
+				SourceID: eventRefID(ev, service),
+				ETag:     eventRefETag(ev, service),
+			})
+			if err != nil {
+				return nil, "", err
+			}
+			return snap, ev.Title, nil
+		},
+		FindSurvivingSource: func(ctx context.Context, member, sourceID, entityKey, _, subject string) (bool, error) {
+			list, err := eventListFor(ctx, h, member, "restore source")
+			if err != nil {
+				return false, err
+			}
+			_, found := matchEventForDelete(list, member, sourceID, entityKey, subject)
+			return found, nil
+		},
+		DeleteOnHub: func(ctx context.Context, hub, sourceID, entityKey, _, etag, _ string, snapshot json.RawMessage) (bool, error) {
+			dp, err := OpFor[CalendarEventDeleteProvider](h, hub, "delete hub")
+			if err != nil {
+				return false, err
+			}
+			id, liveETag, calID, name := sourceID, etag, "", ""
+			if list, lerr := eventListFor(ctx, h, hub, "delete hub read"); lerr == nil {
+				ev, found := matchEventForDelete(list, hub, sourceID, entityKey, "")
+				if !found && strings.TrimSpace(sourceID) == "" {
+					return true, nil
+				}
+				if found {
+					if rid := eventRefID(ev, hub); rid != "" {
+						id = rid
+					}
+					if re := eventRefETag(ev, hub); re != "" {
+						liveETag = re
+					}
+					calID = eventRefCalendarID(ev, hub)
+					name = ev.Title
+				}
+			}
+			if id == "" && len(snapshot) > 0 {
+				var snap eventDeleteSnapshot
+				if json.Unmarshal(snapshot, &snap) == nil {
+					id = snap.SourceID
+					if liveETag == "" {
+						liveETag = snap.ETag
+					}
+					calID = eventRefCalendarID(snap.Event, hub)
+					if name == "" {
+						name = snap.Event.Title
+					}
+				}
+			}
+			if id == "" {
+				return true, nil
+			}
+			res, err := dp.DeleteEvents(ctx, []DeleteEntityRef{{ID: id, ETag: liveETag, Name: name, EntityName: itemKeyFromEntityKey(entityKey, kind), CalendarID: calID}})
+			if err != nil {
+				return false, err
+			}
+			if len(res.Conflicts) > 0 {
+				return false, fmt.Errorf("canonical event changed concurrently: %s", res.Conflicts[0].Reason)
+			}
+			return res.AlreadyGone > 0 && res.Deleted == 0, nil
+		},
+		DeleteOnMember: func(ctx context.Context, input DeleteMemberInput) (DeleteMemberResult, error) {
+			dp, err := OpFor[CalendarEventDeleteProvider](h, input.Member, "delete target")
+			if err != nil {
+				return DeleteMemberResult{
+					Status:        shared.TombstoneMemberSkipped,
+					SkippedReason: "event deletion is not supported on this member",
+				}, nil
+			}
+			memberID := strings.TrimSpace(input.ExternalID)
+			if memberID == "" {
+				memberID = strings.TrimSpace(input.MemberID)
+			}
+			etagGuard := strings.TrimSpace(input.ETag)
+			subject := strings.TrimSpace(input.Subject)
+			itemKey := itemKeyFromEntityKey(input.EntityKey, kind)
+			calID := ""
+
+			if list, lerr := eventListFor(ctx, h, input.Member, "delete member check"); lerr == nil {
+				liveEV, found := matchEventForDelete(list, input.Member, memberID, input.EntityKey, subject)
+				if !found && memberID == "" {
+					return DeleteMemberResult{
+						Status:      shared.TombstoneMemberDeleted,
+						Mode:        "delete_event",
+						AlreadyGone: true,
+					}, nil
+				}
+				if found {
+					if rid := eventRefID(liveEV, input.Member); rid != "" {
+						memberID = rid
+					}
+					liveETag := eventRefETag(liveEV, input.Member)
+					calID = eventRefCalendarID(liveEV, input.Member)
+					if subject == "" {
+						subject = liveEV.Title
+					}
+					if !input.Force && etagGuard != "" && liveETag != "" && liveETag != etagGuard {
+						return DeleteMemberResult{
+							Status:         shared.TombstoneMemberConflicted,
+							Mode:           "delete_event",
+							ConflictField:  "delete",
+							ConflictReason: "event changed on this copy since last sync (etag mismatch)",
+							MemberValue:    "modified on this copy",
+							LastValue:      subject,
+						}, nil
+					}
+					if input.Force {
+						etagGuard = ""
+					} else if etagGuard == "" && liveETag != "" {
+						etagGuard = liveETag
+					}
+				}
+			}
+			if memberID == "" {
+				return DeleteMemberResult{
+					Status:      shared.TombstoneMemberDeleted,
+					Mode:        "delete_event",
+					AlreadyGone: true,
+				}, nil
+			}
+			if input.DryRun {
+				return DeleteMemberResult{
+					Status:      shared.TombstoneMemberDeleted,
+					Mode:        "delete_event",
+					WouldDelete: true,
+				}, nil
+			}
+			res, err := dp.DeleteEvents(ctx, []DeleteEntityRef{{
+				ID:         memberID,
+				ETag:       etagGuard,
+				Name:       subject,
+				EntityName: itemKey,
+				CalendarID: calID,
+			}})
+			if err != nil {
+				return DeleteMemberResult{}, err
+			}
+			if len(res.Conflicts) > 0 {
+				return DeleteMemberResult{
+					Status:         shared.TombstoneMemberConflicted,
+					Mode:           "delete_event",
+					ConflictField:  "delete",
+					ConflictReason: res.Conflicts[0].Reason,
+					MemberValue:    "changed on this copy (If-Match mismatch)",
+					LastValue:      "not deleted",
+				}, nil
+			}
+			if res.AlreadyGone > 0 && res.Deleted == 0 {
+				return DeleteMemberResult{
+					Status:      shared.TombstoneMemberDeleted,
+					Mode:        "delete_event",
+					AlreadyGone: true,
+				}, nil
+			}
+			if res.Deleted > 0 {
+				return DeleteMemberResult{
+					Status: shared.TombstoneMemberDeleted,
+					Mode:   "delete_event",
+				}, nil
+			}
+			if len(res.Skipped) > 0 {
+				return DeleteMemberResult{
+					Status:        shared.TombstoneMemberSkipped,
+					Mode:          "delete_event",
+					SkippedReason: res.Skipped[0].Reason,
+				}, nil
+			}
+			return DeleteMemberResult{Status: shared.TombstoneMemberDeleted, Mode: "delete_event"}, nil
+		},
+		RestoreOnHub: func(ctx context.Context, hub, sourceID, entityKey, _, subject, fromService string, snapshot json.RawMessage) ([]ItemStamp, error) {
+			if fromService != "" {
+				list, err := eventListFor(ctx, h, fromService, "restore source")
+				if err != nil {
+					return nil, err
+				}
+				ev, found := matchEventForDelete(list, fromService, sourceID, entityKey, subject)
+				if !found {
+					return nil, fmt.Errorf("event not found on %s", fromService)
+				}
+				clean := ev
+				clean.Sources = nil
+				if uid := EventICalUID(ev); uid != "" && clean.EntityID == "" {
+					clean.EntityID = uid
+				}
+				res, err := placeOn(ctx, hub, "restore hub", []CalendarEvent{clean})
+				if err != nil {
+					return nil, err
+				}
+				return itemStampsFrom(res.Placed, hub), nil
+			}
+			if len(snapshot) > 0 {
+				var snap eventDeleteSnapshot
+				if err := json.Unmarshal(snapshot, &snap); err == nil && (snap.Event.Title != "" || snap.Event.StartAt != "") {
+					clean := snap.Event
+					clean.Sources = nil
+					res, err := placeOn(ctx, hub, "restore hub", []CalendarEvent{clean})
+					if err != nil {
+						return nil, err
+					}
+					return itemStampsFrom(res.Placed, hub), nil
+				}
+			}
+			if list, lerr := eventListFor(ctx, h, hub, "restore check"); lerr == nil {
+				if ev, found := matchEventForDelete(list, hub, sourceID, entityKey, subject); found {
+					return []ItemStamp{{
+						EntityName: EventItemKey(ev),
+						Service:    hub,
+						ExternalID: eventRefID(ev, hub),
+						Name:       ev.Title,
+						ETag:       eventRefETag(ev, hub),
+					}}, nil
+				}
+			}
+			return nil, fmt.Errorf("no event snapshot or surviving copy available to restore")
+		},
+	}
+}
+
+func matchEventForDelete(list []CalendarEvent, service, sourceID, entityKey, subject string) (CalendarEvent, bool) {
+	if sourceID != "" {
+		if ev, ok := findEventByRef(list, service, sourceID); ok {
+			return ev, true
+		}
+	}
+	itemKey := itemKeyFromEntityKey(entityKey, "events")
+	for _, ev := range list {
+		if entityKey != "" {
+			if ItemEntityKey("events", EventItemKey(ev)) == entityKey ||
+				ItemEntityKey("events", CalendarEventIdentityKey(ev)) == entityKey ||
+				ItemEntityKey("events", ev.Title) == entityKey {
+				return ev, true
+			}
+			if itemKey != "" && (EventItemKey(ev) == itemKey || CalendarEventIdentityKey(ev) == itemKey || ev.Title == itemKey || eventRefID(ev, service) == itemKey) {
+				return ev, true
+			}
+		}
+		if subject != "" && ev.Title == subject {
+			return ev, true
+		}
+	}
+	return CalendarEvent{}, false
+}
+
+func eventRefCalendarID(e CalendarEvent, service string) string {
+	for _, src := range e.Sources {
+		if src.Service == service {
+			return src.CalendarID
+		}
+	}
+	return ""
 }
 
 // eventListFor reads one service's full calendar list.

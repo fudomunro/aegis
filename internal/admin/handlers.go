@@ -46,6 +46,17 @@ type ConflictResolve interface {
 	ResolveConflict(ctx context.Context, id string, accept bool) (syncjobs.SyncConflict, error)
 }
 
+// TombstoneControl manages sync tombstones: create (with optional hub delete
+// and propagation), propagate, restore within the recovery window, and
+// dismiss (issue #369). The sync domain's Runners satisfies it; the hub wires
+// the instance so the surfaces stay uncoupled.
+type TombstoneControl interface {
+	CreateTombstone(ctx context.Context, req syncjobs.SyncTombstoneCreateRequest) (syncjobs.SyncTombstoneCreateResult, error)
+	PropagateTombstone(ctx context.Context, id string, dryRun bool, forceService string) (syncjobs.PropagateTombstoneResult, error)
+	RestoreTombstone(ctx context.Context, id string, req syncjobs.RestoreTombstoneRequest) (syncjobs.RestoreTombstoneResult, error)
+	DismissTombstone(id, note string) (shared.SyncTombstone, error)
+}
+
 // SearchStatus is the search-index status view. The concrete engine
 // (library/search) satisfies it; the hub wires the instance.
 type SearchStatus interface {
@@ -96,6 +107,11 @@ type Handlers struct {
 	// Conflicts applies accept/reject decisions (wired to the sync
 	// domain's Runners).
 	Conflicts ConflictResolve
+	// SyncTombstones holds durable sync tombstones (issue #369). Nil when disabled.
+	SyncTombstones *syncjobs.TombstoneStore
+	// Tombstones executes hub deletes, propagation, recovery, and dismissals
+	// (issue #369; wired to the sync domain's Runners).
+	Tombstones TombstoneControl
 	// Hygiene holds persisted hygiene check configs and cleanup opportunities
 	// (issue #433). Nil when disabled.
 	Hygiene *hygiene.Store

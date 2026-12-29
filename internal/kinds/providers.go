@@ -489,6 +489,80 @@ type CalendarEventWriteProvider interface {
 	PlaceEvents(ctx context.Context, events []CalendarEvent) (PlaceEntitiesResult, error)
 }
 
+// DeleteEntityRef identifies one service-local record to delete, with optional
+// optimistic-concurrency guards (etag) and optional container hint (e.g.
+// calendar id or DAV href; issue #369).
+type DeleteEntityRef struct {
+	ID         string `json:"id"`
+	ETag       string `json:"etag,omitempty"`
+	Name       string `json:"name,omitempty"`
+	EntityName string `json:"entity_name,omitempty"`
+	CalendarID string `json:"calendar_id,omitempty"`
+}
+
+// DeleteEntitiesResult reports an entity deletion batch (issue #369).
+type DeleteEntitiesResult struct {
+	Deleted     int             `json:"deleted"`
+	AlreadyGone int             `json:"already_gone,omitempty"`
+	Skipped     []PlaceSkip     `json:"skipped,omitempty"`
+	Conflicts   []PlaceConflict `json:"conflicts,omitempty"`
+}
+
+// ContactDeleteProvider is implemented by connectors that can delete contacts
+// on the user's account with etag (If-Match) optimistic concurrency. Upstream
+// 404/410 reports AlreadyGone; 409/412 reports a PlaceConflict and never
+// deletes a concurrently edited contact (issue #369).
+type ContactDeleteProvider interface {
+	DeleteContacts(ctx context.Context, refs []DeleteEntityRef) (DeleteEntitiesResult, error)
+}
+
+// CalendarEventDeleteProvider is implemented by connectors that can delete
+// calendar events with etag (If-Match) optimistic concurrency. Upstream
+// 404/410 reports AlreadyGone; 409/412 reports a PlaceConflict and never
+// deletes a concurrently edited event (issue #369).
+type CalendarEventDeleteProvider interface {
+	DeleteEvents(ctx context.Context, refs []DeleteEntityRef) (DeleteEntitiesResult, error)
+}
+
+// PlaylistDeleteProvider is implemented by connectors that can remove a
+// playlist from the user's account/library (issue #369). alreadyGone is true
+// when the playlist was already absent upstream (404/410).
+type PlaylistDeleteProvider interface {
+	DeletePlaylist(ctx context.Context, playlistID string) (alreadyGone bool, err error)
+}
+
+// PlaylistEmptyProvider is implemented by connectors that can remove all tracks
+// from a playlist without deleting the playlist container itself (issue #369).
+type PlaylistEmptyProvider interface {
+	EmptyPlaylist(ctx context.Context, playlistID string) (removed int, alreadyGone bool, err error)
+}
+
+// UnsaveResult reports an unlike / unsave / unfollow batch (issue #369).
+type UnsaveResult struct {
+	Removed     int         `json:"removed"`
+	AlreadyGone int         `json:"already_gone,omitempty"`
+	Skipped     []PlaceSkip `json:"skipped,omitempty"`
+}
+
+// LikedTrackDeleteProvider is implemented by connectors that can unlike/remove
+// saved tracks from the user's library (issue #369). Only previously synced
+// tracks are passed; member-only likes are never touched.
+type LikedTrackDeleteProvider interface {
+	UnlikeTracks(ctx context.Context, tracks []Track) (UnsaveResult, error)
+}
+
+// AlbumDeleteProvider is implemented by connectors that can unsave/remove
+// albums from the user's saved library (issue #369).
+type AlbumDeleteProvider interface {
+	UnsaveAlbums(ctx context.Context, albums []Album) (UnsaveResult, error)
+}
+
+// ArtistDeleteProvider is implemented by connectors that can unfollow/remove
+// artists from the user's followed library (issue #369).
+type ArtistDeleteProvider interface {
+	UnfollowArtists(ctx context.Context, artists []Artist) (UnsaveResult, error)
+}
+
 // ContactDeltaProvider is an optional incremental read seam (issue #145).
 // Implementations serve the provider's change feed (e.g. Graph /delta):
 // contacts changed since deltaToken, where "" requests the full

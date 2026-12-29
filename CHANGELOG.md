@@ -26,6 +26,31 @@ issue numbers; this file is where that context lives.
 
 ### Added
 
+- **Sync delete propagation via tombstones (issue #369).** Added durable **sync
+  tombstones** (`sync_tombstones` SQLite table co-located with `sync_jobs` /
+  `copy_ledger.db`, default 30-day recovery window configurable via
+  `-sync-tombstone-retention-days` / `AEGIS_SYNC_TOMBSTONE_RETENTION_DAYS`)
+  with bounded neutral recovery snapshots so affirmative hub deletions survive
+  the delete they record and can be undone within the retention window.
+  Added `deleted` copy status (`copies.CopyStatusDeleted`, never deleting copy
+  ledger rows) to separate deleted-on-purpose copies from unexplained `missing`
+  copies in freshness checks and rollups. Declared per-kind delete semantics
+  (`DeleteOps` on `ConvergePlan` in `internal/kinds`, provider delete interfaces
+  across Google Contacts/Calendar, Microsoft Contacts/Calendar, CardDAV/CalDAV,
+  Spotify, YouTube Music, and Apple Music): playlists support both `entity`
+  (remove playlist) and `empty` (clear synced tracks) modes with rename/extras/order
+  divergence guards, contacts and events enforce `If-Match` etag guards, and
+  liked tracks / saved albums / followed artists support `unsave` strictly
+  scoped to synced items on replicas that support unlike/unsave/unfollow.
+  Added per-relationship `delete_policy` (`manual` default, `propagate` opt-in)
+  and optional `delete_mode`, kind-agnostic `delete_propagate` sync runner with
+  dry-run and per-target `delete` sync operations, manual conflict path for
+  diverged copies (`ConflictFieldDelete`) plus adopting member `missing`
+  conflicts onto the hub via tombstones, recovery via snapshot or surviving
+  member (`RestoreTombstone`), strictly admin-only `/v1/admin/sync/tombstones*`
+  routes (404 on the published API listener), Library and Sync tab admin UI
+  panels, glossary entries, and design note (`docs/sync-delete-propagation.md`).
+
 - **Sync activity log and summaries (issue #443).** Added a durable, append-only
   `sync_operations` table co-located in the sync SQLite database
   (`copy_ledger.db` / `sync_jobs.db`, fail-open on write, 30-day default

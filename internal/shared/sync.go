@@ -16,12 +16,20 @@ const SyncProjectionFreeBusy = "freebusy"
 // service IDs in the kind's group (view data, filled by the reader).
 // Projection narrows what copies placed on this member carry (issue #145):
 // SyncProjectionFreeBusy for events, empty for a full copy.
+// DeletePolicy controls affirmative delete propagation for this relationship
+// (issue #369): "" or "manual" (default) records tombstones for admin review;
+// "propagate" propagates clean tombstones to unmodified member copies while
+// still routing diverged copies to the manual conflict queue.
+// DeleteMode optionally overrides the kind's default delete mode ("entity",
+// "empty", or "unsave").
 type SyncRelationship struct {
-	Kind       string   `json:"kind"`
-	Canonical  bool     `json:"canonical,omitempty"`
-	ReadOnly   bool     `json:"read_only,omitempty"`
-	Projection string   `json:"projection,omitempty"`
-	Members    []string `json:"members,omitempty"`
+	Kind         string   `json:"kind"`
+	Canonical    bool     `json:"canonical,omitempty"`
+	ReadOnly     bool     `json:"read_only,omitempty"`
+	Projection   string   `json:"projection,omitempty"`
+	DeletePolicy string   `json:"delete_policy,omitempty"`
+	DeleteMode   string   `json:"delete_mode,omitempty"`
+	Members      []string `json:"members,omitempty"`
 }
 
 // Upstream effect vocabulary for recorded sync operations (issue #443).
@@ -46,12 +54,14 @@ const (
 
 // Sync operation trigger sources (issue #443).
 const (
-	SyncTriggerSchedule        = "schedule"
-	SyncTriggerManual          = "manual"
-	SyncTriggerApproval        = "approval"
-	SyncTriggerConflictResolve = "conflict_resolve"
-	SyncTriggerSyncNow         = "sync_now"
-	SyncTriggerSystem          = "system"
+	SyncTriggerSchedule         = "schedule"
+	SyncTriggerManual           = "manual"
+	SyncTriggerApproval         = "approval"
+	SyncTriggerConflictResolve  = "conflict_resolve"
+	SyncTriggerSyncNow          = "sync_now"
+	SyncTriggerSystem           = "system"
+	SyncTriggerTombstoneRestore = "tombstone_restore"
+	SyncTriggerTombstone        = "tombstone"
 )
 
 // Standardized SyncStep.Progress keys for provider-neutral effect and mutation
@@ -194,7 +204,8 @@ func NormalizeSyncOutcome(s string) string {
 func IsValidSyncTrigger(s string) bool {
 	switch strings.ToLower(strings.TrimSpace(s)) {
 	case SyncTriggerSchedule, SyncTriggerManual, SyncTriggerApproval,
-		SyncTriggerConflictResolve, SyncTriggerSyncNow, SyncTriggerSystem:
+		SyncTriggerConflictResolve, SyncTriggerSyncNow, SyncTriggerSystem,
+		SyncTriggerTombstoneRestore, SyncTriggerTombstone:
 		return true
 	default:
 		return false

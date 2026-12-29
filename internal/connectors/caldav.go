@@ -255,6 +255,46 @@ func (c *CalDAVConnector) PutEvent(ctx context.Context, href, etag string, ev IC
 	return davPutIfMatch(ctx, href, etag, "text/calendar; charset=utf-8", body, auth)
 }
 
+// DeleteEvent removes one VEVENT with optional If-Match etag guard so a newer
+// remote edit aborts cleanly instead of losing data. Upstream 404/410 returns
+// shared.ErrHygieneAlreadyApplied idempotently (issue #369).
+func (c *CalDAVConnector) DeleteEvent(ctx context.Context, href, etag string) error {
+	auth := c.auth()
+	if !auth.configured() {
+		return kinds.ErrUnauthorized
+	}
+	href = strings.TrimSpace(href)
+	if href == "" {
+		return fmt.Errorf("caldav event href is empty")
+	}
+	resolved := href
+	if !strings.HasPrefix(href, "http://") && !strings.HasPrefix(href, "https://") {
+		col, err := c.resolveCollection(ctx, auth)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(href, "/") {
+			resolved = davAbsolute(col, href)
+		} else if strings.Contains(href, "%") {
+			resolved = davResourceURL(col, href)
+		} else {
+			resolved = davResourceURL(col, sanitizeHrefName(href))
+		}
+	}
+	return davDeleteIfMatch(ctx, resolved, etag, auth)
+}
+
+// DeleteEvents implements kinds.CalendarEventDeleteProvider over CalDAV with
+// If-Match etag optimistic concurrency (issue #369).
+func (c *CalDAVConnector) DeleteEvents(ctx context.Context, refs []kinds.DeleteEntityRef) (kinds.DeleteEntitiesResult, error) {
+	return runEntityDeletes(CalDAVServiceID, refs,
+		"remote event changed (If-Match failed); not deleted",
+		func(ref kinds.DeleteEntityRef) (bool, error) {
+			err := c.DeleteEvent(ctx, ref.ID, ref.ETag)
+			return false, err
+		})
+}
+
 // calDAVQueryReport builds a calendar-query REPORT restricted to the window.
 func calDAVQueryReport(start, end time.Time) string {
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>

@@ -14,8 +14,10 @@ import (
 // copy ledger.
 
 var (
-	_ kinds.ContactWriteProvider       = (*CardDAVConnector)(nil)
-	_ kinds.CalendarEventWriteProvider = (*CalDAVConnector)(nil)
+	_ kinds.ContactWriteProvider        = (*CardDAVConnector)(nil)
+	_ kinds.CalendarEventWriteProvider  = (*CalDAVConnector)(nil)
+	_ kinds.ContactDeleteProvider       = (*CardDAVConnector)(nil)
+	_ kinds.CalendarEventDeleteProvider = (*CalDAVConnector)(nil)
 )
 
 // PlaceContacts implements kinds.ContactWriteProvider over CardDAV.

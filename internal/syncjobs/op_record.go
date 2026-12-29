@@ -26,11 +26,13 @@ type SyncEffectDeclarer interface {
 func defaultJobTypeEffect(jobType string) string {
 	switch strings.TrimSpace(jobType) {
 	case SyncJobTypeIngest, SyncJobTypeImport, SyncJobTypeLocalImport, SyncJobTypeFreshness,
-		SyncJobTypeCanary, SyncJobTypeHygieneCheck, SyncJobTypeConflictReject:
+		SyncJobTypeCanary, SyncJobTypeHygieneCheck, SyncJobTypeConflictReject,
+		SyncJobTypeTombstoneDismiss:
 		return shared.SyncEffectRead
-	case SyncJobTypeMirror, SyncJobTypeRepair, SyncJobTypeConverge, SyncJobTypeConflictAccept:
+	case SyncJobTypeMirror, SyncJobTypeRepair, SyncJobTypeConverge, SyncJobTypeConflictAccept,
+		SyncJobTypeTombstoneRestore:
 		return shared.SyncEffectWrite
-	case SyncJobTypeHygieneApply:
+	case SyncJobTypeHygieneApply, SyncJobTypeDeletePropagate, SyncJobTypeTombstoneCreate:
 		return shared.SyncEffectDelete
 	default:
 		return shared.SyncEffectRead

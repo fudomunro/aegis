@@ -80,6 +80,7 @@ func Run() {
 	fakeUpstream := flag.Bool("fake-upstream", false, "dev/test only: serve an injectable fake provider at /demo/fake-upstream and seed placeholder tokens for services pointed at it (never enable on a real instance)")
 	auditRetentionDays := flag.Int("audit-retention-days", audit.DefaultRetentionDays, "how many days of audit events to retain before pruning")
 	syncOpRetentionDays := flag.Int("sync-op-retention-days", int(syncjobs.DefaultSyncOpRetention/(24*time.Hour)), "how many days of sync operation history to retain before pruning (reads AEGIS_SYNC_OP_RETENTION_DAYS when unset)")
+	syncTombstoneRetentionDays := flag.Int("sync-tombstone-retention-days", shared.DefaultTombstoneRetentionDays, "how many days to retain sync tombstones for delete recovery (reads AEGIS_SYNC_TOMBSTONE_RETENTION_DAYS when unset)")
 	importTakeout := flag.String("import-takeout", "", "read-only Google Takeout path (mbox/zip/dir) to sync into the mail archive, then exit")
 	importTakeoutBatch := flag.Int("import-takeout-batch", 20000, "max messages per import-takeout call (repeat runs continue)")
 	seedSample := flag.Bool("seed-sample", false, "write synthetic sample mail + library fixtures under the data directory, then exit")
@@ -223,6 +224,11 @@ func Run() {
 		slog.Error(err.Error())
 		os.Exit(1)
 	}
+	syncTombstoneRetention, err := resolveSyncTombstoneRetention(*syncTombstoneRetentionDays, setFlags["sync-tombstone-retention-days"], os.Getenv("AEGIS_SYNC_TOMBSTONE_RETENTION_DAYS"))
+	if err != nil {
+		slog.Error(err.Error())
+		os.Exit(1)
+	}
 	// Under external access the API listener resolves no ambient identity
 	// (tokens only), so the Serve-header forgery risk that bind validation
 	// guards against does not apply — the public bind is the point. The
@@ -357,9 +363,11 @@ func Run() {
 		defer syncStore.Close()
 		if syncStore.Enabled() {
 			syncStore.SetOperationRetention(syncOpRetention)
+			syncStore.SetTombstoneRetention(syncTombstoneRetention)
 		}
 		slog.Info("sync job store ready", "path", paths.SyncJobs, "enabled", syncStore.Enabled(),
-			"op_retention_days", int(syncOpRetention/(24*time.Hour)))
+			"op_retention_days", int(syncOpRetention/(24*time.Hour)),
+			"tombstone_retention_days", int(syncTombstoneRetention/(24*time.Hour)))
 	}
 
 	// Recurring sync templates live beside the jobs they feed, so a schedule
@@ -394,6 +402,23 @@ func Run() {
 		if conflictsStore.Enabled() {
 			slog.Info("sync conflict store ready",
 				"count", len(conflictsStore.List(syncjobs.ConflictFilter{Status: syncjobs.ConflictStatusOpen})))
+		}
+	}
+
+	// Sync tombstones (issue #369): co-located with sync_jobs / copy_ledger.db
+	// so tombstones survive the upstream delete they record.
+	tombstonesStore, err := syncjobs.OpenTombstoneStore(syncStore.DB(), paths.SyncJobs)
+	if err != nil {
+		slog.Error("failed to open sync tombstone store", "path", paths.SyncJobs, "error", err)
+		os.Exit(1)
+	}
+	if tombstonesStore != nil {
+		defer tombstonesStore.Close()
+		if tombstonesStore.Enabled() {
+			tombstonesStore.SetRetention(syncTombstoneRetention)
+			slog.Info("sync tombstone store ready",
+				"active_count", tombstonesStore.ActiveCount(),
+				"retention_days", int(syncTombstoneRetention/(24*time.Hour)))
 		}
 	}
 
@@ -511,6 +536,7 @@ func Run() {
 		syncJobs:      syncStore,
 		syncSchedules: scheduleStore,
 		syncConflicts: conflictsStore,
+		syncTombstones: tombstonesStore,
 		hygiene:       hygieneStore,
 		mail:          mailArchive,
 		search:        searchIndex,
@@ -1014,6 +1040,29 @@ func resolveSyncOpRetention(flagVal int, flagSet bool, envVal string) (time.Dura
 	}
 	if flagVal <= 0 {
 		return syncjobs.DefaultSyncOpRetention, nil
+	}
+	return time.Duration(flagVal) * 24 * time.Hour, nil
+}
+
+// resolveSyncTombstoneRetention validates -sync-tombstone-retention-days and
+// falls back to AEGIS_SYNC_TOMBSTONE_RETENTION_DAYS when the flag was not
+// explicitly passed (issue #369).
+func resolveSyncTombstoneRetention(flagVal int, flagSet bool, envVal string) (time.Duration, error) {
+	if flagSet {
+		if flagVal <= 0 {
+			return 0, fmt.Errorf("-sync-tombstone-retention-days must be a positive integer (got %d)", flagVal)
+		}
+		return time.Duration(flagVal) * 24 * time.Hour, nil
+	}
+	if raw := strings.TrimSpace(envVal); raw != "" {
+		days, err := strconv.Atoi(raw)
+		if err != nil || days <= 0 {
+			return 0, fmt.Errorf("AEGIS_SYNC_TOMBSTONE_RETENTION_DAYS must be a positive integer (got %q)", raw)
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	if flagVal <= 0 {
+		return syncjobs.DefaultTombstoneRetention, nil
 	}
 	return time.Duration(flagVal) * 24 * time.Hour, nil
 }

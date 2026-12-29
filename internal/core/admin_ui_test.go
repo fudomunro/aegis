@@ -461,3 +461,40 @@ func TestAdminHTML_SyncActivityPanel(t *testing.T) {
 		}
 	}
 }
+
+// TestAdminHTML_TombstonesPanel pins the sync tombstones, delete propagation,
+// recovery, and delete-conflict UI markers (issue #369).
+func TestAdminHTML_TombstonesPanel(t *testing.T) {
+	srv := testServerWithBase(&Config{}, "https://aegis.example.com")
+	req := httptest.NewRequest("GET", "/v1/admin", nil)
+	w := httptest.NewRecorder()
+	srv.admin().HandleAdmin(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	body := w.Body.String()
+
+	for _, want := range []string{
+		`id="library-tombstones"`,
+		`id="sync-tombstones-panel"`,
+		`id="sync-tombstones-body"`,
+		`data-copy-filter="deleted"`,
+		`deleted: "deleted on purpose"`,
+		`delete: "Deleted on canonical home"`,
+		"/v1/admin/sync/tombstones",
+		"loadSyncTombstones",
+		"loadSyncPageTombstones",
+		"bindTombstoneActions",
+		"data-tombstone-propagate",
+		"data-tombstone-restore",
+		"data-tombstone-dismiss",
+		"delete_propagate: \"Delete propagation\"",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("admin HTML missing tombstone UI marker %q", want)
+		}
+	}
+	if strings.Contains(body, "/me/sync/tombstones") {
+		t.Fatal("admin HTML must not reference agent-facing /me/sync/tombstones")
+	}
+}

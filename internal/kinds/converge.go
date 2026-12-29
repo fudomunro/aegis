@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -231,6 +232,101 @@ func sortedCopy(ids []string) []string {
 	return out
 }
 
+// DeleteSemantics declares how one convergent kind handles affirmative
+// delete propagation across write-capable sync-group members (issue #369).
+// Owned by the kind's ConvergePlan so the sync engine never switches on
+// built-in kind names.
+type DeleteSemantics struct {
+	// Supported reports whether this kind supports delete propagation.
+	Supported bool `json:"supported"`
+	// Mode is the default delete mode ("entity", "empty", or "unsave").
+	Mode string `json:"mode,omitempty"`
+	// SupportedModes lists every delete mode allowed for this kind.
+	SupportedModes []string `json:"supported_modes,omitempty"`
+	// ItemLevelOnly reports whether deletes target individual items inside a
+	// collection (e.g. unlike a synced track) rather than deleting the whole
+	// collection.
+	ItemLevelOnly bool `json:"item_level_only,omitempty"`
+	// DivergenceGuard reports whether propagation must check the member copy
+	// for edits/divergence before deleting (raising a manual conflict instead
+	// of silently deleting).
+	DivergenceGuard bool `json:"divergence_guard,omitempty"`
+	// Note explains the kind's delete behavior in operator-safe prose.
+	Note string `json:"note,omitempty"`
+}
+
+// DeleteMemberInput describes one member target for delete propagation
+// (issue #369).
+type DeleteMemberInput struct {
+	Hub        string
+	Member     string
+	HubID      string
+	MemberID   string
+	EntityKey  string
+	ItemKey    string
+	ExternalID string
+	ETag       string
+	Name       string
+	ItemCount  int
+	OrderMark  string
+	Subject    string
+	DeleteMode string
+	Snapshot   json.RawMessage
+	Force      bool
+	DryRun     bool
+}
+
+// DeleteMemberResult is the neutral outcome of propagating one tombstone to
+// one member (issue #369).
+type DeleteMemberResult struct {
+	// Status is "deleted" | "emptied" | "unsaved" | "conflicted" | "skipped".
+	Status         string
+	Mode           string
+	AlreadyGone    bool
+	WouldDelete    bool
+	ConflictField  string
+	ConflictReason string
+	MemberValue    string
+	LastValue      string
+	SkippedReason  string
+}
+
+// DeleteOps is the kind-owned delete-propagation and recovery contract on
+// ConvergePlan (issue #369). Kinds declare their per-kind delete semantics,
+// member-divergence checks, member deletion, hub deletion, and recovery beside
+// their data; the sync engine iterates these closures without naming a kind.
+type DeleteOps struct {
+	// Semantics declares this kind's delete behavior and supported modes.
+	Semantics DeleteSemantics
+
+	// ListHubKeys returns the identity keys of items currently present on the
+	// canonical home, plus whether the list was truncated. Hub-side absence
+	// detection only runs when !truncated so a partial read never infers deletes.
+	ListHubKeys func(ctx context.Context, hub string) (keys map[string]bool, truncated bool, err error)
+
+	// CaptureSnapshot captures bounded neutral recovery metadata for an item on
+	// service before deleting it (nil, "", nil when already absent).
+	CaptureSnapshot func(ctx context.Context, service, sourceID, entityKey, itemKey string) (snapshot json.RawMessage, subject string, err error)
+
+	// FindSurvivingSource reports whether a member still holds a copy of the
+	// item (used during recovery when no snapshot is available).
+	FindSurvivingSource func(ctx context.Context, member, sourceID, entityKey, itemKey, subject string) (found bool, err error)
+
+	// DeleteOnHub deletes the item on the canonical home itself. Returns
+	// alreadyGone=true when already absent upstream.
+	DeleteOnHub func(ctx context.Context, hub, sourceID, entityKey, itemKey, etag, deleteMode string, snapshot json.RawMessage) (alreadyGone bool, err error)
+
+	// DeleteOnMember propagates one tombstone onto a single write-capable
+	// member. Unless input.Force is true, it checks divergence / etag guards
+	// first and returns Status="conflicted" rather than destroying a diverged copy.
+	DeleteOnMember func(ctx context.Context, input DeleteMemberInput) (DeleteMemberResult, error)
+
+	// RestoreOnHub re-places a deleted item back onto the canonical home within
+	// the recovery window, either from snapshot or from a surviving member
+	// (fromService != ""). Returns restored item stamps for the copy ledger.
+	RestoreOnHub func(ctx context.Context, hub, sourceID, entityKey, itemKey, subject, fromService string, snapshot json.RawMessage) (restored []ItemStamp, err error)
+}
+
 // ConvergePlan is one kind's converge declaration (issue #382). Fields a
 // shape does not use stay nil; the engine iterates plan shapes and never
 // names a kind.
@@ -321,6 +417,10 @@ type ConvergePlan struct {
 	// stored refs applied. Nil for shapes without entity placement, whose
 	// jobs reject a dry run.
 	Classify func(ctx context.Context, member string, items Batch) (DryRunReport, error)
+
+	// DeleteOps declares affirmative delete propagation and recovery for this
+	// kind (issue #369). Nil when the kind does not support sync deletes.
+	DeleteOps *DeleteOps
 }
 
 // DryRunReport is what a dry-run placement would do (issue #145).
@@ -370,6 +470,18 @@ func ClassifyEntityRefs(want, live [][2]string) DryRunReport {
 // display name otherwise.
 func ItemEntityKey(kind, name string) string {
 	return kind + ":" + strings.TrimSpace(name)
+}
+
+// CollectionEntityKey builds the stable logical key for a synced top-level
+// collection (matching library.MirrorEntityKey without importing library).
+func CollectionEntityKey(kind, sourceService, sourceID string) string {
+	kind = strings.TrimSpace(kind)
+	sourceService = strings.TrimSpace(sourceService)
+	sourceID = strings.TrimSpace(sourceID)
+	if kind == "tracks" || sourceID == "" {
+		return "liked:" + sourceService
+	}
+	return kind + ":" + sourceService + ":" + sourceID
 }
 
 // itemRefFor finds one item's watermark ref under its identity key
@@ -477,6 +589,21 @@ func ConvergeKindIDs() []string {
 		if k.Converge() != nil {
 			out = append(out, k.Def().ID)
 		}
+	}
+	return out
+}
+
+// ConvergeDeleteSemantics returns the declared delete semantics for every
+// built-in kind that supports sync delete propagation (issue #369). Static
+// data pass safe with nil Host, matching ConvergeKindIDs.
+func ConvergeDeleteSemantics() map[string]DeleteSemantics {
+	out := make(map[string]DeleteSemantics)
+	for _, k := range Builtin(nil, nil, Deps{}) {
+		plan := k.Converge()
+		if plan == nil || plan.DeleteOps == nil || !plan.DeleteOps.Semantics.Supported {
+			continue
+		}
+		out[k.Def().ID] = plan.DeleteOps.Semantics
 	}
 	return out
 }

@@ -378,6 +378,7 @@ worker, and every request-driven sync surface keeps working as before.
 | `-sync-jobs` | the `-copy-ledger` path | Sync job queue path; empty disables |
 | `-sync-workers` | `2` | Worker pool size; `0` disables the worker |
 | `-sync-service-concurrency` | `1` per service | Per-service sync concurrency caps, e.g. `spotify=1,youtube-music=2` |
+| `-sync-tombstone-retention-days` | `30` | Recovery window in days to retain sync tombstones before expiry and pruning (reads `AEGIS_SYNC_TOMBSTONE_RETENTION_DAYS` when unset) |
 
 Each job holds a lease while it runs and renews it while the step is alive,
 so a long step — a mirror doing hundreds of name-based lookups — is not
@@ -405,19 +406,27 @@ POST /v1/admin/sync/pause                      # hold work {"service":"spotify"}
 POST /v1/admin/sync/resume                     # release a paused scope
 POST /v1/admin/sync/schedules/{id}/enable      # resume a paused schedule
 POST /v1/admin/sync/schedules/{id}/disable     # pause a schedule
-GET  /v1/admin/sync/conflicts                  # copies that diverged from their canonical home
-POST /v1/admin/sync/conflicts/{id}/accept      # make that edit canonical, then update the other copies
-POST /v1/admin/sync/conflicts/{id}/reject      # restore the canonical version on that copy
+GET  /v1/admin/sync/conflicts                  # copies that diverged from their canonical home (including delete conflicts)
+POST /v1/admin/sync/conflicts/{id}/accept      # make that edit canonical (or confirm a delete / adopt a missing delete), then update the other copies
+POST /v1/admin/sync/conflicts/{id}/reject      # restore the canonical version on that copy (or keep a diverged copy on a delete)
+GET  /v1/admin/sync/tombstones                  # durable sync tombstones, per-kind delete semantics, and retention window
+POST /v1/admin/sync/tombstones                  # record a sync tombstone (optional delete_on_hub, delete_mode, propagate, dry_run)
+POST /v1/admin/sync/tombstones/{id}/propagate   # enqueue delete propagation to unmodified write-capable copies
+POST /v1/admin/sync/tombstones/{id}/restore     # undo a tombstone within its retention window (from snapshot or surviving member)
+POST /v1/admin/sync/tombstones/{id}/dismiss     # dismiss a pending tombstone without deleting upstream
 ```
 
 Conflicts surface on the **Library** page: when a copy that is not the
-canonical home is renamed, gains items, or its records are edited, the
-change is listed there instead of being overwritten. **Accept** writes the
-edit to the canonical home and fans it out to the other copies; **reject**
-re-converges that copy from the canonical home. Items that exist only on a
-copy are never removed by either choice — accepting adopts them onto the
-canonical home, rejecting keeps them local. Adopting a copy's deletions
-lands together with delete propagation, a later phase.
+canonical home is renamed, gains items, is edited, vanishes, or diverges from
+an affirmative deletion on the canonical home, the change is listed there
+instead of being overwritten. **Accept** writes the edit to the canonical home
+(or confirms the deletion on a diverged copy, or adopts a vanished copy's
+deletion onto the canonical home via a sync tombstone); **reject** re-converges
+that copy from the canonical home (or keeps a diverged copy untouched on a
+delete conflict). Items that exist only on a copy are never removed by
+convergence — accepting adopts them onto the canonical home, rejecting keeps
+them local. See [`sync-delete-propagation.md`](sync-delete-propagation.md) for
+tombstone semantics, per-kind delete modes, and recovery.
 
 Job types today:
 
@@ -428,6 +437,7 @@ Job types today:
 | `local_import` | Synchronous admin import of a local file export into a local import store |
 | `freshness_check` | Observational copy-freshness pass (see below) |
 | `converge` | Fans a kind's data from its canonical home out to the group's other write-capable members, one member (or one item page) per step. The kinds today: playlists, tracks, albums, artists, contacts, and events |
+| `delete_propagate` | Propagates an active sync tombstone to unmodified write-capable members of the sync group, one member per step, routing diverged copies to the manual conflict queue. Read-only members (local imports) are never targeted |
 | `mirror` | Copies a playlist or liked-tracks list from one service to another, one source page per step |
 | `repair` | Re-places a copy that freshness marked stale or missing |
 

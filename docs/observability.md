@@ -40,12 +40,16 @@ Prometheus: `rate()` / `increase()` treat a drop as a counter reset. Agent
 identities are deliberately **not** used as label values (cardinality and
 privacy); per-agent detail stays in the admin Map and the audit log.
 
-Data-hygiene sync jobs (`hygiene_check` and `hygiene_apply`) are observed
-automatically through the same `aegis_sync_*` series (`aegis_sync_jobs_total`,
-`aegis_sync_retries_total`, `aegis_sync_job_duration_seconds`,
-`aegis_sync_queue_depth`, and `aegis_sync_last_success_timestamp_seconds`) with
-bounded labels (`job_type`, `state`, `service`, `error_class`, `kind`) — never
-`check_id` or `opportunity_id`.
+Data-hygiene sync jobs (`hygiene_check` and `hygiene_apply`) and sync
+delete propagation (`delete_propagate`, `tombstone_create`, `tombstone_restore`,
+`tombstone_dismiss`) are observed automatically through the same `aegis_sync_*`
+series (`aegis_sync_jobs_total`, `aegis_sync_retries_total`,
+`aegis_sync_job_duration_seconds`, `aegis_sync_queue_depth`, and
+`aegis_sync_last_success_timestamp_seconds`) and recorded in the durable sync
+activity log (`GET /v1/admin/sync/operations` and `/v1/admin/sync/summary`,
+with `delete_propagate` and hub deletes classified under upstream effect
+`delete`) with bounded labels (`job_type`, `state`, `service`, `error_class`,
+`kind`) — never `check_id`, `opportunity_id`, or `tombstone_id`.
 
 Scrape example:
 

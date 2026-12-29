@@ -273,6 +273,17 @@ func (c *CardDAVConnector) DeleteContact(ctx context.Context, href, etag string)
 	return davDeleteIfMatch(ctx, resolved, etag, auth)
 }
 
+// DeleteContacts implements kinds.ContactDeleteProvider over CardDAV with
+// If-Match etag optimistic concurrency (issue #369).
+func (c *CardDAVConnector) DeleteContacts(ctx context.Context, refs []kinds.DeleteEntityRef) (kinds.DeleteEntitiesResult, error) {
+	return runEntityDeletes(CardDAVServiceID, refs,
+		"remote contact changed (If-Match failed); not deleted",
+		func(ref kinds.DeleteEntityRef) (bool, error) {
+			err := c.DeleteContact(ctx, ref.ID, ref.ETag)
+			return false, err
+		})
+}
+
 func (c *CardDAVConnector) resolveCardDAVHref(ctx context.Context, href string, auth davAuth) (string, error) {
 	href = strings.TrimSpace(href)
 	if href == "" {

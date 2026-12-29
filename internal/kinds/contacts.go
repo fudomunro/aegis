@@ -2,7 +2,12 @@ package kinds
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
+
+	"github.com/fudomunro/aegis/internal/shared"
 )
 
 type contactsKind struct {
@@ -240,7 +245,316 @@ func contactsConvergePlan(h Host, kind string) *ConvergePlan {
 			}
 			return ClassifyEntityRefs(want, held), nil
 		},
+		DeleteOps: contactsDeleteOps(h, kind),
 	}
+}
+
+type contactDeleteSnapshot struct {
+	Contact  Contact `json:"contact"`
+	SourceID string  `json:"source_id,omitempty"`
+	ETag     string  `json:"etag,omitempty"`
+}
+
+func contactsDeleteOps(h Host, kind string) *DeleteOps {
+	return &DeleteOps{
+		Semantics: DeleteSemantics{
+			Supported:       true,
+			Mode:            shared.TombstoneDeleteModeEntity,
+			SupportedModes:  []string{shared.TombstoneDeleteModeEntity},
+			ItemLevelOnly:   false,
+			DivergenceGuard: true,
+			Note:            "Deletes the member contact with If-Match etag protection; a modified contact raises a conflict instead of being deleted.",
+		},
+		ListHubKeys: func(ctx context.Context, hub string) (map[string]bool, bool, error) {
+			list, err := contactListFor(ctx, h, hub, "delete detect")
+			if err != nil {
+				return nil, false, err
+			}
+			keys := make(map[string]bool, len(list)*3)
+			for _, ct := range list {
+				keys[ItemEntityKey(kind, ContactItemKey(ct))] = true
+				if name := contactDisplayName(ct); name != "" {
+					keys[ItemEntityKey(kind, name)] = true
+				}
+				if uid := ContactUID(ct); uid != "" {
+					keys[ItemEntityKey(kind, "uid:"+uid)] = true
+				}
+				if id := contactRefID(ct, hub); id != "" {
+					keys[ItemEntityKey(kind, id)] = true
+				}
+			}
+			return keys, false, nil
+		},
+		CaptureSnapshot: func(ctx context.Context, service, sourceID, entityKey, _ string) (json.RawMessage, string, error) {
+			list, err := contactListFor(ctx, h, service, "delete snapshot")
+			if err != nil {
+				return nil, "", err
+			}
+			ct, found := matchContactForDelete(list, service, sourceID, entityKey, "")
+			if !found {
+				return nil, "", nil
+			}
+			snap, err := json.Marshal(contactDeleteSnapshot{
+				Contact:  ct,
+				SourceID: contactRefID(ct, service),
+				ETag:     contactRefETag(ct, service),
+			})
+			if err != nil {
+				return nil, "", err
+			}
+			return snap, contactDisplayName(ct), nil
+		},
+		FindSurvivingSource: func(ctx context.Context, member, sourceID, entityKey, _, subject string) (bool, error) {
+			list, err := contactListFor(ctx, h, member, "restore source")
+			if err != nil {
+				return false, err
+			}
+			_, found := matchContactForDelete(list, member, sourceID, entityKey, subject)
+			return found, nil
+		},
+		DeleteOnHub: func(ctx context.Context, hub, sourceID, entityKey, _, etag, _ string, snapshot json.RawMessage) (bool, error) {
+			dp, err := OpFor[ContactDeleteProvider](h, hub, "delete hub")
+			if err != nil {
+				return false, err
+			}
+			id, liveETag, name := sourceID, etag, ""
+			if list, lerr := contactListFor(ctx, h, hub, "delete hub read"); lerr == nil {
+				ct, found := matchContactForDelete(list, hub, sourceID, entityKey, "")
+				if !found && strings.TrimSpace(sourceID) != "" {
+					// When caller gave an explicit hub resource ID (e.g. people/c123),
+					// still attempt upstream delete (which handles 404 idempotently).
+				} else if !found {
+					return true, nil
+				} else {
+					if rid := contactRefID(ct, hub); rid != "" {
+						id = rid
+					}
+					if re := contactRefETag(ct, hub); re != "" {
+						liveETag = re
+					}
+					name = contactDisplayName(ct)
+				}
+			}
+			if id == "" && len(snapshot) > 0 {
+				var snap contactDeleteSnapshot
+				if json.Unmarshal(snapshot, &snap) == nil {
+					id = snap.SourceID
+					if liveETag == "" {
+						liveETag = snap.ETag
+					}
+					if name == "" {
+						name = contactDisplayName(snap.Contact)
+					}
+				}
+			}
+			if id == "" {
+				return true, nil
+			}
+			res, err := dp.DeleteContacts(ctx, []DeleteEntityRef{{ID: id, ETag: liveETag, Name: name, EntityName: itemKeyFromEntityKey(entityKey, kind)}})
+			if err != nil {
+				return false, err
+			}
+			if len(res.Conflicts) > 0 {
+				return false, fmt.Errorf("canonical contact changed concurrently: %s", res.Conflicts[0].Reason)
+			}
+			return res.AlreadyGone > 0 && res.Deleted == 0, nil
+		},
+		DeleteOnMember: func(ctx context.Context, input DeleteMemberInput) (DeleteMemberResult, error) {
+			dp, err := OpFor[ContactDeleteProvider](h, input.Member, "delete target")
+			if err != nil {
+				return DeleteMemberResult{
+					Status:        shared.TombstoneMemberSkipped,
+					SkippedReason: "contact deletion is not supported on this member",
+				}, nil
+			}
+			memberID := strings.TrimSpace(input.ExternalID)
+			if memberID == "" {
+				memberID = strings.TrimSpace(input.MemberID)
+			}
+			etagGuard := strings.TrimSpace(input.ETag)
+			subject := strings.TrimSpace(input.Subject)
+			itemKey := itemKeyFromEntityKey(input.EntityKey, kind)
+
+			if list, lerr := contactListFor(ctx, h, input.Member, "delete member check"); lerr == nil {
+				liveCT, found := matchContactForDelete(list, input.Member, memberID, input.EntityKey, subject)
+				if !found && memberID == "" {
+					return DeleteMemberResult{
+						Status:      shared.TombstoneMemberDeleted,
+						Mode:        "delete_contact",
+						AlreadyGone: true,
+					}, nil
+				}
+				if found {
+					if rid := contactRefID(liveCT, input.Member); rid != "" {
+						memberID = rid
+					}
+					liveETag := contactRefETag(liveCT, input.Member)
+					if subject == "" {
+						subject = contactDisplayName(liveCT)
+					}
+					if !input.Force && etagGuard != "" && liveETag != "" && liveETag != etagGuard {
+						return DeleteMemberResult{
+							Status:         shared.TombstoneMemberConflicted,
+							Mode:           "delete_contact",
+							ConflictField:  "delete",
+							ConflictReason: "contact changed on this copy since last sync (etag mismatch)",
+							MemberValue:    "modified on this copy",
+							LastValue:      subject,
+						}, nil
+					}
+					if input.Force {
+						etagGuard = ""
+					} else if etagGuard == "" && liveETag != "" {
+						etagGuard = liveETag
+					}
+				}
+			}
+			if memberID == "" {
+				return DeleteMemberResult{
+					Status:      shared.TombstoneMemberDeleted,
+					Mode:        "delete_contact",
+					AlreadyGone: true,
+				}, nil
+			}
+			if input.DryRun {
+				return DeleteMemberResult{
+					Status:      shared.TombstoneMemberDeleted,
+					Mode:        "delete_contact",
+					WouldDelete: true,
+				}, nil
+			}
+			res, err := dp.DeleteContacts(ctx, []DeleteEntityRef{{
+				ID:         memberID,
+				ETag:       etagGuard,
+				Name:       subject,
+				EntityName: itemKey,
+			}})
+			if err != nil {
+				return DeleteMemberResult{}, err
+			}
+			if len(res.Conflicts) > 0 {
+				return DeleteMemberResult{
+					Status:         shared.TombstoneMemberConflicted,
+					Mode:           "delete_contact",
+					ConflictField:  "delete",
+					ConflictReason: res.Conflicts[0].Reason,
+					MemberValue:    "changed on this copy (If-Match mismatch)",
+					LastValue:      "not deleted",
+				}, nil
+			}
+			if res.AlreadyGone > 0 && res.Deleted == 0 {
+				return DeleteMemberResult{
+					Status:      shared.TombstoneMemberDeleted,
+					Mode:        "delete_contact",
+					AlreadyGone: true,
+				}, nil
+			}
+			if res.Deleted > 0 {
+				return DeleteMemberResult{
+					Status: shared.TombstoneMemberDeleted,
+					Mode:   "delete_contact",
+				}, nil
+			}
+			if len(res.Skipped) > 0 {
+				return DeleteMemberResult{
+					Status:        shared.TombstoneMemberSkipped,
+					Mode:          "delete_contact",
+					SkippedReason: res.Skipped[0].Reason,
+				}, nil
+			}
+			return DeleteMemberResult{Status: shared.TombstoneMemberDeleted, Mode: "delete_contact"}, nil
+		},
+		RestoreOnHub: func(ctx context.Context, hub, sourceID, entityKey, _, subject, fromService string, snapshot json.RawMessage) ([]ItemStamp, error) {
+			dst, err := OpFor[ContactWriteProvider](h, hub, "restore hub")
+			if err != nil {
+				return nil, err
+			}
+			if fromService != "" {
+				list, err := contactListFor(ctx, h, fromService, "restore source")
+				if err != nil {
+					return nil, err
+				}
+				ct, found := matchContactForDelete(list, fromService, sourceID, entityKey, subject)
+				if !found {
+					return nil, fmt.Errorf("contact not found on %s", fromService)
+				}
+				clean := stripContactServiceRefs(ct)
+				if uid := ContactUID(ct); uid != "" {
+					if clean.Extra == nil {
+						clean.Extra = map[string]any{}
+					}
+					clean.Extra["uid"] = uid
+				}
+				res, err := dst.PlaceContacts(ctx, []Contact{clean})
+				if err != nil {
+					return nil, err
+				}
+				return itemStampsFrom(res.Placed, hub), nil
+			}
+			if len(snapshot) > 0 {
+				var snap contactDeleteSnapshot
+				if err := json.Unmarshal(snapshot, &snap); err == nil && (contactDisplayName(snap.Contact) != "" || len(snap.Contact.Emails) > 0 || len(snap.Contact.Phones) > 0) {
+					clean := stripContactServiceRefs(snap.Contact)
+					res, err := dst.PlaceContacts(ctx, []Contact{clean})
+					if err != nil {
+						return nil, err
+					}
+					return itemStampsFrom(res.Placed, hub), nil
+				}
+			}
+			// Already back on hub?
+			if list, lerr := contactListFor(ctx, h, hub, "restore check"); lerr == nil {
+				if ct, found := matchContactForDelete(list, hub, sourceID, entityKey, subject); found {
+					return []ItemStamp{{
+						EntityName: ContactItemKey(ct),
+						Service:    hub,
+						ExternalID: contactRefID(ct, hub),
+						Name:       contactDisplayName(ct),
+						ETag:       contactRefETag(ct, hub),
+					}}, nil
+				}
+			}
+			return nil, fmt.Errorf("no contact snapshot or surviving copy available to restore")
+		},
+	}
+}
+
+func matchContactForDelete(list []Contact, service, sourceID, entityKey, subject string) (Contact, bool) {
+	if sourceID != "" {
+		if ct, ok := findContactByRef(list, service, sourceID); ok {
+			return ct, true
+		}
+	}
+	itemKey := itemKeyFromEntityKey(entityKey, "contacts")
+	for _, ct := range list {
+		if entityKey != "" {
+			if ItemEntityKey("contacts", ContactItemKey(ct)) == entityKey ||
+				ItemEntityKey("contacts", contactDisplayName(ct)) == entityKey {
+				return ct, true
+			}
+			if itemKey != "" && (ContactItemKey(ct) == itemKey || contactDisplayName(ct) == itemKey || contactRefID(ct, service) == itemKey) {
+				return ct, true
+			}
+		}
+		if subject != "" && contactDisplayName(ct) == subject {
+			return ct, true
+		}
+	}
+	return Contact{}, false
+}
+
+func stripContactServiceRefs(c Contact) Contact {
+	c.Sources = nil
+	return c
+}
+
+func itemKeyFromEntityKey(entityKey, kind string) string {
+	prefix := kind + ":"
+	s := strings.TrimSpace(entityKey)
+	if strings.HasPrefix(s, prefix) {
+		return strings.TrimPrefix(s, prefix)
+	}
+	return s
 }
 
 // contactListFor reads one service's full contact list.

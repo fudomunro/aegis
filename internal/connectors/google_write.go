@@ -228,47 +228,70 @@ func (c *GoogleContactsConnector) UpdateGoogleContact(ctx context.Context, resou
 // Upstream 404 is returned wrapped with shared.ErrHygieneAlreadyApplied so
 // callers can treat already-deleted contacts idempotently.
 func (c *GoogleContactsConnector) DeleteGoogleContact(ctx context.Context, resourceName string) error {
+	_, err := c.deleteGoogleContactIfMatch(ctx, resourceName, "")
+	return err
+}
+
+// deleteGoogleContactIfMatch deletes one Google People contact resource with
+// optional If-Match etag optimistic concurrency (issue #369). Returns
+// alreadyGone=true on 404/410 and ErrConflict on 409/412.
+func (c *GoogleContactsConnector) deleteGoogleContactIfMatch(ctx context.Context, resourceName, etag string) (bool, error) {
 	logger := slog.With("service", GoogleContactsServiceID)
 	token := c.host.GetValidToken(GoogleContactsServiceID, logger)
 	if token == "" {
-		return kinds.ErrUnauthorized
+		return false, kinds.ErrUnauthorized
 	}
 	resourceName = NormalizeGooglePeopleResourceName(resourceName)
 	if resourceName == "" {
-		return fmt.Errorf("google contact delete requires a resource name")
+		return false, fmt.Errorf("google contact delete requires a resource name")
 	}
 
 	u := c.GoogleContactsUpstreamBase() + "/" + escapeGoogleResourceName(resourceName)
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	if strings.TrimSpace(etag) != "" {
+		req.Header.Set("If-Match", strings.TrimSpace(etag))
+	}
 	resp, err := shared.HTTPClient.Do(req)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
 	body, _ := readAllLimit(resp.Body, 1<<20)
 	switch {
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
-		return nil
+		return false, nil
 	case resp.StatusCode == http.StatusUnauthorized:
-		return kinds.ErrUnauthorized
+		return false, kinds.ErrUnauthorized
 	case resp.StatusCode == http.StatusForbidden:
-		return fmt.Errorf("%w: %w", shared.ErrHygieneConfig, ErrGoogleContactsWriteForbidden)
-	case resp.StatusCode == http.StatusNotFound:
-		return fmt.Errorf("%w: %s", shared.ErrHygieneAlreadyApplied, resourceName)
+		return false, fmt.Errorf("%w: %w", shared.ErrHygieneConfig, ErrGoogleContactsWriteForbidden)
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
+		return true, fmt.Errorf("%w: %s", shared.ErrHygieneAlreadyApplied, resourceName)
 	case resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusPreconditionFailed:
-		return ErrConflict
+		return false, ErrConflict
+	case resp.StatusCode == http.StatusBadRequest && isGoogleETagConflictBody(body):
+		return false, ErrConflict
 	default:
-		return &googleHTTPError{
+		return false, &googleHTTPError{
 			op:         "delete contact",
 			statusCode: resp.StatusCode,
 			retryAfter: parseGoogleRetryAfter(resp.Header),
 			detail:     truncateBytes(body, 200),
 		}
 	}
+}
+
+// DeleteContacts implements kinds.ContactDeleteProvider over Google People
+// with If-Match etag optimistic concurrency (issue #369).
+func (c *GoogleContactsConnector) DeleteContacts(ctx context.Context, refs []kinds.DeleteEntityRef) (kinds.DeleteEntitiesResult, error) {
+	return runEntityDeletes(GoogleContactsServiceID, refs,
+		"remote contact changed (etag mismatch); not deleted",
+		func(ref kinds.DeleteEntityRef) (bool, error) {
+			return c.deleteGoogleContactIfMatch(ctx, ref.ID, ref.ETag)
+		})
 }
 
 // BatchDeleteGoogleContacts deletes multiple Google People contact resources in
@@ -477,6 +500,61 @@ func (c *GoogleCalendarConnector) UpdateGoogleEvent(ctx context.Context, calenda
 		return out.ETag, nil
 	}
 	return resp.Header.Get("ETag"), nil
+}
+
+// DeleteGoogleEvent removes one event on Google Calendar with optional
+// If-Match etag optimistic concurrency (issue #369). 404/410 returns
+// alreadyGone=true idempotently; 409/412 returns ErrConflict.
+func (c *GoogleCalendarConnector) DeleteGoogleEvent(ctx context.Context, calendarID, eventID, etag string) (bool, error) {
+	token := c.host.GetValidToken(GoogleCalendarServiceID, slog.Default())
+	if token == "" {
+		return false, kinds.ErrUnauthorized
+	}
+	if calendarID == "" {
+		calendarID = "primary"
+	}
+	eventID = strings.TrimSpace(eventID)
+	if eventID == "" {
+		return false, fmt.Errorf("google event delete requires an event id")
+	}
+	u := c.GoogleCalendarUpstreamBase() + "/calendars/" + url.PathEscape(calendarID) + "/events/" + url.PathEscape(eventID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if strings.TrimSpace(etag) != "" {
+		req.Header.Set("If-Match", strings.TrimSpace(etag))
+	}
+	resp, err := shared.HTTPClient.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	data, _ := readAllLimit(resp.Body, 1<<20)
+	switch {
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		return false, nil
+	case resp.StatusCode == http.StatusUnauthorized:
+		return false, kinds.ErrUnauthorized
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
+		return true, nil
+	case resp.StatusCode == http.StatusConflict || resp.StatusCode == http.StatusPreconditionFailed:
+		return false, ErrConflict
+	case resp.StatusCode >= 400:
+		return false, fmt.Errorf("google event delete returned %d: %s", resp.StatusCode, truncateBytes(data, 200))
+	}
+	return false, nil
+}
+
+// DeleteEvents implements kinds.CalendarEventDeleteProvider over Google
+// Calendar with If-Match etag optimistic concurrency (issue #369).
+func (c *GoogleCalendarConnector) DeleteEvents(ctx context.Context, refs []kinds.DeleteEntityRef) (kinds.DeleteEntitiesResult, error) {
+	return runEntityDeletes(GoogleCalendarServiceID, refs,
+		"remote event changed (etag mismatch); not deleted",
+		func(ref kinds.DeleteEntityRef) (bool, error) {
+			return c.DeleteGoogleEvent(ctx, ref.CalendarID, ref.ID, ref.ETag)
+		})
 }
 
 func (c *GoogleContactsConnector) postJSON(ctx context.Context, token, u string, body, out any) error {

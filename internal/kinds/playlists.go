@@ -2,6 +2,7 @@ package kinds
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -207,8 +208,348 @@ func playlistsConvergePlan(h Host) *ConvergePlan {
 				return err
 			},
 		},
-		OrderOps: playlistOrderOps(h),
+		OrderOps:  playlistOrderOps(h),
+		DeleteOps: playlistsDeleteOps(h),
 	}
+}
+
+type playlistDeleteSnapshot struct {
+	ID     string  `json:"id,omitempty"`
+	Name   string  `json:"name"`
+	Tracks []Track `json:"tracks,omitempty"`
+}
+
+func playlistsDeleteOps(h Host) *DeleteOps {
+	return &DeleteOps{
+		Semantics: DeleteSemantics{
+			Supported:       true,
+			Mode:            shared.TombstoneDeleteModeEntity,
+			SupportedModes:  []string{shared.TombstoneDeleteModeEntity, shared.TombstoneDeleteModeEmptyList},
+			ItemLevelOnly:   false,
+			DivergenceGuard: true,
+			Note:            "Removes the synced member playlist (or empties its tracks when mode is empty); a renamed, reordered, or modified copy raises a conflict.",
+		},
+		ListHubKeys: func(ctx context.Context, hub string) (map[string]bool, bool, error) {
+			src, err := OpFor[PlaylistProvider](h, hub, "delete detect")
+			if err != nil {
+				return nil, false, err
+			}
+			all, truncated, err := src.ListUserPlaylists(ctx)
+			if err != nil {
+				return nil, false, err
+			}
+			keys := make(map[string]bool, len(all))
+			for _, pl := range all {
+				id := playlistSourceID(pl, hub)
+				if id != "" {
+					keys[CollectionEntityKey("playlists", hub, id)] = true
+				}
+			}
+			return keys, truncated, nil
+		},
+		CaptureSnapshot: func(ctx context.Context, service, sourceID, entityKey, _ string) (json.RawMessage, string, error) {
+			plID := resolvePlaylistIDFromKey(sourceID, entityKey, service)
+			if plID == "" {
+				return nil, "", nil
+			}
+			src, err := OpFor[PlaylistItemsProvider](h, service, "delete snapshot")
+			if err != nil {
+				return nil, "", err
+			}
+			ref, page, err := src.ListPlaylistItems(ctx, plID, "", 100)
+			if err != nil {
+				if strings.Contains(strings.ToLower(err.Error()), "not found") {
+					return nil, "", nil
+				}
+				return nil, "", err
+			}
+			tracks := append([]Track(nil), page.Tracks...)
+			cursor := page.Next
+			const snapCap = 200
+			for i := 0; cursor != "" && i < shared.LibraryPageCap && len(tracks) < snapCap; i++ {
+				_, nextPage, perr := src.ListPlaylistItems(ctx, plID, cursor, 100)
+				if perr != nil {
+					break
+				}
+				tracks = append(tracks, nextPage.Tracks...)
+				cursor = nextPage.Next
+			}
+			if len(tracks) > snapCap {
+				tracks = tracks[:snapCap]
+			}
+			snap, err := json.Marshal(playlistDeleteSnapshot{ID: plID, Name: ref.Name, Tracks: tracks})
+			if err != nil {
+				return nil, "", err
+			}
+			return snap, ref.Name, nil
+		},
+		FindSurvivingSource: func(ctx context.Context, member, sourceID, entityKey, _, subject string) (bool, error) {
+			src, err := OpFor[PlaylistProvider](h, member, "restore source")
+			if err != nil {
+				return false, err
+			}
+			all, _, err := src.ListUserPlaylists(ctx)
+			if err != nil {
+				return false, err
+			}
+			plID := resolvePlaylistIDFromKey(sourceID, entityKey, member)
+			for _, pl := range all {
+				if plID != "" && playlistSourceID(pl, member) == plID {
+					return true, nil
+				}
+				if subject != "" && NormalizeIdentityKey(pl.Name) == NormalizeIdentityKey(subject) {
+					return true, nil
+				}
+			}
+			return false, nil
+		},
+		DeleteOnHub: func(ctx context.Context, hub, sourceID, entityKey, _, _, deleteMode string, _ json.RawMessage) (bool, error) {
+			plID := resolvePlaylistIDFromKey(sourceID, entityKey, hub)
+			if plID == "" {
+				return true, nil
+			}
+			if deleteMode == shared.TombstoneDeleteModeEmptyList {
+				ep, err := OpFor[PlaylistEmptyProvider](h, hub, "empty playlist")
+				if err != nil {
+					return false, err
+				}
+				_, alreadyGone, err := ep.EmptyPlaylist(ctx, plID)
+				return alreadyGone, err
+			}
+			dp, err := OpFor[PlaylistDeleteProvider](h, hub, "delete playlist")
+			if err != nil {
+				return false, err
+			}
+			return dp.DeletePlaylist(ctx, plID)
+		},
+		DeleteOnMember: func(ctx context.Context, input DeleteMemberInput) (DeleteMemberResult, error) {
+			memberID := strings.TrimSpace(input.ExternalID)
+			if memberID == "" {
+				memberID = strings.TrimSpace(input.MemberID)
+			}
+			if memberID == "" {
+				return DeleteMemberResult{Status: shared.TombstoneMemberDeleted, AlreadyGone: true}, nil
+			}
+			mode := strings.TrimSpace(input.DeleteMode)
+			if mode == "" {
+				mode = shared.TombstoneDeleteModeEntity
+			}
+			actionMode := "delete_playlist"
+			if mode == shared.TombstoneDeleteModeEmptyList {
+				actionMode = "empty_playlist"
+			}
+
+			// Divergence guard: verify the member playlist was not renamed or
+			// grown with member-only items since the watermark (unless Force).
+			if !input.Force {
+				if src, err := OpFor[PlaylistItemsProvider](h, input.Member, "delete check"); err == nil {
+					ref, page, perr := src.ListPlaylistItems(ctx, memberID, "", 1)
+					if perr != nil {
+						if strings.Contains(strings.ToLower(perr.Error()), "not found") {
+							return DeleteMemberResult{
+								Status:      shared.TombstoneMemberDeleted,
+								Mode:        actionMode,
+								AlreadyGone: true,
+							}, nil
+						}
+						return DeleteMemberResult{}, perr
+					}
+					liveCount := ref.TrackCount
+					if liveCount == 0 && len(page.Tracks) > 0 {
+						liveCount = len(page.Tracks)
+					}
+					if input.Name != "" && ref.Name != "" && ref.Name != input.Name {
+						return DeleteMemberResult{
+							Status:         shared.TombstoneMemberConflicted,
+							Mode:           actionMode,
+							ConflictField:  "delete",
+							ConflictReason: "playlist was renamed on this copy",
+							MemberValue:    ref.Name,
+							LastValue:      input.Name,
+						}, nil
+					}
+					if input.ItemCount > 0 && liveCount > input.ItemCount {
+						return DeleteMemberResult{
+							Status:         shared.TombstoneMemberConflicted,
+							Mode:           actionMode,
+							ConflictField:  "delete",
+							ConflictReason: "playlist gained items on this copy",
+							MemberValue:    fmt.Sprintf("%d items", liveCount),
+							LastValue:      fmt.Sprintf("%d items", input.ItemCount),
+						}, nil
+					}
+					// Also guard against member-side reorder when an order watermark was recorded.
+					if input.OrderMark != "" {
+						if memberTracks, terr := playlistTracksFor(ctx, h, input.Member, memberID, "delete order check"); terr == nil {
+							var ids []string
+							for _, t := range memberTracks {
+								ids = append(ids, trackRefID(t, input.Member))
+							}
+							if OrderWatermark(ids) != input.OrderMark {
+								return DeleteMemberResult{
+									Status:         shared.TombstoneMemberConflicted,
+									Mode:           actionMode,
+									ConflictField:  "delete",
+									ConflictReason: "playlist order changed on this copy",
+									MemberValue:    "reordered on this copy",
+									LastValue:      "unchanged order",
+								}, nil
+							}
+						}
+					}
+				}
+			}
+
+			if mode == shared.TombstoneDeleteModeEmptyList {
+				ep, err := OpFor[PlaylistEmptyProvider](h, input.Member, "empty playlist")
+				if err != nil {
+					return DeleteMemberResult{
+						Status:        shared.TombstoneMemberSkipped,
+						Mode:          "empty_playlist",
+						SkippedReason: "emptying playlists is not supported on this member",
+					}, nil
+				}
+				if input.DryRun {
+					return DeleteMemberResult{
+						Status:      shared.TombstoneMemberEmptied,
+						Mode:        "empty_playlist",
+						WouldDelete: true,
+					}, nil
+				}
+				_, alreadyGone, err := ep.EmptyPlaylist(ctx, memberID)
+				if err != nil {
+					return DeleteMemberResult{}, err
+				}
+				return DeleteMemberResult{
+					Status:      shared.TombstoneMemberEmptied,
+					Mode:        "empty_playlist",
+					AlreadyGone: alreadyGone,
+				}, nil
+			}
+
+			dp, err := OpFor[PlaylistDeleteProvider](h, input.Member, "delete playlist")
+			if err != nil {
+				return DeleteMemberResult{
+					Status:        shared.TombstoneMemberSkipped,
+					Mode:          "delete_playlist",
+					SkippedReason: "playlist deletion is not supported on this member (use empty mode to clear items)",
+				}, nil
+			}
+			if input.DryRun {
+				return DeleteMemberResult{
+					Status:      shared.TombstoneMemberDeleted,
+					Mode:        "delete_playlist",
+					WouldDelete: true,
+				}, nil
+			}
+			alreadyGone, err := dp.DeletePlaylist(ctx, memberID)
+			if err != nil {
+				return DeleteMemberResult{}, err
+			}
+			return DeleteMemberResult{
+				Status:      shared.TombstoneMemberDeleted,
+				Mode:        "delete_playlist",
+				AlreadyGone: alreadyGone,
+			}, nil
+		},
+		RestoreOnHub: func(ctx context.Context, hub, sourceID, entityKey, _, subject, fromService string, snapshot json.RawMessage) ([]ItemStamp, error) {
+			dst, err := OpFor[PlaylistItemWriteProvider](h, hub, "restore hub")
+			if err != nil {
+				return nil, err
+			}
+			if fromService != "" {
+				plID := resolvePlaylistIDFromKey("", entityKey, fromService)
+				if src, err := OpFor[PlaylistProvider](h, fromService, "restore source"); err == nil {
+					if all, _, lerr := src.ListUserPlaylists(ctx); lerr == nil {
+						for _, pl := range all {
+							if plID != "" && playlistSourceID(pl, fromService) == plID {
+								plID = playlistSourceID(pl, fromService)
+								subject = pl.Name
+								break
+							}
+							if subject != "" && NormalizeIdentityKey(pl.Name) == NormalizeIdentityKey(subject) {
+								plID = playlistSourceID(pl, fromService)
+								subject = pl.Name
+								break
+							}
+						}
+					}
+				}
+				if plID == "" {
+					plID = sourceID
+				}
+				tracks, err := playlistTracksFor(ctx, h, fromService, plID, "restore source")
+				if err != nil {
+					return nil, err
+				}
+				if subject == "" {
+					subject = "Restored playlist"
+				}
+				res, err := dst.PlacePlaylistItems(ctx, "", subject, stripTrackRefs(tracks))
+				if err != nil {
+					return nil, err
+				}
+				return []ItemStamp{{
+					EntityName: CollectionEntityKey("playlists", hub, res.PlaylistID),
+					Service:    hub,
+					ExternalID: res.PlaylistID,
+					Name:       subject,
+				}}, nil
+			}
+			if len(snapshot) > 0 {
+				var snap playlistDeleteSnapshot
+				if err := json.Unmarshal(snapshot, &snap); err == nil && snap.Name != "" {
+					res, err := dst.PlacePlaylistItems(ctx, "", snap.Name, stripTrackRefs(snap.Tracks))
+					if err != nil {
+						return nil, err
+					}
+					return []ItemStamp{{
+						EntityName: CollectionEntityKey("playlists", hub, res.PlaylistID),
+						Service:    hub,
+						ExternalID: res.PlaylistID,
+						Name:       snap.Name,
+					}}, nil
+				}
+			}
+			// Check if the playlist is already back on hub.
+			if src, err := OpFor[PlaylistProvider](h, hub, "restore check"); err == nil {
+				if all, _, lerr := src.ListUserPlaylists(ctx); lerr == nil {
+					for _, pl := range all {
+						id := playlistSourceID(pl, hub)
+						if (sourceID != "" && id == sourceID) || (subject != "" && NormalizeIdentityKey(pl.Name) == NormalizeIdentityKey(subject)) {
+							return []ItemStamp{{
+								EntityName: CollectionEntityKey("playlists", hub, id),
+								Service:    hub,
+								ExternalID: id,
+								Name:       pl.Name,
+							}}, nil
+						}
+					}
+				}
+			}
+			return nil, fmt.Errorf("no playlist snapshot or surviving copy available to restore")
+		},
+	}
+}
+
+func resolvePlaylistIDFromKey(sourceID, entityKey, service string) string {
+	if sourceID != "" {
+		return strings.TrimSpace(sourceID)
+	}
+	prefix := "playlists:" + service + ":"
+	if strings.HasPrefix(entityKey, prefix) {
+		return strings.TrimPrefix(entityKey, prefix)
+	}
+	return ""
+}
+
+func stripTrackRefs(tracks []Track) []Track {
+	out := make([]Track, len(tracks))
+	for i, t := range tracks {
+		t.Sources = nil
+		out[i] = t
+	}
+	return out
 }
 
 // playlistSourceID is a playlist's service-local id on the canonical home.

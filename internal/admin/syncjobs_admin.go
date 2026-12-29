@@ -38,6 +38,8 @@ type SyncStatus struct {
 	// Paused lists active pause scopes ("global" and/or service ids).
 	Paused []string           `json:"paused,omitempty"`
 	Jobs   []syncjobs.SyncJob `json:"jobs"`
+	// TombstoneCount is the number of active sync tombstones (issue #369).
+	TombstoneCount int `json:"tombstone_count,omitempty"`
 }
 
 // SyncPauseRequest is the body for POST /v1/admin/sync/pause|resume.
@@ -100,6 +102,9 @@ func (h *Handlers) writeSyncStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.SyncRunners != nil {
 		status.Kinds = h.SyncRunners.Kinds()
+	}
+	if h.SyncTombstones != nil && h.SyncTombstones.Enabled() {
+		status.TombstoneCount = h.SyncTombstones.ActiveCount()
 	}
 	shared.WriteJSON(w, status)
 }

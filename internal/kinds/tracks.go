@@ -2,7 +2,10 @@ package kinds
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/fudomunro/aegis/internal/shared"
 )
@@ -152,7 +155,227 @@ func tracksConvergePlan(h Host) *ConvergePlan {
 				})
 			return count, adopt, nil
 		},
+		DeleteOps: tracksDeleteOps(h),
 	}
+}
+
+type trackDeleteSnapshot struct {
+	Track Track `json:"track"`
+}
+
+func tracksDeleteOps(h Host) *DeleteOps {
+	return &DeleteOps{
+		Semantics: DeleteSemantics{
+			Supported:       true,
+			Mode:            shared.TombstoneDeleteModeUnsave,
+			SupportedModes:  []string{shared.TombstoneDeleteModeUnsave},
+			ItemLevelOnly:   true,
+			DivergenceGuard: true,
+			Note:            "Unlikes only the previously synced track on replicas that support unlike; member-only likes are never touched.",
+		},
+		ListHubKeys: func(ctx context.Context, hub string) (map[string]bool, bool, error) {
+			tracks, err := likedTracksFor(ctx, h, hub, "delete detect")
+			if err != nil {
+				return nil, false, err
+			}
+			keys := make(map[string]bool, len(tracks)*3)
+			for _, t := range tracks {
+				if k, _ := TrackMatchKey(t); k != "" {
+					keys[ItemEntityKey("tracks", k)] = true
+					keys[ItemEntityKey("tracks", "isrc:"+TrackEntityID(t))] = TrackEntityID(t) != ""
+				}
+				if id := TrackEntityID(t); id != "" {
+					keys[ItemEntityKey("tracks", id)] = true
+				}
+				if name := strings.TrimSpace(t.Name); name != "" {
+					keys[ItemEntityKey("tracks", name)] = true
+				}
+			}
+			return keys, false, nil
+		},
+		CaptureSnapshot: func(ctx context.Context, service, sourceID, entityKey, itemKey string) (json.RawMessage, string, error) {
+			tracks, err := likedTracksFor(ctx, h, service, "delete snapshot")
+			if err != nil {
+				return nil, "", err
+			}
+			t, found := matchTrackForDelete(tracks, service, sourceID, entityKey, itemKey, "")
+			if !found {
+				return nil, "", nil
+			}
+			snap, err := json.Marshal(trackDeleteSnapshot{Track: t})
+			if err != nil {
+				return nil, "", err
+			}
+			return snap, t.Name, nil
+		},
+		FindSurvivingSource: func(ctx context.Context, member, sourceID, entityKey, itemKey, subject string) (bool, error) {
+			tracks, err := likedTracksFor(ctx, h, member, "restore source")
+			if err != nil {
+				return false, err
+			}
+			_, found := matchTrackForDelete(tracks, member, sourceID, entityKey, itemKey, subject)
+			return found, nil
+		},
+		DeleteOnHub: func(ctx context.Context, hub, sourceID, entityKey, itemKey, _, _ string, snapshot json.RawMessage) (bool, error) {
+			dp, err := OpFor[LikedTrackDeleteProvider](h, hub, "unlike hub")
+			if err != nil {
+				return false, err
+			}
+			var target Track
+			found := false
+			if tracks, lerr := likedTracksFor(ctx, h, hub, "unlike hub read"); lerr == nil {
+				target, found = matchTrackForDelete(tracks, hub, sourceID, entityKey, itemKey, "")
+				if !found && strings.TrimSpace(sourceID) == "" && len(snapshot) == 0 {
+					return true, nil
+				}
+			}
+			if !found && len(snapshot) > 0 {
+				var snap trackDeleteSnapshot
+				if json.Unmarshal(snapshot, &snap) == nil && snap.Track.Name != "" {
+					target = snap.Track
+					found = true
+				}
+			}
+			if !found && sourceID != "" {
+				target = Track{Name: sourceID, Sources: []TrackSource{{Service: hub, ID: sourceID}}}
+				found = true
+			}
+			if !found {
+				return true, nil
+			}
+			res, err := dp.UnlikeTracks(ctx, []Track{target})
+			if err != nil {
+				return false, err
+			}
+			return res.AlreadyGone > 0 && res.Removed == 0, nil
+		},
+		DeleteOnMember: func(ctx context.Context, input DeleteMemberInput) (DeleteMemberResult, error) {
+			dp, err := OpFor[LikedTrackDeleteProvider](h, input.Member, "unlike target")
+			if err != nil {
+				return DeleteMemberResult{
+					Status:        shared.TombstoneMemberSkipped,
+					Mode:          "unlike_track",
+					SkippedReason: "unlike on replicas is not supported by this member",
+				}, nil
+			}
+			tracks, lerr := likedTracksFor(ctx, h, input.Member, "unlike member check")
+			if lerr != nil {
+				return DeleteMemberResult{}, lerr
+			}
+			target, found := matchTrackForDelete(tracks, input.Member, input.ExternalID, input.EntityKey, input.ItemKey, input.Subject)
+			if !found {
+				return DeleteMemberResult{
+					Status:      shared.TombstoneMemberUnsaved,
+					Mode:        "unlike_track",
+					AlreadyGone: true,
+				}, nil
+			}
+			if input.DryRun {
+				return DeleteMemberResult{
+					Status:      shared.TombstoneMemberUnsaved,
+					Mode:        "unlike_track",
+					WouldDelete: true,
+				}, nil
+			}
+			res, err := dp.UnlikeTracks(ctx, []Track{target})
+			if err != nil {
+				return DeleteMemberResult{}, err
+			}
+			return DeleteMemberResult{
+				Status:      shared.TombstoneMemberUnsaved,
+				Mode:        "unlike_track",
+				AlreadyGone: res.AlreadyGone > 0 && res.Removed == 0,
+			}, nil
+		},
+		RestoreOnHub: func(ctx context.Context, hub, sourceID, entityKey, itemKey, subject, fromService string, snapshot json.RawMessage) ([]ItemStamp, error) {
+			dst, err := OpFor[LikedTrackWriteProvider](h, hub, "restore hub")
+			if err != nil {
+				return nil, err
+			}
+			var target Track
+			found := false
+			if fromService != "" {
+				tracks, lerr := likedTracksFor(ctx, h, fromService, "restore source")
+				if lerr != nil {
+					return nil, lerr
+				}
+				target, found = matchTrackForDelete(tracks, fromService, sourceID, entityKey, itemKey, subject)
+				if !found {
+					return nil, fmt.Errorf("liked track not found on %s", fromService)
+				}
+			} else if len(snapshot) > 0 {
+				var snap trackDeleteSnapshot
+				if err := json.Unmarshal(snapshot, &snap); err == nil && snap.Track.Name != "" {
+					target = snap.Track
+					found = true
+				}
+			}
+			if !found {
+				if tracks, lerr := likedTracksFor(ctx, h, hub, "restore check"); lerr == nil {
+					if t, ok := matchTrackForDelete(tracks, hub, sourceID, entityKey, itemKey, subject); ok {
+						stampName := TrackIdentityKey(t)
+						if k, _ := TrackMatchKey(t); k != "" {
+							stampName = k
+						}
+						return []ItemStamp{{
+							EntityName: stampName,
+							Service:    hub,
+							ExternalID: sourceID,
+							Name:       t.Name,
+						}}, nil
+					}
+				}
+				return nil, fmt.Errorf("no track snapshot or surviving copy available to restore")
+			}
+			target.Sources = nil
+			res, err := dst.SaveLikedTracks(ctx, []Track{target})
+			if err != nil {
+				return nil, err
+			}
+			var stamps []ItemStamp
+			for _, rec := range res.Placed {
+				stamps = append(stamps, ItemStamp{
+					EntityName: rec.StampName(),
+					Service:    hub,
+					ExternalID: rec.ExternalID,
+					Name:       rec.Name,
+					ETag:       rec.ETag,
+				})
+			}
+			return stamps, nil
+		},
+	}
+}
+
+func matchTrackForDelete(tracks []Track, service, sourceID, entityKey, itemKey, subject string) (Track, bool) {
+	wantKey := itemKey
+	if wantKey == "" {
+		wantKey = itemKeyFromEntityKey(entityKey, "tracks")
+	}
+	for _, t := range tracks {
+		if sourceID != "" && trackRefID(t, service) == sourceID {
+			return t, true
+		}
+		if entityKey != "" {
+			if k, _ := TrackMatchKey(t); k != "" && (ItemEntityKey("tracks", k) == entityKey || "tracks:"+k == entityKey) {
+				return t, true
+			}
+			if TrackEntityID(t) != "" && (ItemEntityKey("tracks", "isrc:"+TrackEntityID(t)) == entityKey ||
+				ItemEntityKey("tracks", TrackEntityID(t)) == entityKey) {
+				return t, true
+			}
+			if ItemEntityKey("tracks", t.Name) == entityKey || ItemEntityKey("tracks", TrackIdentityKey(t)) == entityKey {
+				return t, true
+			}
+		}
+		if wantKey != "" && (t.Name == wantKey || TrackIdentityKey(t) == wantKey || TrackEntityID(t) == wantKey) {
+			return t, true
+		}
+		if subject != "" && NormalizeIdentityKey(t.Name) == NormalizeIdentityKey(subject) {
+			return t, true
+		}
+	}
+	return Track{}, false
 }
 
 // trackFilterHeld drops the tracks a member state already holds (the

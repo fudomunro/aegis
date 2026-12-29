@@ -46,6 +46,7 @@ type fixtureHost struct {
 	connectors          map[string]connectors.ServiceConnector
 	mailIngests         map[string]connectors.MailIngest
 	syncGroups          map[string]fixtureSyncGroup
+	syncDeletePolicies  map[string][2]string // kind -> [policy, mode]
 	invalidatedKinds    []string
 	invalidatedServices []string
 	syncAudits          []fixtureSyncAudit
@@ -184,6 +185,20 @@ func (h *fixtureHost) ServiceBlocked(serviceID string) bool {
 func (h *fixtureHost) SyncGroup(kind string) (string, []string) {
 	g := h.syncGroups[kind]
 	return g.hub, append([]string(nil), g.members...)
+}
+
+// SyncDeletePolicy resolves the fixture's delete policy/mode for kind (issue #369).
+func (h *fixtureHost) SyncDeletePolicy(kind string) (string, string) {
+	if h.syncDeletePolicies != nil {
+		if pm, ok := h.syncDeletePolicies[kind]; ok {
+			p := pm[0]
+			if p == "" {
+				p = shared.SyncDeletePolicyManual
+			}
+			return p, pm[1]
+		}
+	}
+	return shared.SyncDeletePolicyManual, ""
 }
 
 func (h *fixtureHost) InvalidateLibraryKind(kind string) {

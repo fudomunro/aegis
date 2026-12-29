@@ -338,8 +338,8 @@ func (w *SyncWorker) loop(ctx context.Context, slot int) {
 const syncHousekeepInterval = 30 * time.Second
 
 // housekeep reclaims leases a wedged step never gave back, drops finished
-// jobs past retention, prunes expired sync operations, and feeds the queue
-// from due schedules.
+// jobs past retention, prunes expired sync operations, expires and prunes
+// sync tombstones, and feeds the queue from due schedules.
 func (w *SyncWorker) housekeep() {
 	now := w.now()
 	if w.store != nil && w.store.Enabled() {
@@ -351,6 +351,16 @@ func (w *SyncWorker) housekeep() {
 		}
 		if n, err := w.store.PruneOperations(w.store.OperationRetention()); err == nil && n > 0 {
 			w.logger.Info("pruned expired sync operations", "count", n)
+		}
+		if w.store.DB() != nil {
+			if ts, err := OpenTombstoneStore(w.store.DB(), w.store.Path()); err == nil && ts.Enabled() {
+				if n, err := ts.ExpireDue(now); err == nil && n > 0 {
+					w.logger.Info("expired sync tombstones past recovery window", "count", n)
+				}
+				if n, err := ts.Prune(w.store.TombstoneRetention()); err == nil && n > 0 {
+					w.logger.Info("pruned resolved sync tombstones", "count", n)
+				}
+			}
 		}
 	}
 	w.enqueueDueSchedules(now)
