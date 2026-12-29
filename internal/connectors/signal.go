@@ -160,8 +160,48 @@ func (r SignalImportResult) Summary() string {
 		r.ContactsStored, r.MessagesStored, r.ContactsSkipped+r.MessagesSkipped, r.Errors)
 }
 
+// OperationReports reports bounded per-kind import counters for the sync
+// operation log.
+func (r SignalImportResult) OperationReports() []ImportOperationReport {
+	hasContacts := r.ContactsScanned > 0 || r.ContactsStored > 0 || r.ContactsSkipped > 0
+	hasMessages := r.MessagesScanned > 0 || r.MessagesStored > 0 || r.MessagesSkipped > 0
+	var reports []ImportOperationReport
+	if hasContacts || !hasMessages {
+		reports = append(reports, ImportOperationReport{
+			Kind:     "contacts",
+			Examined: r.ContactsScanned,
+			Stored:   r.ContactsStored,
+			Skipped:  r.ContactsSkipped,
+			Failed:   r.Errors,
+			Partial:  r.Errors > 0 && (r.ContactsStored > 0 || r.MessagesStored > 0),
+			Done:     r.Done,
+			Summary:  fmt.Sprintf("%d contacts stored, %d skipped, %d errors", r.ContactsStored, r.ContactsSkipped, r.Errors),
+			Error:    r.Error,
+		})
+	}
+	if hasMessages {
+		msgErrors := 0
+		if !hasContacts {
+			msgErrors = r.Errors
+		}
+		reports = append(reports, ImportOperationReport{
+			Kind:     "messages",
+			Examined: r.MessagesScanned,
+			Stored:   r.MessagesStored,
+			Skipped:  r.MessagesSkipped,
+			Failed:   msgErrors,
+			Partial:  r.Errors > 0 && (r.ContactsStored > 0 || r.MessagesStored > 0),
+			Done:     r.Done,
+			Summary:  fmt.Sprintf("%d messages stored, %d skipped, %d errors", r.MessagesStored, r.MessagesSkipped, msgErrors),
+			Error:    r.Error,
+		})
+	}
+	return reports
+}
+
 var _ ImportStore = (*SignalStore)(nil)
 var _ ImportOutcome = SignalImportResult{}
+var _ ImportOperationReporter = SignalImportResult{}
 
 // OpenSignalStore opens (or creates) the local Signal SQLite store.
 // An empty path returns nil (disabled).

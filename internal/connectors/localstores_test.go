@@ -168,3 +168,48 @@ func TestLocalImportStoreFlagNamesRegister(t *testing.T) {
 		}
 	}
 }
+
+func TestImportOperationReports(t *testing.T) {
+	q := QuickenImportResult{Scanned: 10, Stored: 8, Skipped: 2, Errors: 1, Done: true}
+	qRep := q.OperationReports()
+	if len(qRep) != 1 || qRep[0].Kind != "transactions" || qRep[0].Examined != 10 || qRep[0].Stored != 8 || qRep[0].Skipped != 2 || qRep[0].Failed != 1 || !qRep[0].Partial {
+		t.Fatalf("Quicken OperationReports = %+v", qRep)
+	}
+
+	tl := TimelineImportResult{Scanned: 5, Stored: 5, Done: true}
+	tlRep := tl.OperationReports()
+	if len(tlRep) != 1 || tlRep[0].Kind != "places" || tlRep[0].Stored != 5 || tlRep[0].Partial {
+		t.Fatalf("Timeline OperationReports = %+v", tlRep)
+	}
+
+	li := LinkedInImportResult{Scanned: 4, Stored: 3, Skipped: 1, Done: true}
+	liRep := li.OperationReports()
+	if len(liRep) != 1 || liRep[0].Kind != "contacts" || liRep[0].Stored != 3 {
+		t.Fatalf("LinkedIn OperationReports = %+v", liRep)
+	}
+
+	// Signal with both contacts and messages emits two reports.
+	sigBoth := SignalImportResult{
+		ContactsScanned: 3, ContactsStored: 2, ContactsSkipped: 1,
+		MessagesScanned: 7, MessagesStored: 6, MessagesSkipped: 1,
+		Done: true,
+	}
+	sigBothRep := sigBoth.OperationReports()
+	if len(sigBothRep) != 2 || sigBothRep[0].Kind != "contacts" || sigBothRep[1].Kind != "messages" {
+		t.Fatalf("Signal both OperationReports = %+v", sigBothRep)
+	}
+
+	// Signal messages-only emits one messages report.
+	sigMsg := SignalImportResult{MessagesScanned: 2, MessagesStored: 2, Done: true}
+	sigMsgRep := sigMsg.OperationReports()
+	if len(sigMsgRep) != 1 || sigMsgRep[0].Kind != "messages" {
+		t.Fatalf("Signal messages-only OperationReports = %+v", sigMsgRep)
+	}
+
+	// Signal empty run still emits one report so the import is visible.
+	sigEmpty := SignalImportResult{Done: true}
+	sigEmptyRep := sigEmpty.OperationReports()
+	if len(sigEmptyRep) != 1 || sigEmptyRep[0].Kind != "contacts" || sigEmptyRep[0].Examined != 0 {
+		t.Fatalf("Signal empty OperationReports = %+v", sigEmptyRep)
+	}
+}

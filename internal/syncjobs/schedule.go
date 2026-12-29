@@ -136,6 +136,9 @@ func (s *ScheduleStore) Upsert(sc SyncSchedule) (SyncSchedule, error) {
 	if sc.Kind == "" || sc.JobType == "" {
 		return sc, fmt.Errorf("sync schedule requires kind and job_type")
 	}
+	if sc.JobType == SyncJobTypeHygieneApply {
+		return sc, fmt.Errorf("%w: hygiene apply cannot be scheduled", ErrSyncApprovalRequired)
+	}
 	if sc.EverySeconds <= 0 {
 		sc.EverySeconds = 86400
 	}

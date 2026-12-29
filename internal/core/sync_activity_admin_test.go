@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/fudomunro/aegis/internal/admin"
+	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/shared"
 	"github.com/fudomunro/aegis/internal/syncjobs"
 )
@@ -109,4 +111,80 @@ func TestAdminSyncActivity_AuthAndListenerIsolation(t *testing.T) {
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("published API GET /sync = %d, want 404", w.Code)
 	}
+}
+
+func TestLocalImportAdmin_RecordsSyncOperation(t *testing.T) {
+	srv := adminSplitServer(t)
+	dbPath := filepath.Join(t.TempDir(), "sync.db")
+	jobStore, err := syncjobs.OpenJobStore(nil, dbPath)
+	if err != nil {
+		t.Fatalf("OpenJobStore: %v", err)
+	}
+	t.Cleanup(func() { _ = jobStore.Close() })
+	srv.syncJobs = jobStore
+	srv.syncRunners = syncjobs.NewRunnerRegistry()
+
+	qdb := filepath.Join(t.TempDir(), "quicken.db")
+	qstore, err := connectors.OpenQuickenStore(qdb)
+	if err != nil {
+		t.Fatalf("OpenQuickenStore: %v", err)
+	}
+	t.Cleanup(func() { _ = qstore.Close() })
+	srv.localStores = map[string]connectors.ImportStore{"quicken": qstore}
+
+	qifPath := filepath.Join(t.TempDir(), "sample.qif")
+	qifData := "!Type:Bank\nD01/15/2026\nT-12.34\nPCoffee Shop\n^\n"
+	if err := os.WriteFile(qifPath, []byte(qifData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	registerAdminRoutes(mux, srv)
+
+	body := `{"path":` + strconvQuote(qifPath) + `}`
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, adminRequest(http.MethodPost, "/v1/admin/quicken/import", "admin-key", body))
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /v1/admin/quicken/import = %d body=%s", w.Code, w.Body.String())
+	}
+
+	ops, err := jobStore.ListOperations(syncjobs.SyncOperationFilter{JobTypes: []string{syncjobs.SyncJobTypeLocalImport}})
+	if err != nil {
+		t.Fatalf("ListOperations: %v", err)
+	}
+	if ops.Total != 1 {
+		t.Fatalf("local_import ops total = %d, want 1 (%+v)", ops.Total, ops.Operations)
+	}
+	got := ops.Operations[0]
+	if got.Service != "quicken" || got.Kind != "transactions" || got.Effect != shared.SyncEffectRead || got.Trigger != shared.SyncTriggerManual || got.Counts.Extra["stored"] != 1 {
+		t.Fatalf("unexpected local_import op: %+v", got)
+	}
+
+	// Verify facets returned by /v1/admin/sync/operations include local_import.
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, adminRequest(http.MethodGet, "/v1/admin/sync/operations?job_type=local_import", "admin-key", ""))
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /v1/admin/sync/operations = %d", w.Code)
+	}
+	var resp admin.SyncOperationsResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode operations: %v", err)
+	}
+	if resp.Total != 1 {
+		t.Fatalf("operations response total = %d, want 1", resp.Total)
+	}
+	foundFacet := false
+	for _, jt := range resp.Facets.JobTypes {
+		if jt.ID == syncjobs.SyncJobTypeLocalImport && jt.Label == "Local import" {
+			foundFacet = true
+		}
+	}
+	if !foundFacet {
+		t.Fatalf("expected local_import facet in %+v", resp.Facets.JobTypes)
+	}
+}
+
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
 }

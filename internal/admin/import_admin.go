@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/shared"
@@ -151,7 +152,39 @@ func (h *Handlers) runAdminImportStore(w http.ResponseWriter, r *http.Request, s
 		shared.WriteJSONError(w, http.StatusBadRequest, "path is required — "+admin.PathHint)
 		return
 	}
+	startedAt := time.Now().UTC()
 	res, err := admin.Import(req.Path)
+	finishedAt := time.Now().UTC()
+	if res != nil && h.SyncJobs != nil && h.SyncJobs.Enabled() {
+		var reports []connectors.ImportOperationReport
+		if rep, ok := res.(connectors.ImportOperationReporter); ok {
+			reports = rep.OperationReports()
+		}
+		if len(reports) == 0 {
+			reports = []connectors.ImportOperationReport{{
+				Done:    err == nil && !res.Failed(),
+				Summary: res.Summary(),
+			}}
+		}
+		var opErr error
+		if err != nil {
+			opErr = err
+		}
+		for _, rep := range reports {
+			h.SyncJobs.RecordLocalImportOperation(shared.LocalImportOperationResult{
+				Service:  spec.Spec.Service.ID,
+				Kind:     rep.Kind,
+				Examined: rep.Examined,
+				Stored:   rep.Stored,
+				Skipped:  rep.Skipped,
+				Failed:   rep.Failed,
+				Partial:  rep.Partial,
+				Done:     rep.Done,
+				Summary:  rep.Summary,
+				Error:    rep.Error,
+			}, opErr, startedAt, finishedAt)
+		}
+	}
 	if err != nil {
 		shared.WriteJSONError(w, http.StatusBadRequest, err.Error())
 		return

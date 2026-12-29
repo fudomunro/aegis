@@ -43,6 +43,7 @@ const (
 const (
 	SyncJobTypeIngest         = "ingest"
 	SyncJobTypeImport         = "import_snapshot"
+	SyncJobTypeLocalImport    = "local_import"
 	SyncJobTypeMirror         = "mirror"
 	SyncJobTypeFreshness      = "freshness_check"
 	SyncJobTypeRepair         = "repair"

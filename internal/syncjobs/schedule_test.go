@@ -1,6 +1,7 @@
 package syncjobs
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -209,6 +210,9 @@ func TestScheduleStore_DisabledIsNoop(t *testing.T) {
 	}
 	if _, err := s.Upsert(SyncSchedule{JobType: "x"}); err == nil {
 		t.Fatal("Upsert must require kind")
+	}
+	if _, err := s.Upsert(SyncSchedule{Kind: "transactions", JobType: SyncJobTypeHygieneApply}); !errors.Is(err, ErrSyncApprovalRequired) {
+		t.Fatalf("Upsert(hygiene_apply) = %v, want ErrSyncApprovalRequired", err)
 	}
 	if got := s.Due(time.Now()); got != nil {
 		t.Fatalf("disabled Due = %v", got)

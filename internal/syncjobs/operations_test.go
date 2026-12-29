@@ -2,6 +2,7 @@ package syncjobs
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -743,4 +744,80 @@ func (c *opTestHygieneConn) DryRunHygiene(context.Context, shared.CleanupOpportu
 		Done:    true,
 		Message: "Would update canonical and delete 1 duplicate",
 	}, nil
+}
+
+func TestRecordLocalImportOperation(t *testing.T) {
+	store, err := OpenJobStore(nil, filepath.Join(t.TempDir(), "sync.db"))
+	if err != nil {
+		t.Fatalf("OpenJobStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	if eff := defaultJobTypeEffect(SyncJobTypeLocalImport); eff != shared.SyncEffectRead {
+		t.Fatalf("defaultJobTypeEffect(local_import) = %q, want read", eff)
+	}
+
+	run := &Runners{Jobs: store}
+	t0 := time.Now().UTC().Add(-time.Second)
+	t1 := t0.Add(120 * time.Millisecond)
+
+	run.RecordLocalImportOperation(shared.LocalImportOperationResult{
+		Service:  "local-a",
+		Kind:     "transactions",
+		Examined: 10,
+		Stored:   8,
+		Skipped:  2,
+		Summary:  "8 stored, 2 skipped, 0 errors",
+	}, nil, t0, t1)
+
+	store.RecordLocalImportOperation(shared.LocalImportOperationResult{
+		Service:  "local-a",
+		Kind:     "contacts",
+		Examined: 5,
+		Stored:   3,
+		Skipped:  1,
+		Failed:   1,
+		Partial:  true,
+	}, nil, t0, t1)
+
+	store.RecordLocalImportOperation(shared.LocalImportOperationResult{
+		Service:  "local-b",
+		Kind:     "places",
+		Examined: 0,
+	}, errors.New("file unreadable"), t0, t1)
+
+	store.RecordLocalImportOperation(shared.LocalImportOperationResult{
+		Service: "local-b",
+		Kind:    "places",
+		Failed:  2,
+		Error:   "bad export format",
+	}, nil, t0, t1)
+
+	ops, err := store.ListOperations(SyncOperationFilter{JobTypes: []string{SyncJobTypeLocalImport}})
+	if err != nil {
+		t.Fatalf("ListOperations: %v", err)
+	}
+	if ops.Total != 4 {
+		t.Fatalf("local_import ops total = %d, want 4 (%+v)", ops.Total, ops.Operations)
+	}
+	bySvcKind := map[string]SyncOperation{}
+	for _, op := range ops.Operations {
+		bySvcKind[op.Service+"/"+op.Kind] = op
+		if op.Effect != shared.SyncEffectRead || op.Trigger != shared.SyncTriggerManual {
+			t.Errorf("unexpected op effect/trigger: %+v", op)
+		}
+	}
+	if op := bySvcKind["local-a/transactions"]; op.Outcome != shared.SyncOutcomeSucceeded || op.Counts.Extra["stored"] != 8 || op.Summary != "8 stored, 2 skipped, 0 errors" {
+		t.Errorf("succeeded op = %+v", op)
+	}
+	if op := bySvcKind["local-a/contacts"]; op.Outcome != shared.SyncOutcomePartial || op.Counts.Extra["stored"] != 3 || op.Summary == "" {
+		t.Errorf("partial op = %+v", op)
+	}
+	if op := bySvcKind["local-b/places"]; op.Outcome != shared.SyncOutcomeFailed || op.Error == "" {
+		t.Errorf("failed op = %+v", op)
+	}
+
+	// Disabled store fails open without panicking.
+	var disabled *JobStore
+	disabled.RecordLocalImportOperation(shared.LocalImportOperationResult{Service: "x"}, nil, t0, t1)
 }

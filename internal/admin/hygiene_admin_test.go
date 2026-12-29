@@ -1443,3 +1443,45 @@ func TestHandleAdminHygiene_SupportsCanonicalRenameAndBatchCanonicalNames(t *tes
 		t.Fatalf("worker applied = (%d, %+v)", conn.applyCalled, conn.lastApplied.ActionPayload)
 	}
 }
+
+func TestHandleAdminHygiene_DryRunAuditActionDistinct(t *testing.T) {
+	h, host, applyConn, _ := newHygieneTestHandlers(t)
+	h.Connectors["svc-write"] = &fakeHygieneDryConnector{fakeHygieneConnector: applyConn}
+
+	opp, err := h.Hygiene.UpsertOpportunity(shared.CleanupOpportunity{
+		Service:     "svc-write",
+		Kind:        "records",
+		CheckID:     "dup-payees",
+		Fingerprint: "fp-dry-audit",
+		Summary:     "Merge duplicate",
+		ActionLabel: "Merge duplicate",
+		Items:       []shared.HygieneItemRef{{ID: "a", Label: "A"}, {ID: "b", Label: "B"}},
+		ActionPayload: map[string]any{
+			"keeper_id": "a",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	body, _ := json.Marshal(map[string]any{"revision": opp.Revision, "dry_run": true})
+	w := httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+opp.ID+"/approve", string(body)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("dry-run approve = %d body=%s", w.Code, w.Body.String())
+	}
+	if len(host.audits) == 0 || host.audits[len(host.audits)-1].action != "hygiene.opportunity.dry_run" {
+		t.Fatalf("audits = %+v, want hygiene.opportunity.dry_run", host.audits)
+	}
+
+	// Live approval uses hygiene.opportunity.approve.
+	liveBody, _ := json.Marshal(map[string]any{"revision": opp.Revision, "dry_run": false})
+	w = httptest.NewRecorder()
+	h.HandleAdminHygiene(w, hygieneReq(http.MethodPost, "/v1/admin/hygiene/opportunities/"+opp.ID+"/approve", string(liveBody)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("live approve = %d body=%s", w.Code, w.Body.String())
+	}
+	if host.audits[len(host.audits)-1].action != "hygiene.opportunity.approve" {
+		t.Fatalf("live audit = %+v, want hygiene.opportunity.approve", host.audits[len(host.audits)-1])
+	}
+}

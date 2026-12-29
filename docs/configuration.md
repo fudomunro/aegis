@@ -425,6 +425,7 @@ Job types today:
 |------|--------------|
 | `ingest` | Live cursor paging into the mail archive (Gmail, Microsoft Mail) |
 | `import_snapshot` | Snapshot import of a read-only export (Google Takeout) |
+| `local_import` | Synchronous admin import of a local file export into a local import store |
 | `freshness_check` | Observational copy-freshness pass (see below) |
 | `converge` | Fans a kind's data from its canonical home out to the group's other write-capable members, one member (or one item page) per step. The kinds today: playlists, tracks, albums, artists, contacts, and events |
 | `mirror` | Copies a playlist or liked-tracks list from one service to another, one source page per step |
@@ -580,6 +581,7 @@ Schedules live in the same SQLite file as the job queue and copy ledger.
 | `AEGIS_TOKEN_PASS` | `-token-pass` | Passphrase for token encryption |
 | `AEGIS_DATA_DIR` | `-data-dir` | Data directory for local state (see [Data directory](configuration.md)) |
 | `AEGIS_DEMO` | `-demo` | `1` enables demo mode |
+| `AEGIS_SYNC_OP_RETENTION_DAYS` | `-sync-op-retention-days` | Days of durable sync operation history to retain before pruning (default `30`) |
 | `AEGIS_USER_KINDS_DIR` | | User-defined kind schema-pack directory (default `<data-dir>/user-kinds`) |
 
 ### Data directory
@@ -693,6 +695,7 @@ directory or keep passing the explicit path flags.
 | `-import-linkedin` | | Import a LinkedIn data export (.zip) or Connections.csv file/directory, then exit |
 | `-audit-log` | `<data-dir>/audit_log.db` | Access audit log path; empty disables |
 | `-audit-retention-days` | `30` | Days of audit events to retain before pruning |
+| `-sync-op-retention-days` | `30` | Days of durable sync operation history to retain before pruning (`AEGIS_SYNC_OP_RETENTION_DAYS` when unset) |
 | `-fake-upstream` | | **Dev/test only** — serve an injectable fake provider at `/demo/fake-upstream` and seed placeholder tokens for services pointed at it. Never enable on a real instance |
 | `-seed-sample` | `false` | Write synthetic sample mail + library fixtures under the data directory, then exit |
 | `-seed-sample-count` | `24` | Mail messages to generate with `-seed-sample` |

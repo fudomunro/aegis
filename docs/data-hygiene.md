@@ -228,8 +228,8 @@ long multi-step operations never tie up HTTP request lifetimes:
   explicitly enabled by the user. Scheduled ticks enqueue on the same
   idempotency key `(kind, "hygiene_check", service, check_id)` as manual runs,
   so overlapping ticks never stack duplicate scans. Applying a cleanup
-  opportunity is never scheduled automatically — every apply requires explicit
-  admin approval.
+  opportunity is never scheduled automatically — schedule creation rejects
+  `hygiene_apply` and every apply requires explicit admin approval.
 - **Cache invalidation.** When a real (non-dry-run) `hygiene_apply` succeeds,
   the runner invalidates the affected library kind and service caches
   (`InvalidateLibraryKind(kind)` and `InvalidateService(service)`) so

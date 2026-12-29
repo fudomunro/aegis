@@ -79,6 +79,7 @@ func Run() {
 	auditLogPath := flag.String("audit-log", "", "path to durable access audit log (default: <data-dir>/audit_log.db; empty disables)")
 	fakeUpstream := flag.Bool("fake-upstream", false, "dev/test only: serve an injectable fake provider at /demo/fake-upstream and seed placeholder tokens for services pointed at it (never enable on a real instance)")
 	auditRetentionDays := flag.Int("audit-retention-days", audit.DefaultRetentionDays, "how many days of audit events to retain before pruning")
+	syncOpRetentionDays := flag.Int("sync-op-retention-days", int(syncjobs.DefaultSyncOpRetention/(24*time.Hour)), "how many days of sync operation history to retain before pruning (reads AEGIS_SYNC_OP_RETENTION_DAYS when unset)")
 	importTakeout := flag.String("import-takeout", "", "read-only Google Takeout path (mbox/zip/dir) to sync into the mail archive, then exit")
 	importTakeoutBatch := flag.Int("import-takeout-batch", 20000, "max messages per import-takeout call (repeat runs continue)")
 	seedSample := flag.Bool("seed-sample", false, "write synthetic sample mail + library fixtures under the data directory, then exit")
@@ -217,6 +218,11 @@ func Run() {
 		slog.Error(err.Error())
 		os.Exit(1)
 	}
+	syncOpRetention, err := resolveSyncOpRetention(*syncOpRetentionDays, setFlags["sync-op-retention-days"], os.Getenv("AEGIS_SYNC_OP_RETENTION_DAYS"))
+	if err != nil {
+		slog.Error(err.Error())
+		os.Exit(1)
+	}
 	// Under external access the API listener resolves no ambient identity
 	// (tokens only), so the Serve-header forgery risk that bind validation
 	// guards against does not apply — the public bind is the point. The
@@ -349,7 +355,11 @@ func Run() {
 	}
 	if syncStore != nil {
 		defer syncStore.Close()
-		slog.Info("sync job store ready", "path", paths.SyncJobs, "enabled", syncStore.Enabled())
+		if syncStore.Enabled() {
+			syncStore.SetOperationRetention(syncOpRetention)
+		}
+		slog.Info("sync job store ready", "path", paths.SyncJobs, "enabled", syncStore.Enabled(),
+			"op_retention_days", int(syncOpRetention/(24*time.Hour)))
 	}
 
 	// Recurring sync templates live beside the jobs they feed, so a schedule
@@ -984,4 +994,26 @@ func visitedFlags() map[string]bool {
 	set := make(map[string]bool)
 	flag.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	return set
+}
+
+// resolveSyncOpRetention validates -sync-op-retention-days and falls back to
+// AEGIS_SYNC_OP_RETENTION_DAYS when the flag was not explicitly passed.
+func resolveSyncOpRetention(flagVal int, flagSet bool, envVal string) (time.Duration, error) {
+	if flagSet {
+		if flagVal <= 0 {
+			return 0, fmt.Errorf("-sync-op-retention-days must be a positive integer (got %d)", flagVal)
+		}
+		return time.Duration(flagVal) * 24 * time.Hour, nil
+	}
+	if raw := strings.TrimSpace(envVal); raw != "" {
+		days, err := strconv.Atoi(raw)
+		if err != nil || days <= 0 {
+			return 0, fmt.Errorf("AEGIS_SYNC_OP_RETENTION_DAYS must be a positive integer (got %q)", raw)
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	if flagVal <= 0 {
+		return syncjobs.DefaultSyncOpRetention, nil
+	}
+	return time.Duration(flagVal) * 24 * time.Hour, nil
 }

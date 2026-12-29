@@ -517,6 +517,7 @@ func (h *Handlers) buildSyncOperationFacets() SyncOperationFacets {
 	for _, jt := range []string{
 		syncjobs.SyncJobTypeIngest,
 		syncjobs.SyncJobTypeImport,
+		syncjobs.SyncJobTypeLocalImport,
 		syncjobs.SyncJobTypeMirror,
 		syncjobs.SyncJobTypeConverge,
 		syncjobs.SyncJobTypeRepair,
@@ -564,6 +565,8 @@ func syncJobTypeLabel(jobType string) string {
 		return "Ingest"
 	case syncjobs.SyncJobTypeImport:
 		return "Import snapshot"
+	case syncjobs.SyncJobTypeLocalImport:
+		return "Local import"
 	case syncjobs.SyncJobTypeMirror:
 		return "Mirror"
 	case syncjobs.SyncJobTypeConverge:

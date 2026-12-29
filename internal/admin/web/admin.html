@@ -3884,6 +3884,22 @@
     const bits = [];
     if (p.stored != null) bits.push(p.stored + " stored");
     if (p.listed != null) bits.push(p.listed + " listed");
+    else if (p.checked != null) bits.push(p.checked + " checked");
+    else if (p.examined != null) bits.push(p.examined + " examined");
+    if (p.created) bits.push(p.created + " created");
+    else if (p.copied) bits.push(p.copied + " copied");
+    if (p.updated) bits.push(p.updated + " updated");
+    if (p.deleted) bits.push(p.deleted + " deleted");
+    if (p.merged) bits.push(p.merged + " merged");
+    if (p.renamed) bits.push(p.renamed + " renamed");
+    if (p.opportunities_found != null) bits.push(p.opportunities_found + " found");
+    if (p.would_create || p.would_modify) {
+      const dryBits = [];
+      if (p.would_create) dryBits.push(p.would_create + " to create");
+      if (p.would_modify) dryBits.push(p.would_modify + " to change");
+      if (dryBits.length) bits.push("dry run: " + dryBits.join(", "));
+    }
+    if (p.skipped) bits.push(p.skipped + " skipped");
     if (p.failed) bits.push(p.failed + " failed");
     if (p.truncated) bits.push("truncated");
     return bits.join(" · ");
@@ -7136,6 +7152,7 @@ function selectTab(name, opts) {
     const known = {
       ingest: "Ingest",
       import_snapshot: "Import snapshot",
+      local_import: "Local import",
       mirror: "Mirror",
       converge: "Converge",
       repair: "Repair",
@@ -7592,7 +7609,7 @@ function selectTab(name, opts) {
       const kindLabel = op.kind_label || op.kind || "—";
       const opLabel = op.job_type_label || syncJobTypeLabel(op.job_type);
       const checkHint = op.check_id ? '<div class="meta">' + escapeHTML(op.check_id) + "</div>" : "";
-      const effectHTML = syncEffectBadgeHTML(op.effect, op.dry_run);
+      const effectHTML = syncEffectBadgeHTML(op.effect, false);
       const countsText = syncFormatCounts(op.counts);
       const summaryText = op.summary || "";
       const changedLines = [];
@@ -7866,8 +7883,14 @@ function selectTab(name, opts) {
         api(syncActivityState.liveJobType ? ("/v1/admin/sync?job_type=" + encodeURIComponent(syncActivityState.liveJobType)) : "/v1/admin/sync"),
       ]);
       syncActivityState.lastSummary = sumData || {};
-      applySyncBadge(sumData);
-      renderHomeSyncStrip(sumData);
+      const isUnfiltered24h = (!syncActivityState.window || syncActivityState.window === "24h") &&
+        !syncActivityState.service && !syncActivityState.kind;
+      if (isUnfiltered24h) {
+        applySyncBadge(sumData);
+        renderHomeSyncStrip(sumData);
+      } else if ($("home-sync-strip") && !$("home-sync-strip").innerHTML.trim()) {
+        loadSyncBadgeAndHomeStrip();
+      }
       renderSyncSummaryCards(sumData || {});
       renderSyncBreakdowns(sumData || {});
       renderSyncRecentMutations(sumData || {});
