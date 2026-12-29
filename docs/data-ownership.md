@@ -8,7 +8,7 @@ complementary mark), **#227** (sync job queue; the evidence source),
 **#254** (connector-declared metadata), **#286** (mail ingest seam),
 **#266** (local import stores), **#162** (library source overview).
 Related product rules: fail-open; Aegis does not store media; kind-centric
-surface; no issue numbers in user-facing copy; coverage floor 80%.
+surface; no issue numbers in user-facing copy; coverage floor 85%.
 
 ---
 

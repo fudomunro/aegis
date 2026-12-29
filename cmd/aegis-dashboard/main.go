@@ -37,36 +37,41 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
 )
 
 func main() {
-	args := os.Args[1:]
+	if err := runCLI(context.Background(), os.Args[1:], os.Getenv, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "aegis-dashboard: "+err.Error())
+		os.Exit(1)
+	}
+}
+
+func runCLI(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) error {
 	if len(args) > 0 && args[0] == "scan" {
-		runScan(args[1:])
-		return
+		return runScanCLI(ctx, args[1:], getenv, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "canary" {
-		runCanary(args[1:])
-		return
+		return runCanaryCLI(ctx, args[1:], getenv, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "intake" {
-		runIntake(args[1:])
-		return
+		return runIntakeCLI(ctx, args[1:], getenv, stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "build" {
 		args = args[1:]
 	} else if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		fail("unknown command " + args[0] + " (want build, scan, canary, or intake)")
+		return fmt.Errorf("unknown command %s (want build, scan, canary, or intake)", args[0])
 	}
-	runBuild(args)
+	return runBuildCLI(ctx, args, getenv, stdout, stderr)
 }
 
-func runBuild(args []string) {
-	fs := flag.NewFlagSet("build", flag.ExitOnError)
-	repo := fs.String("repo", os.Getenv("GITHUB_REPOSITORY"), "GitHub repo (owner/name) to scrape for the maintenance record")
+func runBuildCLI(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("build", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	repo := fs.String("repo", getenv("GITHUB_REPOSITORY"), "GitHub repo (owner/name) to scrape for the maintenance record")
 	out := fs.String("out", "site/maintenance", "output directory for the static dashboard")
 	manifest := fs.String("manifest", "", "optional services manifest (JSON) naming the pages to show")
 	bundles := fs.String("bundles", "", "optional directory of captured signal bundles (signals-*.json) to build capture history from")
@@ -74,40 +79,42 @@ func runBuild(args []string) {
 	commit := fs.String("commit", "none", "build commit stamp for record-only builds (captures carry their own stamps)")
 	private := fs.Bool("private", false, "write the private posture (0600/0700) for instance builds under a data directory")
 	allowScrapeFailure := fs.Bool("allow-scrape-failure", false, "build without the maintenance record on a scrape error (notes the gap instead of failing)")
-	fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	if *repo == "" {
-		fail("the -repo flag (or GITHUB_REPOSITORY) is required")
+		return fmt.Errorf("the -repo flag (or GITHUB_REPOSITORY) is required")
 	}
 	var metas []DashboardServiceMeta
 	if *manifest != "" {
 		var err error
 		if metas, err = LoadDashboardServiceMetas(*manifest); err != nil {
-			fail(err.Error())
+			return err
 		}
 	}
 	var series []SignalBundle
 	if *bundles != "" {
 		var err error
 		if series, err = loadSignalBundles(*bundles); err != nil {
-			fail("load signal bundles: " + err.Error())
+			return fmt.Errorf("load signal bundles: %w", err)
 		}
 		// An explicit -bundles with nothing behind it is a wrong path; a
 		// record-only build must drop the flag instead.
 		if len(series) == 0 {
-			fail("no signal bundles in " + *bundles)
+			return fmt.Errorf("no signal bundles in %s", *bundles)
 		}
 	}
 
 	// A scrape failure fails the build by default: the release publishes
 	// evidence, and an empty record must not overwrite a good previous
 	// dashboard. -allow-scrape-failure degrades to a noted gap instead.
-	records, scrapeErr := newGHClient(*repo).ListIssues(context.Background())
+	records, scrapeErr := newGHClient(*repo).ListIssues(ctx)
 	if scrapeErr != nil {
 		if !*allowScrapeFailure {
-			fail("scrape maintenance record: " + scrapeErr.Error())
+			return fmt.Errorf("scrape maintenance record: %w", scrapeErr)
 		}
-		fmt.Fprintln(os.Stderr, "aegis-dashboard: maintenance record unavailable: "+scrapeErr.Error())
+		fmt.Fprintln(stderr, "aegis-dashboard: maintenance record unavailable: "+scrapeErr.Error())
 	}
 
 	data := BuildMaintenanceDashboard(series, metas, records, maturityByService(), time.Now().UTC())
@@ -129,39 +136,39 @@ func runBuild(args []string) {
 	}
 	index, err := WriteMaintenanceDashboard(*out, data, fileMode, dirMode)
 	if err != nil {
-		fail("build dashboard: " + err.Error())
+		return fmt.Errorf("build dashboard: %w", err)
 	}
-	fmt.Println(index)
+	fmt.Fprintln(stdout, index)
+	return nil
 }
 
-// runScan runs the maintenance scanner over captured bundles and prints the
+// runScanCLI runs the maintenance scanner over captured bundles and prints the
 // scan report as JSON. Ticketing needs a repo (the gh CLI); without one the
 // pass scans only, marking ticketable clusters "disabled".
-func runScan(args []string) {
-	fs := flag.NewFlagSet("scan", flag.ExitOnError)
-	repo := fs.String("repo", os.Getenv("GITHUB_REPOSITORY"), "GitHub repo (owner/name) to open tickets in; empty scans without ticketing")
+func runScanCLI(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	repo := fs.String("repo", getenv("GITHUB_REPOSITORY"), "GitHub repo (owner/name) to open tickets in; empty scans without ticketing")
 	bundles := fs.String("bundles", "", "directory of captured signal bundles (signals-*.json) to scan")
-	fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	if *bundles == "" {
-		fail("the -bundles flag is required")
+		return fmt.Errorf("the -bundles flag is required")
 	}
 	var tracker ticketTracker
 	if *repo != "" {
 		tracker = newGHClient(*repo)
 	}
-	report, err := scanBundles(context.Background(), *bundles, tracker)
+	report, err := scanBundles(ctx, *bundles, tracker)
 	if err != nil {
-		fail("scan: " + err.Error())
+		return fmt.Errorf("scan: %w", err)
 	}
 	out, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
-		fail("encode report: " + err.Error())
+		return fmt.Errorf("encode report: %w", err)
 	}
-	fmt.Println(string(out))
-}
-
-func fail(msg string) {
-	fmt.Fprintln(os.Stderr, "aegis-dashboard: "+msg)
-	os.Exit(1)
+	fmt.Fprintln(stdout, string(out))
+	return nil
 }

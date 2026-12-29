@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"time"
 
@@ -230,23 +230,27 @@ func canaryReport(ctx context.Context, checks []CanaryCheck, g *ghClient) *Canar
 	return report
 }
 
-// runCanary exercises the connector against the mock connector and prints
+// runCanaryCLI exercises the connector against the mock connector and prints
 // the report as JSON. With a repo, each failing signature is filed (or
 // refreshed) as a sync-failure ticket; without one the run reports
 // "disabled" and touches nothing.
-func runCanary(args []string) {
-	fs := flag.NewFlagSet("canary", flag.ExitOnError)
-	repo := fs.String("repo", os.Getenv("GITHUB_REPOSITORY"), "GitHub repo (owner/name) to file tickets in; empty exercises without ticketing")
-	fs.Parse(args)
+func runCanaryCLI(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("canary", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	repo := fs.String("repo", getenv("GITHUB_REPOSITORY"), "GitHub repo (owner/name) to file tickets in; empty exercises without ticketing")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	var g *ghClient
 	if *repo != "" {
 		g = newGHClient(*repo)
 	}
-	report := canaryReport(context.Background(), runSyntheticCanary(), g)
+	report := canaryReport(ctx, runSyntheticCanary(), g)
 	out, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
-		fail("encode report: " + err.Error())
+		return fmt.Errorf("encode report: %w", err)
 	}
-	fmt.Println(string(out))
+	fmt.Fprintln(stdout, string(out))
+	return nil
 }

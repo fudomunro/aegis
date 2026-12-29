@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"os"
+	"io"
 	"sort"
 )
 
@@ -104,24 +104,28 @@ func intakeIncomplete(issue ghListIssue, reason string) MaintenanceIntakeIncompl
 	}
 }
 
-// runIntake runs one pickup pass and prints the queue as JSON. A scheduled
+// runIntakeCLI runs one pickup pass and prints the queue as JSON. A scheduled
 // driver consumes the report and starts the fix cycle (docs/sync-maintenance.md
 // phase 3).
-func runIntake(args []string) {
-	fs := flag.NewFlagSet("intake", flag.ExitOnError)
-	repo := fs.String("repo", os.Getenv("GITHUB_REPOSITORY"), "GitHub repo (owner/name) to read tickets from")
-	fs.Parse(args)
+func runIntakeCLI(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("intake", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	repo := fs.String("repo", getenv("GITHUB_REPOSITORY"), "GitHub repo (owner/name) to read tickets from")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	if *repo == "" {
-		fail("the -repo flag (or GITHUB_REPOSITORY) is required")
+		return fmt.Errorf("the -repo flag (or GITHUB_REPOSITORY) is required")
 	}
-	report, err := intakeTickets(context.Background(), newGHClient(*repo))
+	report, err := intakeTickets(ctx, newGHClient(*repo))
 	if err != nil {
-		fail("intake: " + err.Error())
+		return fmt.Errorf("intake: %w", err)
 	}
 	out, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
-		fail("encode report: " + err.Error())
+		return fmt.Errorf("encode report: %w", err)
 	}
-	fmt.Println(string(out))
+	fmt.Fprintln(stdout, string(out))
+	return nil
 }
