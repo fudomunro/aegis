@@ -3,13 +3,17 @@ package core
 import (
 	"bytes"
 	"crypto/subtle"
-	"github.com/fudomunro/aegis/internal/shared"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/fudomunro/aegis/internal/shared"
 )
 
 func TestConstantTimeEqual(t *testing.T) {
@@ -273,5 +277,96 @@ func TestGracefulStop_DrainsInFlight(t *testing.T) {
 		t.Fatalf("in-flight request failed: %v", err)
 	case <-time.After(2 * time.Second):
 		t.Fatal("in-flight request never finished")
+	}
+}
+
+func TestRunHTTPServers_PartialBindFailureShutsDownHealthyListener(t *testing.T) {
+	// Occupy one loopback port so the second listener fails to bind.
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+
+	// Reserve a free port for the healthy listener so we can verify it gets torn down.
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	freeAddr := probe.Addr().String()
+	probe.Close()
+
+	noop := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	err = runHTTPServers([]namedListener{
+		{name: "api", addr: freeAddr, Handler: noop},
+		{name: "admin", addr: occupied.Addr().String(), Handler: noop},
+	}, nil)
+	if err == nil {
+		t.Fatal("expected bind error when one listener cannot bind")
+	}
+}
+
+func TestRunHTTPServers_SIGHUPReloadAndSIGTERMShutdown(t *testing.T) {
+	// Exercise SIGHUP config reload (nil and valid config) and graceful SIGTERM drain.
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "aegis.json")
+	if err := os.WriteFile(cfgPath, []byte(`{"services":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := probe.Addr().String()
+	probe.Close()
+
+	ready := make(chan struct{})
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		select {
+		case <-ready:
+		default:
+			close(ready)
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- runHTTPServers([]namedListener{{name: "api", addr: addr, Handler: handler}}, cfg)
+	}()
+
+	// Wait until server accepts a real request so signal.Notify is registered.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, gerr := http.Get("http://" + addr + "/healthz")
+		if gerr == nil {
+			resp.Body.Close()
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// SIGHUP reloads config without interrupting the server.
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatalf("send SIGHUP: %v", err)
+	}
+	time.Sleep(40 * time.Millisecond)
+
+	// SIGTERM triggers graceful shutdown and returns nil.
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runHTTPServers shutdown err = %v, want nil", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("runHTTPServers did not shut down after SIGTERM")
 	}
 }

@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -113,5 +114,88 @@ func TestStore_CreateRejectsBadIDAndScopes(t *testing.T) {
 	}
 	if _, _, err := store.Create(AppCreateRequest{ID: "ok", Scopes: shared.GrantMap{"events": "write-only-oops"}}); err == nil {
 		t.Fatal("expected unknown level rejected")
+	}
+}
+
+func TestStore_ReloadValidationAndErrorPaths(t *testing.T) {
+	// Empty path rejected.
+	if _, err := NewStore(""); err == nil {
+		t.Fatal("expected empty path error")
+	}
+
+	// Corrupt JSON rejected.
+	dir := t.TempDir()
+	badPath := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(badPath, []byte(`{bad`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewStore(badPath); err == nil {
+		t.Fatal("expected corrupt JSON error")
+	}
+
+	// Missing app ID rejected.
+	missingID := filepath.Join(dir, "missing-id.json")
+	if err := os.WriteFile(missingID, []byte(`{"version":1,"apps":[{"id":"","name":"x"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewStore(missingID); err == nil {
+		t.Fatal("expected missing id error")
+	}
+
+	// Invalid scopes in persisted file rejected.
+	badScopes := filepath.Join(dir, "bad-scopes.json")
+	if err := os.WriteFile(badScopes, []byte(`{"version":1,"apps":[{"id":"a1","scopes":{"tracks":"bogus"}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewStore(badScopes); err == nil {
+		t.Fatal("expected invalid scopes error")
+	}
+
+	// Unreadable path (directory) rejected.
+	if _, err := NewStore(dir); err == nil {
+		t.Fatal("expected unreadable file error")
+	}
+}
+
+func TestStore_CreateUpdateRotateDeleteErrorPaths(t *testing.T) {
+	store := testStore(t)
+	if _, _, err := store.Create(AppCreateRequest{ID: "  "}); err == nil {
+		t.Fatal("expected empty id rejected")
+	}
+	// Nil scopes default to deny-all; blank name defaults to id.
+	view, _ := createTestApp(t, store, "eco", nil)
+	if view.Name != "eco" || view.Scopes[shared.DefaultKey] != shared.AccessNone {
+		t.Fatalf("nil scopes create = %+v", view)
+	}
+	// Duplicate ID rejected.
+	if _, _, err := store.Create(AppCreateRequest{ID: "eco"}); err == nil {
+		t.Fatal("expected duplicate id rejected")
+	}
+	// Update edge errors.
+	emptyName := "  "
+	if _, err := store.Update("eco", AppUpdateRequest{Name: &emptyName}); err == nil {
+		t.Fatal("expected empty name rejected")
+	}
+	badScopeMap := shared.GrantMap{"tracks": "bogus"}
+	if _, err := store.Update("eco", AppUpdateRequest{Scopes: &badScopeMap}); err == nil {
+		t.Fatal("expected bad update scopes rejected")
+	}
+	if _, err := store.Update("missing", AppUpdateRequest{Name: &emptyName}); err == nil {
+		t.Fatal("expected update missing rejected")
+	}
+	// Rotate/Delete missing app rejected.
+	if _, _, err := store.Rotate("missing"); err == nil {
+		t.Fatal("expected rotate missing rejected")
+	}
+	if err := store.Delete("missing"); err == nil {
+		t.Fatal("expected delete missing rejected")
+	}
+	// Re-loading persisted store restores apps and hashes cleanly.
+	reloaded, err := NewStore(store.path)
+	if err != nil {
+		t.Fatalf("reload persisted apps: %v", err)
+	}
+	if len(reloaded.List()) != 1 {
+		t.Fatalf("reloaded list len = %d, want 1", len(reloaded.List()))
 	}
 }
