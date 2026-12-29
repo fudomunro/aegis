@@ -1649,3 +1649,71 @@ func TestHygieneApplyRunner_CanonicalNameOverrideRealAndDryRun(t *testing.T) {
 		t.Fatalf("lastApplied payload = %+v", conn.lastApplied.ActionPayload)
 	}
 }
+
+func TestHygieneApplyRunner_EarlyTerminalErrorsPreserveOperationMetadata(t *testing.T) {
+	env := newHygieneTestEnv(t, nil)
+	env.host.connectors["svc-write"] = &stubHygieneConnector{
+		specs: []shared.HygieneCheckSpec{{
+			ID:       "dup-items",
+			Service:  "svc-write",
+			Kind:     "records",
+			Label:    "Duplicate items",
+			CanApply: false,
+		}},
+	}
+
+	opp, err := env.hyg.UpsertOpportunity(shared.CleanupOpportunity{
+		Service:     "svc-write",
+		Kind:        "records",
+		CheckID:     "dup-items",
+		Fingerprint: "fp-readonly-meta",
+		Summary:     "Duplicate group",
+		ActionLabel: "Remove duplicate",
+		Items:       []shared.HygieneItemRef{{ID: "a", Label: "A"}, {ID: "b", Label: "B"}},
+		ActionPayload: map[string]any{
+			"keeper_id": "a",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Insert an unapproved hygiene_apply job row directly in SQLite (bypassing
+	// Enqueue's approval guard) to verify the worker's early terminal error path
+	// still populates service, check_id, kind, and dry_run on the recorded op.
+	job, err := env.store.Enqueue(SyncEnqueue{
+		Kind:      "records",
+		JobType:   SyncJobTypeHygieneApply,
+		Service:   "svc-write",
+		EntityKey: "opp:" + opp.ID,
+		Trigger:   shared.SyncTriggerSystem,
+		Payload:   map[string]any{"opportunity_id": opp.ID, "revision": opp.Revision, "dry_run": true},
+		approved:  true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reset job to queued with dry_run=true while opp remains pending (unapproved).
+	if _, err := env.store.db.Exec(`UPDATE sync_jobs SET state='queued', payload='{"opportunity_id":"`+opp.ID+`","revision":"`+opp.Revision+`","dry_run":true}' WHERE id=?`, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	env.now = env.now.Add(time.Minute)
+	if !env.worker.RunOnce(context.Background(), "w1") {
+		t.Fatal("expected job to run")
+	}
+	failedJob, err := env.store.GetByID(job.ID)
+	if err != nil || failedJob.State != SyncJobFailed {
+		t.Fatalf("expected failed job, got %+v (err=%v)", failedJob, err)
+	}
+	ops, err := env.store.ListOperations(SyncOperationFilter{JobTypes: []string{SyncJobTypeHygieneApply}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ops.Total != 1 {
+		t.Fatalf("expected 1 recorded op, got %+v", ops)
+	}
+	got := ops.Operations[0]
+	if got.Service != "svc-write" || got.CheckID != "dup-items" || got.Kind != "records" || !got.DryRun {
+		t.Fatalf("early terminal error dropped operation metadata: %+v", got)
+	}
+}

@@ -167,8 +167,24 @@ func (r TimelineImportResult) Summary() string {
 	return importCountsSummary(r.Stored, r.Skipped, r.Errors)
 }
 
+// OperationReports reports bounded import counters for the sync operation log.
+func (r TimelineImportResult) OperationReports() []ImportOperationReport {
+	return []ImportOperationReport{{
+		Kind:     "places",
+		Examined: r.Scanned,
+		Stored:   r.Stored,
+		Skipped:  r.Skipped,
+		Failed:   r.Errors,
+		Partial:  r.Errors > 0 && r.Stored > 0,
+		Done:     r.Done,
+		Summary:  r.Summary(),
+		Error:    r.Error,
+	}}
+}
+
 var _ ImportStore = (*TimelineStore)(nil)
 var _ ImportOutcome = TimelineImportResult{}
+var _ ImportOperationReporter = TimelineImportResult{}
 
 // OpenTimelineStore opens (or creates) the local Timeline SQLite store.
 // An empty path returns nil (disabled).

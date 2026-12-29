@@ -171,8 +171,24 @@ func (r LinkedInImportResult) Summary() string {
 	return importCountsSummary(r.Stored, r.Skipped, r.Errors)
 }
 
+// OperationReports reports bounded import counters for the sync operation log.
+func (r LinkedInImportResult) OperationReports() []ImportOperationReport {
+	return []ImportOperationReport{{
+		Kind:     "contacts",
+		Examined: r.Scanned,
+		Stored:   r.Stored,
+		Skipped:  r.Skipped,
+		Failed:   r.Errors,
+		Partial:  r.Errors > 0 && r.Stored > 0,
+		Done:     r.Done,
+		Summary:  r.Summary(),
+		Error:    r.Error,
+	}}
+}
+
 var _ ImportStore = (*LinkedInStore)(nil)
 var _ ImportOutcome = LinkedInImportResult{}
+var _ ImportOperationReporter = LinkedInImportResult{}
 
 // OpenLinkedInStore opens (or creates) the local LinkedIn SQLite store.
 // An empty path returns nil (disabled).

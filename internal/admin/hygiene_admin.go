@@ -544,10 +544,16 @@ func (h *Handlers) handleHygieneApproveOpportunity(w http.ResponseWriter, r *htt
 		h.SyncWorker.Kick()
 	}
 
-	h.logInfo(r, "admin_hygiene", "cleanup opportunity approved",
+	action := "hygiene.opportunity.approve"
+	logMsg := "cleanup opportunity approved"
+	if req.DryRun {
+		action = "hygiene.opportunity.dry_run"
+		logMsg = "cleanup opportunity dry run queued"
+	}
+	h.logInfo(r, "admin_hygiene", logMsg,
 		"opportunity_id", target.ID, "service", target.Service, "check_id", target.CheckID,
 		"kind", target.Kind, "job_id", job.ID, "dry_run", req.DryRun)
-	h.auditAdminAction(r, target.Service+"/"+target.CheckID, target.Kind, "hygiene.opportunity.approve")
+	h.auditAdminAction(r, target.Service+"/"+target.CheckID, target.Kind, action)
 
 	jobCopy := job
 	shared.WriteJSON(w, HygieneApproveResult{

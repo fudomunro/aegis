@@ -164,8 +164,24 @@ func (r QuickenImportResult) Summary() string {
 	return importCountsSummary(r.Stored, r.Skipped, r.Errors)
 }
 
+// OperationReports reports bounded import counters for the sync operation log.
+func (r QuickenImportResult) OperationReports() []ImportOperationReport {
+	return []ImportOperationReport{{
+		Kind:     "transactions",
+		Examined: r.Scanned,
+		Stored:   r.Stored,
+		Skipped:  r.Skipped,
+		Failed:   r.Errors,
+		Partial:  r.Errors > 0 && r.Stored > 0,
+		Done:     r.Done,
+		Summary:  r.Summary(),
+		Error:    r.Error,
+	}}
+}
+
 var _ ImportStore = (*QuickenStore)(nil)
 var _ ImportOutcome = QuickenImportResult{}
+var _ ImportOperationReporter = QuickenImportResult{}
 
 // quickenSchema installs the imported-transaction table.
 const quickenSchema = `

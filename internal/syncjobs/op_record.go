@@ -25,7 +25,7 @@ type SyncEffectDeclarer interface {
 // job type. Never names any provider or built-in library kind.
 func defaultJobTypeEffect(jobType string) string {
 	switch strings.TrimSpace(jobType) {
-	case SyncJobTypeIngest, SyncJobTypeImport, SyncJobTypeFreshness,
+	case SyncJobTypeIngest, SyncJobTypeImport, SyncJobTypeLocalImport, SyncJobTypeFreshness,
 		SyncJobTypeCanary, SyncJobTypeHygieneCheck, SyncJobTypeConflictReject:
 		return shared.SyncEffectRead
 	case SyncJobTypeMirror, SyncJobTypeRepair, SyncJobTypeConverge, SyncJobTypeConflictAccept:
@@ -500,4 +500,78 @@ func buildJobOperation(job SyncJob, runner SyncRunner, step SyncStep, runErr err
 		FinishedAt:    finishedAt,
 		DurationMS:    durMS,
 	}
+}
+
+// RecordLocalImportOperation appends a durable read-only sync operation record
+// for a synchronous admin local-import-store call (POST /v1/admin/{store}/import).
+// Fail-open when the job store is disabled.
+func (r *Runners) RecordLocalImportOperation(res shared.LocalImportOperationResult, runErr error, startedAt, finishedAt time.Time) {
+	if r == nil || r.Jobs == nil || !r.Jobs.Enabled() {
+		return
+	}
+	r.Jobs.RecordLocalImportOperation(res, runErr, startedAt, finishedAt)
+}
+
+// RecordLocalImportOperation appends a durable read-only sync operation record
+// for a synchronous local-import-store execution (fail-open).
+func (s *JobStore) RecordLocalImportOperation(res shared.LocalImportOperationResult, runErr error, startedAt, finishedAt time.Time) {
+	if s == nil || !s.Enabled() {
+		return
+	}
+	service := strings.TrimSpace(res.Service)
+	kind := strings.TrimSpace(res.Kind)
+	jobType := SyncJobTypeLocalImport
+	outcome := shared.SyncOutcomeSucceeded
+	var errText, errClass string
+	switch {
+	case runErr != nil:
+		outcome = shared.SyncOutcomeFailed
+		errText = runErr.Error()
+		errClass, _ = ClassifyError(runErr, 1, 0)
+	case strings.TrimSpace(res.Error) != "" && res.Stored == 0:
+		outcome = shared.SyncOutcomeFailed
+		errText = strings.TrimSpace(res.Error)
+		errClass = SyncErrorClassTerminal
+	case res.Partial || (res.Failed > 0 && res.Stored > 0):
+		outcome = shared.SyncOutcomePartial
+		if strings.TrimSpace(res.Error) != "" {
+			errText = strings.TrimSpace(res.Error)
+		}
+	case res.Failed > 0 && res.Stored == 0:
+		outcome = shared.SyncOutcomeFailed
+		errText = strings.TrimSpace(res.Error)
+		errClass = SyncErrorClassTerminal
+	}
+	counts := shared.SyncOperationCounts{
+		Examined: res.Examined,
+		Skipped:  res.Skipped,
+		Failed:   res.Failed,
+	}
+	if res.Stored > 0 {
+		counts.Extra = map[string]int{"stored": res.Stored}
+	}
+	summary := strings.TrimSpace(res.Summary)
+	if summary == "" {
+		prog := map[string]any{"stored": res.Stored, "skipped": res.Skipped, "failed": res.Failed}
+		summary = formatOperationSummary(jobType, shared.SyncEffectRead, false, outcome, counts, prog)
+	}
+	var durMS int64
+	if finishedAt.After(startedAt) {
+		durMS = finishedAt.Sub(startedAt).Milliseconds()
+	}
+	_, _ = s.RecordOperation(SyncOperation{
+		Trigger:    shared.SyncTriggerManual,
+		Service:    service,
+		Kind:       kind,
+		JobType:    jobType,
+		Effect:     shared.SyncEffectRead,
+		Outcome:    outcome,
+		Counts:     counts,
+		Summary:    summary,
+		Error:      errText,
+		ErrorClass: errClass,
+		StartedAt:  startedAt,
+		FinishedAt: finishedAt,
+		DurationMS: durMS,
+	})
 }

@@ -549,6 +549,21 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 	if oppKind == "" {
 		oppKind = strings.TrimSpace(job.Kind)
 	}
+	errStep := func() SyncStep {
+		prog := map[string]any{
+			"service":  opp.Service,
+			"check_id": opp.CheckID,
+		}
+		if oppKind != "" {
+			prog["kind"] = oppKind
+		}
+		return SyncStep{
+			TargetService: opp.Service,
+			CheckID:       opp.CheckID,
+			DryRun:        p.DryRun,
+			Progress:      prog,
+		}
+	}
 
 	// Verify the stored opportunity still matches the exact reviewed revision
 	// before touching upstream or changing review state.
@@ -558,7 +573,7 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 			_, _ = hygStore.MarkOpportunityFailed(opp.ID, hygiene.ErrRevisionMismatch.Error())
 			r.auditApplyOutcome(opp, oppKind, false)
 		}
-		return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, hygiene.ErrRevisionMismatch)
+		return errStep(), fmt.Errorf("%w: %w", ErrSyncTerminal, hygiene.ErrRevisionMismatch)
 	}
 
 	if p.DryRun {
@@ -567,11 +582,11 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 			if opp.Status == shared.HygieneStatusApplying {
 				approvedRev, _, _ := hygStore.GetOpportunityApproval(opp.ID)
 				if approvedRev != p.Revision {
-					return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, hygiene.ErrRevisionMismatch)
+					return errStep(), fmt.Errorf("%w: %w", ErrSyncTerminal, hygiene.ErrRevisionMismatch)
 				}
 			}
 		default:
-			return SyncStep{}, fmt.Errorf("%w: cleanup opportunity is %s", ErrSyncTerminal, opp.Status)
+			return errStep(), fmt.Errorf("%w: cleanup opportunity is %s", ErrSyncTerminal, opp.Status)
 		}
 	} else {
 		switch opp.Status {
@@ -580,7 +595,7 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 			if approvedRev != p.Revision {
 				_, _ = hygStore.MarkOpportunityFailed(opp.ID, hygiene.ErrRevisionMismatch.Error())
 				r.auditApplyOutcome(opp, oppKind, false)
-				return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, hygiene.ErrRevisionMismatch)
+				return errStep(), fmt.Errorf("%w: %w", ErrSyncTerminal, hygiene.ErrRevisionMismatch)
 			}
 		case shared.HygieneStatusApplied:
 			// Idempotent success when an approved apply for this exact revision
@@ -609,7 +624,7 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 		default:
 			// Never auto-claim a pending or failed row inside the worker: every
 			// real apply must enter applying through the admin approval flow.
-			return SyncStep{}, fmt.Errorf("%w: cleanup opportunity is not approved (status=%s): %w",
+			return errStep(), fmt.Errorf("%w: cleanup opportunity is not approved (status=%s): %w",
 				ErrSyncTerminal, opp.Status, hygiene.ErrInvalidTransition)
 		}
 	}
@@ -620,7 +635,7 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 			_, _ = hygStore.MarkOpportunityFailed(opp.ID, errText)
 			r.auditApplyOutcome(opp, oppKind, false)
 		}
-		return SyncStep{}, fmt.Errorf("%w: %s", ErrSyncTerminal, errText)
+		return errStep(), fmt.Errorf("%w: %s", ErrSyncTerminal, errText)
 	}
 
 	spec, provider, lookupErr := resolveHygieneCheckConnector(s.Connectors, opp.Service, opp.CheckID)
@@ -629,14 +644,14 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 			_, _ = hygStore.MarkOpportunityFailed(opp.ID, scrubSignalError(lookupErr.Error()))
 			r.auditApplyOutcome(opp, oppKind, false)
 		}
-		return SyncStep{}, lookupErr
+		return errStep(), lookupErr
 	}
 	if !spec.CanApply {
 		if !p.DryRun {
 			_, _ = hygStore.RestoreOpportunityPending(opp.ID)
 			r.auditApplyOutcome(opp, oppKind, false)
 		}
-		return SyncStep{}, fmt.Errorf("%w: %w", ErrSyncTerminal, connectors.ErrHygieneReadOnly)
+		return errStep(), fmt.Errorf("%w: %w", ErrSyncTerminal, connectors.ErrHygieneReadOnly)
 	}
 
 	stepCtx := shared.WithHygieneApplyCursor(ctx, p.Cursor)
@@ -660,12 +675,12 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 		// intact here; explicit durable cancellation restores pending in the
 		// admin cancel handler.
 		if ctx.Err() != nil && errors.Is(ctx.Err(), context.Canceled) {
-			return SyncStep{}, applyErr
+			return errStep(), applyErr
 		}
 		if errors.Is(applyErr, connectors.ErrHygieneReadOnly) {
 			_, _ = hygStore.RestoreOpportunityPending(opp.ID)
 			r.auditApplyOutcome(opp, oppKind, false)
-			return SyncStep{TargetService: opp.Service, CheckID: opp.CheckID}, fmt.Errorf("%w: %w", ErrSyncTerminal, connectors.ErrHygieneReadOnly)
+			return errStep(), fmt.Errorf("%w: %w", ErrSyncTerminal, connectors.ErrHygieneReadOnly)
 		}
 		terminal, retryAfter, wrapped := classifyHygieneError(applyErr)
 		redacted := scrubSignalError(wrapped.Error())
@@ -676,10 +691,12 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 		if terminal || job.Attempts >= maxAttempts {
 			_, _ = hygStore.MarkOpportunityFailed(opp.ID, redacted)
 			r.auditApplyOutcome(opp, oppKind, false)
-			return SyncStep{TargetService: opp.Service, CheckID: opp.CheckID}, redactHygieneSyncError(wrapped, redacted)
+			return errStep(), redactHygieneSyncError(wrapped, redacted)
 		}
 		_, _ = hygStore.RecordOpportunityApplyingError(opp.ID, redacted)
-		return SyncStep{RetryAfter: retryAfter, TargetService: opp.Service, CheckID: opp.CheckID}, redactHygieneSyncError(wrapped, redacted)
+		st := errStep()
+		st.RetryAfter = retryAfter
+		return st, redactHygieneSyncError(wrapped, redacted)
 	}
 
 	defaultEffect := shared.DefaultHygieneEffect(spec)
@@ -791,7 +808,7 @@ func (r *hygieneApplyRunner) Run(ctx context.Context, job SyncJob) (SyncStep, er
 		if cur, exists := hygStore.GetOpportunity(opp.ID); exists && cur.Status == shared.HygieneStatusApplied {
 			opp = cur
 		} else {
-			return SyncStep{}, markErr
+			return errStep(), markErr
 		}
 	}
 

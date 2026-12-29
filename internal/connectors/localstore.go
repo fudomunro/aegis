@@ -117,6 +117,26 @@ type ImportOutcome interface {
 	Summary() string
 }
 
+// ImportOperationReport describes one local-import run in provider- and
+// kind-neutral terms for the durable sync operation log (fail-open).
+type ImportOperationReport struct {
+	Kind     string
+	Examined int
+	Stored   int
+	Skipped  int
+	Failed   int
+	Partial  bool
+	Done     bool
+	Summary  string
+	Error    string
+}
+
+// ImportOperationReporter is optionally implemented by local-import result
+// types to expose bounded counts for the durable sync operation log.
+type ImportOperationReporter interface {
+	OperationReports() []ImportOperationReport
+}
+
 // ImportPanel is the admin.html copy for one local import store (issue
 // #265 pattern: declare, don't render). Plain text; the renderer escapes
 // it and turns `backticks` into code spans. Never HTML or JS — a connector

@@ -5,6 +5,25 @@ issue numbers; this file is where that context lives.
 
 ## Unreleased
 
+### Fixed
+
+- **Sync activity and data hygiene polish (issues #437, #443).** Recorded
+  durable read-only `local_import` sync operations when operators run
+  synchronous local-import-store imports (`POST /v1/admin/{store}/import` for
+  Quicken, Timeline, Signal, and LinkedIn) via a provider-free
+  `ImportOperationReporter` seam in `internal/connectors` and
+  `shared.LocalImportOperationResult`. Added `-sync-op-retention-days` /
+  `AEGIS_SYNC_OP_RETENTION_DAYS` to configure sync operation log retention at
+  startup. Fixed minor admin UI bugs on `/sync` (prevented `7d`/`30d` or
+  filtered views from overwriting the 24h Home strip and nav failure badge,
+  removed duplicate `dry run` badges in the operations table, and expanded
+  live queue progress formatting for converge, mirror, and hygiene jobs).
+  Preserved `service`, `check_id`, `kind`, and `dry_run` metadata on early
+  terminal error steps in `hygieneApplyRunner.Run`, rejected `hygiene_apply`
+  in `ScheduleStore.Upsert`, distinguished dry-run approval audit actions
+  (`hygiene.opportunity.dry_run`) from live approvals (`hygiene.opportunity.approve`),
+  and updated `AGENTS.md` to include Phase 5 contact hygiene files and issue #437.
+
 ### Added
 
 - **Sync activity log and summaries (issue #443).** Added a durable, append-only

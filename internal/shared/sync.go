@@ -235,3 +235,19 @@ func DeriveSyncEffect(declared string, dryRun bool, counts SyncOperationCounts, 
 	}
 	return SyncEffectRead
 }
+
+// LocalImportOperationResult summarizes one synchronous local-import-store run
+// so the admin surface and sync domain can record a durable sync operation
+// without naming any provider or built-in library kind.
+type LocalImportOperationResult struct {
+	Service  string
+	Kind     string
+	Examined int
+	Stored   int
+	Skipped  int
+	Failed   int
+	Partial  bool
+	Done     bool
+	Summary  string
+	Error    string
+}

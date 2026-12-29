@@ -134,7 +134,12 @@ table co-located with `sync_jobs` and `copy_ledger.db` (or `-sync-jobs`). Unlike
 the mutable `sync_jobs` queue — which deduplicates on `idempotency_key`, resets
 progress on re-enqueue, and prunes finished rows after 7 days — each **sync
 operation** survives re-enqueues and 7-day job pruning and is retained for 30
-days by default (configurable on the store, pruned during worker housekeeping).
+days by default (`-sync-op-retention-days` / `AEGIS_SYNC_OP_RETENTION_DAYS`,
+pruned during worker housekeeping). Synchronous local import store runs
+(`POST /v1/admin/{store}/import`) are recorded here as read-only `local_import`
+operations alongside mail ingest, Takeout snapshot imports, mirror/converge
+runs, freshness checks, canaries, conflict resolutions, and hygiene checks and
+applies.
 
 Each record carries structured, provider-neutral, redacted metadata: timestamps
 and `duration_ms`, optional `job_id`, `trigger` (`schedule`, `manual`,
