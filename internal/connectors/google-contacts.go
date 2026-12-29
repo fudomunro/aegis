@@ -330,6 +330,15 @@ func (e *googleHTTPError) Error() string {
 	return fmt.Sprintf("google people %s returned %d", op, e.statusCode)
 }
 
+// RetryAfterDuration returns the upstream Retry-After backoff suggested by
+// Google People (429/rate limit responses), or 0 when none was supplied.
+func (e *googleHTTPError) RetryAfterDuration() time.Duration {
+	if e == nil {
+		return 0
+	}
+	return e.retryAfter
+}
+
 func parseGoogleRetryAfter(h http.Header) time.Duration {
 	if secs, ok := parseRetryAfterSeconds(h); ok {
 		return time.Duration(secs) * time.Second

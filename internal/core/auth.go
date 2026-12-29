@@ -115,6 +115,10 @@ type Server struct {
 	// detected non-hub edits awaiting an accept/reject decision. May be
 	// disabled.
 	syncConflicts *syncjobs.ConflictStore
+	// syncTombstones is the durable sync tombstone store (issue #369):
+	// affirmative hub deletions retained within a recovery window. May be
+	// disabled.
+	syncTombstones *syncjobs.TombstoneStore
 	// hygiene stores data-hygiene check configs and cleanup opportunities
 	// (issue #433). Co-located with sync/copy state when enabled; may be disabled.
 	hygiene *hygiene.Store

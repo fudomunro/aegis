@@ -866,12 +866,14 @@
           <button type="button" class="kind-btn" data-copy-filter="in_sync" aria-pressed="false">In sync</button>
           <button type="button" class="kind-btn" data-copy-filter="stale" aria-pressed="false">Stale</button>
           <button type="button" class="kind-btn" data-copy-filter="missing" aria-pressed="false">Missing</button>
+          <button type="button" class="kind-btn" data-copy-filter="deleted" aria-pressed="false">Deleted</button>
           <button type="button" class="kind-btn" data-copy-filter="unchecked" aria-pressed="false">Unchecked</button>
         </div>
         <button class="btn" id="reload-library" type="button">Reload from services</button>
       </div>
       <div id="library-hygiene-hint" class="hygiene-banner" hidden></div>
       <div id="library-conflicts" class="source-overview" hidden></div>
+      <div id="library-tombstones" class="source-overview" hidden></div>
       <div id="library-sources" class="source-overview" hidden></div>
       <div id="library-meta" class="meta" style="margin-bottom:0.75rem"></div>
       <div id="library-list"><div class="empty">Loading library…</div></div>
@@ -1354,6 +1356,30 @@
               </tr>
             </thead>
             <tbody id="sync-page-queue-body"><tr><td colspan="9" class="muted-num">Loading…</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+
+      <h3 class="section-heading" style="margin-top:1.5rem">Sync tombstones</h3>
+      <div class="help-box">
+        <p>Affirmative deletions recorded on a canonical home are retained for recovery before expiring. Read-only sources are never deleted.</p>
+      </div>
+      <div id="sync-tombstones-panel" class="card" style="padding:0; overflow:hidden">
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>Item</th>
+                <th>Library kind</th>
+                <th>Canonical home</th>
+                <th>Mode</th>
+                <th>Status</th>
+                <th>Members</th>
+                <th>Recovery window</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="sync-tombstones-body"><tr><td colspan="8" class="muted-num">Loading sync tombstones…</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -2334,6 +2360,7 @@
     record: "Edited on the copy",
     missing: "Copy is missing",
     order: "Reordered on the copy",
+    delete: "Deleted on canonical home",
   };
 
   async function loadSyncConflicts() {
@@ -2355,6 +2382,11 @@
         "Reject restores the canonical version on that copy; items that exist only on the copy stay there.</div>" +
         list.map((c) => {
           const label = conflictFieldLabels[c.field] || c.field;
+          const noteLine = c.field === "delete"
+            ? '<div class="conflict-values">Canonical home deleted this item, and this copy changed. Accept deletes this copy anyway; Reject keeps this copy untouched.</div>'
+            : c.field === "missing"
+              ? '<div class="conflict-values">This copy is missing. Accept adopts the deletion onto the canonical home via a tombstone; Reject re-creates this copy from the canonical home.</div>'
+              : "";
           const vals = c.member_value || c.last_value
             ? '<div class="conflict-values">Copy: ' + escapeHtml(c.member_value || "—") +
               " · Canonical: " + escapeHtml(c.last_value || "—") + "</div>"
@@ -2363,7 +2395,7 @@
             '<div class="conflict-row" data-conflict-id="' + escapeHtml(c.id) + '">' +
             '<div class="conflict-main"><strong>' + escapeHtml(c.subject || c.entity_key) + "</strong>" +
             ' <span class="conflict-meta">' + escapeHtml(c.kind) + " · " + escapeHtml(c.service) + " · " + escapeHtml(label) + "</span>" +
-            vals + "</div>" +
+            vals + noteLine + "</div>" +
             '<div class="conflict-actions">' +
             '<button type="button" class="btn" data-conflict-resolve="' + escapeHtml(c.id) + '" data-conflict-action="accept">Accept</button>' +
             '<button type="button" class="btn" data-conflict-resolve="' + escapeHtml(c.id) + '" data-conflict-action="reject">Reject</button>' +
@@ -2382,6 +2414,7 @@
               headers: { "Content-Type": "application/json" },
             });
             await loadSyncConflicts();
+            await loadSyncTombstones();
           } catch (err) {
             btn.disabled = false;
             showGlobalError(err.message || "Failed to resolve conflict");
@@ -2394,6 +2427,260 @@
         return;
       }
       el.hidden = true;
+    }
+  }
+
+  // --- Sync tombstones & delete propagation admin UI ---
+  let tombstoneDeleteSemantics = {};
+  let tombstoneRetentionDays = 30;
+
+  function tombstoneStatusBadge(status) {
+    const s = String(status || "pending");
+    if (s === "propagated" || s === "restored") return '<span class="badge badge-green">' + escapeHtml(s) + "</span>";
+    if (s === "propagating") return '<span class="badge badge-blue">' + escapeHtml(s) + "</span>";
+    if (s === "partial") return '<span class="badge badge-orange">' + escapeHtml(s) + "</span>";
+    if (s === "expired") return '<span class="badge badge-gray">' + escapeHtml(s) + "</span>";
+    return '<span class="badge badge-gray">' + escapeHtml(s) + "</span>";
+  }
+
+  function tombstoneMemberSummary(memberStates) {
+    if (!memberStates) return "";
+    const keys = Object.keys(memberStates);
+    if (!keys.length) return "";
+    return keys.sort().map((svc) => {
+      const m = memberStates[svc] || {};
+      const st = m.status || "pending";
+      let label = st;
+      if ((st === "deleted" || st === "emptied" || st === "unsaved") && m.mode) {
+        label = m.mode;
+      } else if (st === "conflicted" && m.mode) {
+        label = "conflicted (" + m.mode + ")";
+      }
+      return svc + ": " + label;
+    }).join(" · ");
+  }
+
+  function bindTombstoneActions(container, onDone) {
+    if (!container) return;
+    container.querySelectorAll("[data-tombstone-propagate]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-tombstone-propagate");
+        const dryRun = btn.getAttribute("data-tombstone-dryrun") === "true";
+        if (!dryRun && !confirm("Propagate this deletion to unmodified write-capable copies? Any modified copy will raise a conflict instead of being deleted.")) return;
+        btn.disabled = true;
+        try {
+          const res = await api("/v1/admin/sync/tombstones/" + encodeURIComponent(id) + "/propagate", {
+            method: "POST",
+            body: JSON.stringify({ dry_run: dryRun }),
+            headers: { "Content-Type": "application/json" },
+          });
+          if (dryRun) alert((res && res.note) || "Dry-run delete propagation queued.");
+          if (onDone) await onDone();
+        } catch (err) {
+          btn.disabled = false;
+          showGlobalError(err.message || "Failed to propagate tombstone");
+        }
+      });
+    });
+    container.querySelectorAll("[data-tombstone-restore]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-tombstone-restore");
+        const fromSvc = prompt("Restore from saved snapshot (leave blank) or enter a surviving member service ID to re-place from:", "");
+        if (fromSvc === null) return;
+        btn.disabled = true;
+        try {
+          await api("/v1/admin/sync/tombstones/" + encodeURIComponent(id) + "/restore", {
+            method: "POST",
+            body: JSON.stringify({ from_service: fromSvc.trim() }),
+            headers: { "Content-Type": "application/json" },
+          });
+          if (onDone) await onDone();
+        } catch (err) {
+          btn.disabled = false;
+          showGlobalError(err.message || "Failed to restore tombstone");
+        }
+      });
+    });
+    container.querySelectorAll("[data-tombstone-dismiss]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.getAttribute("data-tombstone-dismiss");
+        btn.disabled = true;
+        try {
+          await api("/v1/admin/sync/tombstones/" + encodeURIComponent(id) + "/dismiss", {
+            method: "POST",
+            body: JSON.stringify({}),
+            headers: { "Content-Type": "application/json" },
+          });
+          if (onDone) await onDone();
+        } catch (err) {
+          btn.disabled = false;
+          showGlobalError(err.message || "Failed to dismiss tombstone");
+        }
+      });
+    });
+  }
+
+  async function loadSyncTombstones() {
+    const el = $("library-tombstones");
+    if (!el) return;
+    try {
+      const kind = libraryKind || "";
+      const q = kind ? ("?kind=" + encodeURIComponent(kind) + "&limit=50") : "?limit=50";
+      const res = await api("/v1/admin/sync/tombstones" + q);
+      tombstoneDeleteSemantics = (res && res.delete_semantics) || {};
+      if (res && res.retention_days) tombstoneRetentionDays = res.retention_days;
+      const list = (res && res.tombstones) || [];
+      const sem = tombstoneDeleteSemantics[kind];
+
+      if (!list.length && !sem) {
+        el.hidden = true;
+        el.innerHTML = "";
+        return;
+      }
+      el.hidden = false;
+
+      const createBlock = sem
+        ? '<details class="tombstone-create-box" style="margin-top:0.5rem">' +
+          '<summary class="meta" style="cursor:pointer">Record hub delete / sync tombstone…</summary>' +
+          '<div class="conflict-note" style="margin-top:0.35rem">' + escapeHtml(sem.note || "") +
+          " Retained for " + escapeHtml(String(tombstoneRetentionDays)) + " days for recovery.</div>" +
+          '<div class="tombstone-create-fields" style="display:flex;flex-wrap:wrap;gap:0.4rem;margin-top:0.4rem;align-items:center">' +
+          '<input type="text" id="tombstone-create-subject" placeholder="Item name or entity key" aria-label="Item name or entity key">' +
+          '<input type="text" id="tombstone-create-source-id" placeholder="Hub item ID (optional)" aria-label="Hub item ID">' +
+          '<select id="tombstone-create-mode" aria-label="Delete mode">' +
+          (sem.supported_modes || [sem.mode]).map((m) =>
+            '<option value="' + escapeHtml(m) + '"' + (m === sem.mode ? " selected" : "") + ">" + escapeHtml(m) + "</option>"
+          ).join("") +
+          "</select>" +
+          '<label style="display:inline-flex;align-items:center;gap:0.25rem;font-size:0.85rem">' +
+          '<input type="checkbox" id="tombstone-create-hub" checked> Delete on canonical home</label>' +
+          '<label style="display:inline-flex;align-items:center;gap:0.25rem;font-size:0.85rem">' +
+          '<input type="checkbox" id="tombstone-create-propagate"> Propagate to unmodified copies</label>' +
+          '<button type="button" class="btn" id="tombstone-create-submit">Record delete</button>' +
+          "</div></details>"
+        : "";
+
+      const listHTML = list.length
+        ? list.map((t) => {
+            const members = tombstoneMemberSummary(t.member_states);
+            const canAct = t.status === "pending" || t.status === "partial";
+            const canRestore = t.can_restore !== false && t.status !== "restored" && t.status !== "dismissed" && t.status !== "expired";
+            const expDate = t.expires_at ? String(t.expires_at).slice(0, 10) : "";
+            return (
+              '<div class="conflict-row" data-tombstone-id="' + escapeHtml(t.id) + '">' +
+              '<div class="conflict-main"><strong>' + escapeHtml(t.subject || t.entity_key) + "</strong>" +
+              ' <span class="conflict-meta">' + escapeHtml(t.kind) + " · " + escapeHtml(t.source_service) +
+              " · " + escapeHtml(t.delete_mode) + " · " + tombstoneStatusBadge(t.status) +
+              (expDate ? " · restorable until " + escapeHtml(expDate) : "") + "</span>" +
+              (members ? '<div class="conflict-values">' + escapeHtml(members) + "</div>" : "") +
+              (t.reason ? '<div class="conflict-values">' + escapeHtml(t.reason) + "</div>" : "") +
+              "</div>" +
+              '<div class="conflict-actions">' +
+              (canAct ? '<button type="button" class="btn" data-tombstone-propagate="' + escapeHtml(t.id) + '" data-tombstone-dryrun="false">Propagate deletes</button>' : "") +
+              (canAct ? '<button type="button" class="btn" data-tombstone-propagate="' + escapeHtml(t.id) + '" data-tombstone-dryrun="true">Dry run</button>' : "") +
+              (canRestore ? '<button type="button" class="btn" data-tombstone-restore="' + escapeHtml(t.id) + '">Restore</button>' : "") +
+              (t.status === "pending" ? '<button type="button" class="btn" data-tombstone-dismiss="' + escapeHtml(t.id) + '">Dismiss</button>' : "") +
+              "</div></div>"
+            );
+          }).join("")
+        : '<div class="conflict-note">No sync tombstones for this kind.</div>';
+
+      el.innerHTML =
+        '<div class="source-overview-title">Sync tombstones' + (list.length ? " (" + list.length + ")" : "") + "</div>" +
+        '<div class="conflict-note">Affirmative deletions recorded on the canonical home. Copies deleted on purpose show as deleted rather than missing; read-only sources are never deleted.</div>' +
+        listHTML + createBlock;
+
+      bindTombstoneActions(el, async () => {
+        await loadSyncTombstones();
+        await loadSyncConflicts();
+        if (libraryKind) loadLibrary(libraryKind);
+      });
+
+      const submitBtn = $("tombstone-create-submit");
+      if (submitBtn) {
+        submitBtn.addEventListener("click", async () => {
+          const rawInput = ($("tombstone-create-subject") && $("tombstone-create-subject").value || "").trim();
+          const sourceId = ($("tombstone-create-source-id") && $("tombstone-create-source-id").value || "").trim();
+          const mode = ($("tombstone-create-mode") && $("tombstone-create-mode").value || "").trim();
+          const deleteOnHub = !!($("tombstone-create-hub") && $("tombstone-create-hub").checked);
+          const propagate = !!($("tombstone-create-propagate") && $("tombstone-create-propagate").checked);
+          if (!rawInput && !sourceId) {
+            showGlobalError("Enter an item name, entity key, or hub item ID");
+            return;
+          }
+          const looksLikeEntityKey = rawInput && (rawInput.indexOf(":") > 0 || rawInput.indexOf("liked:") === 0);
+          if (deleteOnHub && !confirm("Delete this item on the canonical home and record a sync tombstone?")) return;
+          submitBtn.disabled = true;
+          try {
+            await api("/v1/admin/sync/tombstones", {
+              method: "POST",
+              body: JSON.stringify({
+                kind: kind,
+                entity_key: looksLikeEntityKey ? rawInput : "",
+                subject: looksLikeEntityKey ? "" : rawInput,
+                source_id: sourceId,
+                delete_mode: mode,
+                delete_on_hub: deleteOnHub,
+                propagate: propagate,
+              }),
+              headers: { "Content-Type": "application/json" },
+            });
+            await loadSyncTombstones();
+            await loadSyncConflicts();
+            if (libraryKind) loadLibrary(libraryKind);
+          } catch (err) {
+            showGlobalError(err.message || "Failed to record sync tombstone");
+          } finally {
+            submitBtn.disabled = false;
+          }
+        });
+      }
+    } catch (err) {
+      if (err && err.status === 401) {
+        showAuthGate(true);
+        return;
+      }
+      el.hidden = true;
+    }
+  }
+
+  async function loadSyncPageTombstones() {
+    const body = $("sync-tombstones-body");
+    if (!body) return;
+    try {
+      const res = await api("/v1/admin/sync/tombstones?limit=25");
+      const list = (res && res.tombstones) || [];
+      if (!list.length) {
+        body.innerHTML = '<tr><td colspan="8" class="muted-num">No sync tombstones recorded.</td></tr>';
+        return;
+      }
+      body.innerHTML = list.map((t) => {
+        const members = tombstoneMemberSummary(t.member_states) || "—";
+        const expDate = t.expires_at ? String(t.expires_at).slice(0, 10) : "—";
+        const canAct = t.status === "pending" || t.status === "partial";
+        const canRestore = t.can_restore !== false && t.status !== "restored" && t.status !== "dismissed" && t.status !== "expired";
+        const actions =
+          (canAct ? '<button type="button" class="btn" data-tombstone-propagate="' + escapeHTML(t.id) + '" data-tombstone-dryrun="false">Propagate</button> ' : "") +
+          (canRestore ? '<button type="button" class="btn" data-tombstone-restore="' + escapeHTML(t.id) + '">Restore</button> ' : "") +
+          (t.status === "pending" ? '<button type="button" class="btn" data-tombstone-dismiss="' + escapeHTML(t.id) + '">Dismiss</button>' : "");
+        return "<tr>" +
+          "<td><strong>" + escapeHTML(t.subject || t.entity_key) + "</strong></td>" +
+          "<td>" + escapeHTML(t.kind) + "</td>" +
+          "<td>" + escapeHTML(t.source_service) + "</td>" +
+          '<td class="muted-num">' + escapeHTML(t.delete_mode) + "</td>" +
+          "<td>" + tombstoneStatusBadge(t.status) + "</td>" +
+          '<td class="muted-num">' + escapeHtml(members) + "</td>" +
+          '<td class="muted-num">' + escapeHTML(expDate) + "</td>" +
+          "<td>" + actions + "</td>" +
+          "</tr>";
+      }).join("");
+      bindTombstoneActions(body, async () => {
+        await loadSyncPageTombstones();
+        await loadSyncConflicts();
+      });
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      body.innerHTML = '<tr><td colspan="8" class="muted-num">Sync tombstones unavailable.</td></tr>';
     }
   }
 
@@ -3044,6 +3331,7 @@
     in_sync: "in sync",
     stale: "stale",
     missing: "missing",
+    deleted: "deleted on purpose",
     unknown: "unchecked",
   };
 
@@ -3064,19 +3352,21 @@
   function copySummaryBadge(sources) {
     const stamped = (sources || []).filter((s) => s && s.copy);
     if (!stamped.length) return "";
-    let stale = 0, missing = 0, unknown = 0, inSync = 0;
+    let stale = 0, missing = 0, deleted = 0, unknown = 0, inSync = 0;
     stamped.forEach((s) => {
       const st = (s.copy && s.copy.sync_status) || "unknown";
       if (st === "stale") stale++;
       else if (st === "missing") missing++;
+      else if (st === "deleted") deleted++;
       else if (st === "in_sync") inSync++;
       else unknown++;
     });
     const parts = [stamped.length + (stamped.length === 1 ? " copy" : " copies")];
     if (stale) parts.push(stale + " stale");
     if (missing) parts.push(missing + " missing");
+    if (deleted) parts.push(deleted + " deleted");
     if (unknown) parts.push(unknown + " unchecked");
-    if (!stale && !missing && !unknown && inSync) parts.push("all in sync");
+    if (!stale && !missing && !deleted && !unknown && inSync) parts.push("all in sync");
     let cls = "badge-green";
     if (missing) cls = "badge-red";
     else if (stale) cls = "badge-orange";
@@ -3098,6 +3388,7 @@
     if (statuses.indexOf("missing") !== -1) return "missing";
     if (statuses.indexOf("stale") !== -1) return "stale";
     if (statuses.indexOf("in_sync") !== -1) return "in_sync";
+    if (statuses.indexOf("deleted") !== -1) return "deleted";
     return "unchecked";
   }
 
@@ -3344,6 +3635,7 @@
     $("library-filter").value = "";
     if (!libraryDataByKind[kind]) loadLibrary(kind);
     else renderLibrary(libraryDataByKind[kind]);
+    loadSyncTombstones();
   }
 
   function sourceBoxClass(st) {
@@ -3893,12 +4185,14 @@
     if (p.merged) bits.push(p.merged + " merged");
     if (p.renamed) bits.push(p.renamed + " renamed");
     if (p.opportunities_found != null) bits.push(p.opportunities_found + " found");
-    if (p.would_create || p.would_modify) {
+    if (p.would_create || p.would_modify || p.would_delete) {
       const dryBits = [];
       if (p.would_create) dryBits.push(p.would_create + " to create");
       if (p.would_modify) dryBits.push(p.would_modify + " to change");
+      if (p.would_delete) dryBits.push(p.would_delete + " to delete");
       if (dryBits.length) bits.push("dry run: " + dryBits.join(", "));
     }
+    if (p.conflicts) bits.push(p.conflicts + " conflicts");
     if (p.skipped) bits.push(p.skipped + " skipped");
     if (p.failed) bits.push(p.failed + " failed");
     if (p.truncated) bits.push("truncated");
@@ -4695,7 +4989,7 @@ function selectTab(name, opts) {
       loadFlow();
     });
   });
-  $("reload-library").addEventListener("click", () => { loadAllLibraryKinds(); loadOwnership(); loadSyncConflicts(); loadHygieneBadge(); });
+  $("reload-library").addEventListener("click", () => { loadAllLibraryKinds(); loadOwnership(); loadSyncConflicts(); loadSyncTombstones(); loadHygieneBadge(); });
   $("reload-cache").addEventListener("click", () => loadCache());
   $("reload-mail-archive").addEventListener("click", () => loadMailArchive());
   $("sync-mail-archive").addEventListener("click", () => runMailArchiveSync({ reset: false }));
@@ -7162,6 +7456,10 @@ function selectTab(name, opts) {
       hygiene_apply: "Hygiene apply",
       conflict_accept: "Conflict accept",
       conflict_reject: "Conflict reject",
+      delete_propagate: "Delete propagation",
+      tombstone_create: "Tombstone recorded",
+      tombstone_restore: "Tombstone restored",
+      tombstone_dismiss: "Tombstone dismissed",
       hygiene: "Hygiene",
     };
     if (known[key]) return known[key];
@@ -7823,7 +8121,8 @@ function selectTab(name, opts) {
             "<td>" + escapeHTML(f.kind) + "</td>" +
             '<td class="num muted-num">' + escapeHTML(f.in_sync) + "</td>" +
             "<td>" + (f.stale ? '<span class="warn">' + escapeHTML(f.stale) + "</span>" : "0") + "</td>" +
-            "<td>" + (f.missing ? '<span class="error-box" style="padding:0 .35rem">' + escapeHTML(f.missing) + "</span>" : "0") + "</td>" +
+            "<td>" + (f.missing ? '<span class="error-box" style="padding:0 .35rem">' + escapeHTML(f.missing) + "</span>" : "0") +
+            (f.deleted ? ' <span class="badge badge-gray">' + escapeHTML(f.deleted) + " deleted</span>" : "") + "</td>" +
             '<td class="muted-num">' + escapeHTML(checked) + "</td>" +
             '<td class="num muted-num">' + escapeHTML(f.total) + "</td>" +
             '<td class="muted-num">' + escapeHTML((f.last_checked_at || "—").replace("T", " ").replace(/\.\d+Z$/, "Z")) + "</td>" +
@@ -7896,6 +8195,7 @@ function selectTab(name, opts) {
       renderSyncRecentMutations(sumData || {});
       renderSyncOperationsTable(opsData || {});
       renderSyncPageQueue(qData || {});
+      loadSyncPageTombstones();
     } catch (err) {
       if (err && err.status === 401) { showAuthGate(true); return; }
       if (summaryCards) {
@@ -8738,6 +9038,7 @@ function selectTab(name, opts) {
   loadTypePolicies();
   loadOwnership();
   loadSyncConflicts();
+  loadSyncTombstones();
   loadHygieneBadge();
   refreshSetupSurfaces();
 })();

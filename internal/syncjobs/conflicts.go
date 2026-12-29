@@ -33,6 +33,10 @@ const (
 	// ConflictFieldOrder is a member-side item reorder (issue #378): the
 	// same items in a different sequence than convergence left there.
 	ConflictFieldOrder = "order"
+	// ConflictFieldDelete is a delete-propagation divergence (issue #369):
+	// the canonical home deleted the item, but the member copy changed since
+	// the last sync (etag mismatch, rename, reorder, or added items).
+	ConflictFieldDelete = "delete"
 )
 
 // Conflict statuses.
@@ -46,6 +50,7 @@ const (
 const (
 	ConflictSourceConverge  = "converge"
 	ConflictSourceFreshness = "freshness"
+	ConflictSourceDelete    = "delete_propagate"
 )
 
 // SyncConflict is one detected non-hub edit on a member copy.
@@ -61,18 +66,20 @@ type SyncConflict struct {
 	ExternalID string `json:"external_id,omitempty"`
 	// Subject is a human label (playlist title, contact name).
 	Subject string `json:"subject,omitempty"`
-	// Field names the divergence: title, items, record, or missing.
+	// Field names the divergence: title, items, record, missing, order, or delete.
 	Field string `json:"field"`
 	// MemberValue and LastValue describe the divergence for the panel
 	// (titles, counts, tokens — formatted by the detector).
 	MemberValue string `json:"member_value,omitempty"`
 	LastValue   string `json:"last_value,omitempty"`
-	// Source names the detection channel: converge or freshness.
-	Source     string    `json:"source,omitempty"`
-	Status     string    `json:"status"`
-	Note       string    `json:"note,omitempty"`
-	DetectedAt time.Time `json:"detected_at"`
-	ResolvedAt time.Time `json:"resolved_at,omitempty"`
+	// Source names the detection channel: converge, freshness, or delete_propagate.
+	Source string `json:"source,omitempty"`
+	// TombstoneID links a delete-propagation conflict back to its sync tombstone (issue #369).
+	TombstoneID string    `json:"tombstone_id,omitempty"`
+	Status      string    `json:"status"`
+	Note        string    `json:"note,omitempty"`
+	DetectedAt  time.Time `json:"detected_at"`
+	ResolvedAt  time.Time `json:"resolved_at,omitempty"`
 }
 
 const syncConflictsSchema = `
@@ -87,6 +94,7 @@ CREATE TABLE IF NOT EXISTS sync_conflicts (
   member_value TEXT NOT NULL DEFAULT '',
   last_value TEXT NOT NULL DEFAULT '',
   source TEXT NOT NULL DEFAULT '',
+  tombstone_id TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'open',
   note TEXT NOT NULL DEFAULT '',
   detected_at TEXT NOT NULL,
@@ -147,6 +155,36 @@ func initSyncConflictsSchema(db *sql.DB) error {
 	if _, err := db.Exec(syncConflictsSchema); err != nil {
 		return fmt.Errorf("sync conflicts schema: %w", err)
 	}
+	if err := ensureSyncConflictTombstoneColumn(db); err != nil {
+		return err
+	}
+	return nil
+}
+
+func ensureSyncConflictTombstoneColumn(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(sync_conflicts)`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	hasCol := false
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return nil
+		}
+		if strings.EqualFold(name, "tombstone_id") {
+			hasCol = true
+			break
+		}
+	}
+	if !hasCol {
+		if _, err := db.Exec(`ALTER TABLE sync_conflicts ADD COLUMN tombstone_id TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("sync conflicts tombstone_id migration: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -205,22 +243,23 @@ func (s *ConflictStore) Upsert(rec SyncConflict) (SyncConflict, error) {
 	_, err := s.db.Exec(`
 INSERT INTO sync_conflicts (
   kind, service, entity_key, external_id, subject, field,
-  member_value, last_value, source, status, note,
+  member_value, last_value, source, tombstone_id, status, note,
   detected_at, resolved_at, created_at, updated_at
-) VALUES (?,?,?,?,?,?, ?,?,?,?,'', ?, '', ?, ?)
+) VALUES (?,?,?,?,?,?, ?,?,?,?,?,'', ?, '', ?, ?)
 ON CONFLICT(kind, service, entity_key, field) DO UPDATE SET
   external_id=excluded.external_id,
   subject=excluded.subject,
   member_value=excluded.member_value,
   last_value=excluded.last_value,
   source=excluded.source,
+  tombstone_id=excluded.tombstone_id,
   status=excluded.status,
   note='',
   detected_at=excluded.detected_at,
   resolved_at='',
   updated_at=excluded.updated_at
 `, rec.Kind, rec.Service, rec.EntityKey, rec.ExternalID, rec.Subject, rec.Field,
-		rec.MemberValue, rec.LastValue, rec.Source, rec.Status,
+		rec.MemberValue, rec.LastValue, rec.Source, strings.TrimSpace(rec.TombstoneID), rec.Status,
 		formatSyncTime(rec.DetectedAt), nowS, nowS)
 	if err != nil {
 		return SyncConflict{}, err
@@ -322,7 +361,7 @@ WHERE kind=? AND service=? AND entity_key=? AND field=?`,
 }
 
 const conflictColumns = `id, kind, service, entity_key, external_id, subject, field,
-  member_value, last_value, source, status, note, detected_at, resolved_at`
+  member_value, last_value, source, tombstone_id, status, note, detected_at, resolved_at`
 
 func scanConflict(row interface{ Scan(...any) error }) (SyncConflict, error) {
 	var (
@@ -332,7 +371,7 @@ func scanConflict(row interface{ Scan(...any) error }) (SyncConflict, error) {
 	)
 	err := row.Scan(&id, &rec.Kind, &rec.Service, &rec.EntityKey, &rec.ExternalID,
 		&rec.Subject, &rec.Field, &rec.MemberValue, &rec.LastValue,
-		&rec.Source, &rec.Status, &rec.Note, &detectedS, &resolvS)
+		&rec.Source, &rec.TombstoneID, &rec.Status, &rec.Note, &detectedS, &resolvS)
 	if err != nil {
 		return SyncConflict{}, err
 	}

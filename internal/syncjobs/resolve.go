@@ -2,10 +2,12 @@ package syncjobs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/core/copies"
 	"github.com/fudomunro/aegis/internal/kinds"
 	"github.com/fudomunro/aegis/internal/shared"
@@ -58,10 +60,12 @@ func (r *Runners) ResolveConflict(ctx context.Context, id string, accept bool) (
 type conflictApplyOutcome struct {
 	note          string
 	changed       bool
+	isDelete      bool
 	targetService string
 	sourceService string
 	createdCount  int
 	updatedCount  int
+	deletedCount  int
 }
 
 func (r *Runners) recordConflictResolutionOp(rec SyncConflict, accept bool, out conflictApplyOutcome, applyErr error, startedAt, finishedAt time.Time) {
@@ -100,18 +104,28 @@ func (r *Runners) recordConflictResolutionOp(rec SyncConflict, accept bool, out 
 		outcome = shared.SyncOutcomeFailed
 		errText = scrubSignalError(applyErr.Error())
 		errClass, _ = ClassifyError(applyErr, 1, 0)
-		if out.changed || accept || rec.Field != ConflictFieldMissing {
+		if out.isDelete {
+			effect = shared.SyncEffectDelete
+		} else if out.changed || accept || rec.Field != ConflictFieldMissing {
 			effect = shared.SyncEffectWrite
 		}
 		if summary == "" {
 			summary = fmt.Sprintf("Failed to resolve %s conflict on %s", rec.Field, targetSvc)
 		}
 	} else if out.changed {
-		effect = shared.SyncEffectWrite
-		counts.Created = out.createdCount
-		counts.Updated = out.updatedCount
-		if counts.Created == 0 && counts.Updated == 0 {
-			counts.Updated = 1
+		if out.isDelete {
+			effect = shared.SyncEffectDelete
+			counts.Deleted = out.deletedCount
+			if counts.Deleted == 0 {
+				counts.Deleted = 1
+			}
+		} else {
+			effect = shared.SyncEffectWrite
+			counts.Created = out.createdCount
+			counts.Updated = out.updatedCount
+			if counts.Created == 0 && counts.Updated == 0 {
+				counts.Updated = 1
+			}
 		}
 		if summary == "" {
 			if accept {
@@ -156,7 +170,9 @@ func (r *Runners) applyConflict(ctx context.Context, rec SyncConflict, accept bo
 	row, ok := r.conflictCopyRow(rec)
 	switch {
 	case rec.Field == ConflictFieldMissing:
-		return r.resolveMissing(rec, row, ok, accept)
+		return r.resolveMissing(ctx, rec, row, ok, accept)
+	case rec.Field == ConflictFieldDelete:
+		return r.resolveDeleteConflict(ctx, rec, row, ok, accept)
 	case rec.Field == ConflictFieldTitle:
 		return r.resolveTitle(ctx, rec, row, ok, accept)
 	case rec.Field == ConflictFieldItems:
@@ -404,24 +420,317 @@ func (r *Runners) resolveRecord(ctx context.Context, rec SyncConflict, row copie
 	}, nil
 }
 
-// resolveMissing settles a vanished member copy. Reject re-creates it from
-// the canonical home (add-only — safe now). Accept would propagate the
-// member's deletion to the canonical home: delete propagation is a later
-// phase, and it is refused here rather than half-applied.
-func (r *Runners) resolveMissing(rec SyncConflict, row copies.Record, haveRow bool, accept bool) (conflictApplyOutcome, error) {
-	if accept {
-		return conflictApplyOutcome{targetService: rec.Service}, fmt.Errorf("%w: adopting a member's deletion lands with delete propagation in a later phase", ErrSyncTerminal)
+// resolveMissing settles a vanished member copy (issue #365 phase 3, delete
+// propagation since issue #369). Reject re-creates it from the canonical home.
+// Accept adopts the member's deletion via a durable sync tombstone: captures a
+// recovery snapshot from the canonical home, deletes it on the canonical home,
+// marks the vanished member copy deleted-on-purpose, and propagates to the
+// remaining write-capable members (routing any diverged copies through the
+// manual conflict path).
+func (r *Runners) resolveMissing(ctx context.Context, rec SyncConflict, row copies.Record, haveRow bool, accept bool) (conflictApplyOutcome, error) {
+	if !accept {
+		if haveRow {
+			r.Copies.Delete(rec.Kind, row.EntityKey, row.Service, row.ExternalID)
+		}
+		if err := r.enqueueConverge(rec.Kind, rec.ID); err != nil {
+			return conflictApplyOutcome{}, err
+		}
+		return conflictApplyOutcome{
+			note:          "copy re-created from the canonical home",
+			changed:       false,
+			targetService: rec.Service,
+		}, nil
 	}
+
+	plan := r.planFor(rec.Kind)
+	if plan == nil || plan.DeleteOps == nil || !plan.DeleteOps.Semantics.Supported || plan.DeleteOps.DeleteOnHub == nil {
+		return conflictApplyOutcome{targetService: rec.Service}, fmt.Errorf("%w: canonical home connector does not support deleting %s", ErrSyncTerminal, rec.Kind)
+	}
+	if r.Tombstones == nil || !r.Tombstones.Enabled() {
+		return conflictApplyOutcome{targetService: rec.Service}, fmt.Errorf("%w: sync tombstone store is disabled", ErrSyncTerminal)
+	}
+	hub := r.conflictHub(rec, row)
+	if hub == "" || hub == rec.Service {
+		return conflictApplyOutcome{targetService: rec.Service}, fmt.Errorf("%w: no distinct canonical home to adopt deletion onto", ErrSyncTerminal)
+	}
+	if connectors.LocalImportStoreIDs()[hub] {
+		return conflictApplyOutcome{targetService: hub, sourceService: rec.Service}, fmt.Errorf("%w: read-only source cannot receive hub deletion", ErrSyncTerminal)
+	}
+	deleteMode := plan.DeleteOps.Semantics.Mode
+	if r.Host != nil {
+		if _, relMode := r.Host.SyncDeletePolicy(rec.Kind); relMode != "" && tombstoneModeAllowed(plan.DeleteOps.Semantics, relMode) {
+			deleteMode = relMode
+		}
+	}
+	if deleteMode == "" {
+		deleteMode = shared.TombstoneDeleteModeEntity
+	}
+
+	sourceID := ""
 	if haveRow {
-		r.Copies.Delete(rec.Kind, row.EntityKey, row.Service, row.ExternalID)
+		sourceID = row.SourceID
 	}
-	if err := r.enqueueConverge(rec.Kind, rec.ID); err != nil {
-		return conflictApplyOutcome{}, err
+	entityKey := rec.EntityKey
+	subject := rec.Subject
+	var snapshot json.RawMessage
+	if plan.DeleteOps.CaptureSnapshot != nil {
+		if snap, capSubject, err := plan.DeleteOps.CaptureSnapshot(ctx, hub, sourceID, entityKey, ""); err == nil {
+			snapshot = snap
+			if subject == "" {
+				subject = capSubject
+			}
+		}
+	}
+	alreadyGone, err := plan.DeleteOps.DeleteOnHub(ctx, hub, sourceID, entityKey, "", "", deleteMode, snapshot)
+	if err != nil {
+		return conflictApplyOutcome{isDelete: true, targetService: hub, sourceService: rec.Service}, planErr(err)
+	}
+	if r.Copies != nil && r.Copies.Enabled() {
+		if haveRow {
+			_ = r.Copies.MarkDeleted(rec.Kind, row.EntityKey, rec.Service, row.ExternalID, "deletion adopted from member copy")
+			if sourceID != "" {
+				_, _ = r.Copies.MarkSourceDeleted(rec.Kind, hub, sourceID, "deleted on canonical home via adopted member deletion")
+			}
+		}
+		_, _ = r.Copies.MarkEntityDeleted(rec.Kind, entityKey, hub, "deleted on canonical home via adopted member deletion")
+	}
+
+	_, members := r.syncGroup(rec.Kind)
+	// Use eligibleDeleteTargets so blocked, non-write-capable, and local-import
+	// members are never targeted for deletion propagation (issue #369).
+	hasRemaining := false
+	for _, m := range r.eligibleDeleteTargets(rec.Kind, plan, hub, members) {
+		if m != rec.Service {
+			hasRemaining = true
+			break
+		}
+	}
+	initialStatus := shared.TombstoneStatusPropagated
+	if hasRemaining {
+		initialStatus = shared.TombstoneStatusPending
+	}
+	ts, err := r.Tombstones.Upsert(shared.SyncTombstone{
+		Kind:          rec.Kind,
+		SourceService: hub,
+		SourceID:      sourceID,
+		EntityKey:     entityKey,
+		ExternalID:    sourceID,
+		Subject:       subject,
+		DeleteMode:    deleteMode,
+		Status:        initialStatus,
+		Source:        shared.TombstoneSourceConflictAccept,
+		Reason:        fmt.Sprintf("adopted member deletion from %s", rec.Service),
+		Snapshot:      snapshot,
+		MemberStates: map[string]shared.TombstoneMemberResult{
+			rec.Service: {
+				Service:      rec.Service,
+				ExternalID:   rec.ExternalID,
+				Status:       shared.TombstoneMemberDeleted,
+				Mode:         deleteMode,
+				PropagatedAt: time.Now().UTC(),
+			},
+		},
+	})
+	if err != nil {
+		return conflictApplyOutcome{isDelete: true, targetService: hub, sourceService: rec.Service}, err
+	}
+	if hasRemaining && r.Jobs != nil && r.Jobs.Enabled() {
+		payload := map[string]any{
+			"kind":           rec.Kind,
+			"tombstone_id":   ts.ID,
+			"source_service": hub,
+			"skip_service":   rec.Service,
+			"delete_mode":    deleteMode,
+		}
+		enq := NewSyncEnqueue(rec.Kind, SyncJobTypeDeletePropagate, "", "tombstone:"+ts.ID+":conflict:"+rec.ID, payload)
+		enq.Trigger = shared.SyncTriggerConflictResolve
+		_, _ = r.Jobs.Enqueue(enq)
+	}
+	if r.Host != nil {
+		r.Host.InvalidateService(hub)
+		r.Host.InvalidateLibraryKind(rec.Kind)
+		r.Host.AuditSyncAction(hub, rec.Kind, "sync.tombstone.adopted_delete", true)
+	}
+	note := fmt.Sprintf("adopted deletion onto %s via sync tombstone #%s", hub, ts.ID)
+	if hasRemaining {
+		note += "; propagating to remaining copies"
+	}
+	deletedCount := 1
+	if alreadyGone {
+		deletedCount = 0
 	}
 	return conflictApplyOutcome{
-		note:          "copy re-created from the canonical home",
-		changed:       false,
+		note:          note,
+		changed:       !alreadyGone,
+		isDelete:      true,
+		deletedCount:  deletedCount,
+		targetService: hub,
+		sourceService: rec.Service,
+	}, nil
+}
+
+// resolveDeleteConflict settles a delete-propagation divergence on a member
+// (issue #369). Accept forces the tombstone deletion on this member copy;
+// Reject keeps this member copy untouched and records "kept" on the tombstone
+// so propagation does not re-flag it every run.
+func (r *Runners) resolveDeleteConflict(ctx context.Context, rec SyncConflict, row copies.Record, haveRow bool, accept bool) (conflictApplyOutcome, error) {
+	plan := r.planFor(rec.Kind)
+	if plan == nil || plan.DeleteOps == nil || !plan.DeleteOps.Semantics.Supported || plan.DeleteOps.DeleteOnMember == nil {
+		return conflictApplyOutcome{}, fmt.Errorf("%w: kind %q does not support delete resolution", ErrSyncTerminal, rec.Kind)
+	}
+	if connectors.LocalImportStoreIDs()[rec.Service] {
+		return conflictApplyOutcome{targetService: rec.Service}, fmt.Errorf("%w: read-only local import store cannot be deleted", ErrSyncTerminal)
+	}
+	var (
+		ts    shared.SyncTombstone
+		hasTS bool
+	)
+	if r.Tombstones != nil && r.Tombstones.Enabled() {
+		if rec.TombstoneID != "" {
+			ts, hasTS = r.Tombstones.Get(rec.TombstoneID)
+		}
+		if !hasTS {
+			ts, hasTS = r.Tombstones.FindActiveForEntity(rec.Kind, rec.EntityKey)
+		}
+	}
+
+	hub := r.conflictHub(rec, row)
+	if hasTS && ts.SourceService != "" {
+		hub = ts.SourceService
+	}
+	if !accept {
+		if hasTS && r.Tombstones != nil && r.Tombstones.Enabled() {
+			if updated, uerr := r.Tombstones.UpdateMemberState(ts.ID, shared.TombstoneMemberResult{
+				Service:      rec.Service,
+				ExternalID:   rec.ExternalID,
+				Status:       shared.TombstoneMemberKept,
+				ConflictID:   rec.ID,
+				PropagatedAt: time.Now().UTC(),
+			}, ""); uerr == nil {
+				_, members := r.syncGroup(rec.Kind)
+				expected := r.eligibleDeleteTargets(rec.Kind, plan, hub, members)
+				newStatus := shared.DeriveTombstoneStatus(updated.MemberStates, expected)
+				_, _ = r.Tombstones.UpdateStatus(ts.ID, newStatus, "")
+			}
+		}
+		return conflictApplyOutcome{
+			note:          "member copy kept untouched; deletion rejected",
+			changed:       false,
+			targetService: rec.Service,
+			sourceService: ts.SourceService,
+		}, nil
+	}
+
+	extID := rec.ExternalID
+	etag := ""
+	name := rec.Subject
+	itemCount := 0
+	orderMark := ""
+	if haveRow {
+		if extID == "" {
+			extID = row.ExternalID
+		}
+		etag = row.Watermark
+		if etag == "" {
+			etag = row.Version.ETag
+		}
+		if name == "" {
+			name = row.Version.Name
+		}
+		itemCount = row.Version.ItemCount
+	}
+	deleteMode := plan.DeleteOps.Semantics.Mode
+	if hasTS && ts.DeleteMode != "" {
+		deleteMode = ts.DeleteMode
+	}
+	res, err := plan.DeleteOps.DeleteOnMember(ctx, kinds.DeleteMemberInput{
+		Hub:        hub,
+		Member:     rec.Service,
+		HubID:      ts.SourceID,
+		MemberID:   extID,
+		EntityKey:  rec.EntityKey,
+		ItemKey:    ts.ItemKey,
+		ExternalID: extID,
+		ETag:       etag,
+		Name:       name,
+		ItemCount:  itemCount,
+		OrderMark:  orderMark,
+		Subject:    name,
+		DeleteMode: deleteMode,
+		Snapshot:   ts.Snapshot,
+		Force:      true,
+	})
+	if err != nil {
+		return conflictApplyOutcome{isDelete: true, targetService: rec.Service, sourceService: hub}, planErr(err)
+	}
+	if res.Status == shared.TombstoneMemberSkipped {
+		reason := strings.TrimSpace(res.SkippedReason)
+		if reason == "" {
+			reason = "deletion is not supported on this member"
+		}
+		if hasTS && r.Tombstones != nil && r.Tombstones.Enabled() {
+			_, _ = r.Tombstones.UpdateMemberState(ts.ID, shared.TombstoneMemberResult{
+				Service:      rec.Service,
+				ExternalID:   extID,
+				Status:       shared.TombstoneMemberSkipped,
+				Mode:         res.Mode,
+				Error:        reason,
+				PropagatedAt: time.Now().UTC(),
+			}, shared.TombstoneStatusPartial)
+		}
+		return conflictApplyOutcome{
+			note:          "delete skipped: " + reason,
+			changed:       false,
+			isDelete:      false,
+			targetService: rec.Service,
+			sourceService: hub,
+		}, nil
+	}
+	if r.Copies != nil && r.Copies.Enabled() {
+		if extID != "" {
+			_ = r.Copies.MarkDeleted(rec.Kind, rec.EntityKey, rec.Service, extID, "deleted after admin accepted delete conflict")
+		} else {
+			_, _ = r.Copies.MarkEntityDeleted(rec.Kind, rec.EntityKey, rec.Service, "deleted after admin accepted delete conflict")
+		}
+	}
+	if hasTS && r.Tombstones != nil && r.Tombstones.Enabled() {
+		memberStatus := res.Status
+		if memberStatus == "" {
+			memberStatus = shared.TombstoneMemberDeleted
+		}
+		if updated, uerr := r.Tombstones.UpdateMemberState(ts.ID, shared.TombstoneMemberResult{
+			Service:      rec.Service,
+			ExternalID:   extID,
+			Status:       memberStatus,
+			Mode:         res.Mode,
+			PropagatedAt: time.Now().UTC(),
+		}, ""); uerr == nil {
+			_, members := r.syncGroup(rec.Kind)
+			expected := r.eligibleDeleteTargets(rec.Kind, plan, hub, members)
+			newStatus := shared.DeriveTombstoneStatus(updated.MemberStates, expected)
+			_, _ = r.Tombstones.UpdateStatus(ts.ID, newStatus, "")
+		}
+	}
+	if r.Host != nil {
+		r.Host.InvalidateService(rec.Service)
+		r.Host.InvalidateLibraryKind(rec.Kind)
+		r.Host.AuditSyncAction(rec.Service, rec.Kind, "sync.tombstone.conflict_accepted", true)
+	}
+	note := "deletion applied to member copy after review"
+	deletedCount := 1
+	if res.AlreadyGone {
+		note = "member copy was already absent; marked deleted on purpose"
+		deletedCount = 0
+	} else if res.Status == shared.TombstoneMemberEmptied {
+		note = "member list emptied after review"
+	}
+	return conflictApplyOutcome{
+		note:          note,
+		changed:       !res.AlreadyGone,
+		isDelete:      true,
+		deletedCount:  deletedCount,
 		targetService: rec.Service,
+		sourceService: hub,
 	}, nil
 }
 

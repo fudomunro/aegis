@@ -28,13 +28,19 @@ import (
 // of groups.
 
 // syncRelEntry is one stored relationship row (issue #365): membership in a
-// kind's sync group, that group's hub flag, and the copy projection this
-// member declares (issue #145).
+// kind's sync group, that group's hub flag, the copy projection this member
+// declares (issue #145), and optional delete propagation policy/mode (issue #369).
 type syncRelEntry struct {
 	Canonical bool `json:"canonical,omitempty"`
 	// Projection narrows what copies placed on this member carry
 	// (shared.SyncProjectionFreeBusy for events; "" = full copy).
 	Projection string `json:"projection,omitempty"`
+	// DeletePolicy controls affirmative delete propagation ("manual" default,
+	// "propagate" opt-in; issue #369).
+	DeletePolicy string `json:"delete_policy,omitempty"`
+	// DeleteMode optionally overrides the kind's default delete mode ("entity",
+	// "empty", or "unsave"; issue #369).
+	DeleteMode string `json:"delete_mode,omitempty"`
 }
 
 // EnsureSyncRelationships upserts sync rows for a source (issue #365): one
@@ -123,12 +129,35 @@ func (c *Config) SetSyncRelationship(id string, rel shared.SyncRelationship) err
 	}
 	// Copy projection (issue #145): a member may narrow what event copies
 	// placed on it carry. Unknown values fall back to a full copy.
+	// DeletePolicy / DeleteMode (issue #369): preserve existing values when
+	// omitted so toggling canonical or projection never silently resets delete
+	// policy or mode overrides.
 	row := entry.Sync[kind]
 	switch strings.ToLower(strings.TrimSpace(rel.Projection)) {
 	case shared.SyncProjectionFreeBusy:
 		row.Projection = shared.SyncProjectionFreeBusy
 	default:
 		row.Projection = ""
+	}
+	if rawPolicy := strings.TrimSpace(rel.DeletePolicy); rawPolicy != "" {
+		policy := strings.ToLower(rawPolicy)
+		if !shared.IsValidSyncDeletePolicy(policy) {
+			return fmt.Errorf("invalid delete_policy %q (allowed: manual, propagate)", rel.DeletePolicy)
+		}
+		if policy == shared.SyncDeletePolicyManual {
+			row.DeletePolicy = ""
+		} else {
+			row.DeletePolicy = policy
+		}
+	}
+	if rel.ClearDeleteMode {
+		row.DeleteMode = ""
+	} else if rawMode := strings.TrimSpace(rel.DeleteMode); rawMode != "" {
+		mode := strings.ToLower(rawMode)
+		if !shared.IsValidTombstoneDeleteMode(mode) {
+			return fmt.Errorf("invalid delete_mode %q (allowed: entity, empty, unsave)", rel.DeleteMode)
+		}
+		row.DeleteMode = mode
 	}
 	entry.Sync[kind] = row
 
@@ -229,6 +258,8 @@ func (c *Config) syncFlagsFromClaimsLocked() {
 		if svc != nil {
 			svc.SyncRelationships = syncFlagMap(entry.Sync)
 			svc.SyncProjections = syncProjectionMap(entry.Sync)
+			svc.SyncDeletePolicies = syncDeletePolicyMap(entry.Sync)
+			svc.SyncDeleteModes = syncDeleteModeMap(entry.Sync)
 		}
 	}
 	// Sources without overlay rows still need their in-memory view current.
@@ -237,6 +268,8 @@ func (c *Config) syncFlagsFromClaimsLocked() {
 		entry := c.svcConnOverlay[id]
 		c.Services[i].SyncRelationships = syncFlagMap(entry.Sync)
 		c.Services[i].SyncProjections = syncProjectionMap(entry.Sync)
+		c.Services[i].SyncDeletePolicies = syncDeletePolicyMap(entry.Sync)
+		c.Services[i].SyncDeleteModes = syncDeleteModeMap(entry.Sync)
 	}
 }
 
@@ -265,6 +298,55 @@ func syncProjectionMap(rows map[string]syncRelEntry) map[string]string {
 		return nil
 	}
 	return out
+}
+
+// syncDeletePolicyMap projects stored rows onto kind → delete policy (issue #369).
+func syncDeletePolicyMap(rows map[string]syncRelEntry) map[string]string {
+	out := make(map[string]string)
+	for kind, row := range rows {
+		if p := strings.TrimSpace(row.DeletePolicy); p != "" {
+			out[kind] = p
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// syncDeleteModeMap projects stored rows onto kind → delete mode (issue #369).
+func syncDeleteModeMap(rows map[string]syncRelEntry) map[string]string {
+	out := make(map[string]string)
+	for kind, row := range rows {
+		if m := strings.TrimSpace(row.DeleteMode); m != "" {
+			out[kind] = m
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// SyncDeletePolicyFor returns the configured delete propagation policy and
+// optional delete mode override for one (service, kind) sync relationship
+// (issue #369). Empty policy normalizes to SyncDeletePolicyManual.
+func (c *Config) SyncDeletePolicyFor(serviceID, kind string) (policy, mode string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	svc := c.serviceByID(serviceID)
+	if svc == nil {
+		return shared.SyncDeletePolicyManual, ""
+	}
+	k := strings.ToLower(strings.TrimSpace(kind))
+	policy = shared.SyncDeletePolicyManual
+	if p, ok := svc.SyncDeletePolicies[k]; ok && p != "" {
+		policy = shared.NormalizeSyncDeletePolicy(p)
+	}
+	if m, ok := svc.SyncDeleteModes[k]; ok {
+		mode = strings.TrimSpace(m)
+	}
+	return policy, mode
 }
 
 // SyncRelationshipsFor returns the sync row view for one source (kind →

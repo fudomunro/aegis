@@ -585,6 +585,14 @@ func syncJobTypeLabel(jobType string) string {
 		return "Conflict accept"
 	case syncjobs.SyncJobTypeConflictReject:
 		return "Conflict reject"
+	case syncjobs.SyncJobTypeDeletePropagate:
+		return "Delete propagation"
+	case syncjobs.SyncJobTypeTombstoneCreate:
+		return "Tombstone recorded"
+	case syncjobs.SyncJobTypeTombstoneRestore:
+		return "Tombstone restored"
+	case syncjobs.SyncJobTypeTombstoneDismiss:
+		return "Tombstone dismissed"
 	case shared.HygieneKindScope:
 		return "Hygiene"
 	default:

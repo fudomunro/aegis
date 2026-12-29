@@ -41,18 +41,22 @@ const (
 // Job types. Open strings on purpose — user-defined kinds can register their
 // own ingest without core changes (issue #15).
 const (
-	SyncJobTypeIngest         = "ingest"
-	SyncJobTypeImport         = "import_snapshot"
-	SyncJobTypeLocalImport    = "local_import"
-	SyncJobTypeMirror         = "mirror"
-	SyncJobTypeFreshness      = "freshness_check"
-	SyncJobTypeRepair         = "repair"
-	SyncJobTypeCanary         = "canary"
-	SyncJobTypeConverge       = "converge"
-	SyncJobTypeHygieneCheck   = "hygiene_check"
-	SyncJobTypeHygieneApply   = "hygiene_apply"
-	SyncJobTypeConflictAccept = "conflict_accept"
-	SyncJobTypeConflictReject = "conflict_reject"
+	SyncJobTypeIngest           = "ingest"
+	SyncJobTypeImport           = "import_snapshot"
+	SyncJobTypeLocalImport      = "local_import"
+	SyncJobTypeMirror           = "mirror"
+	SyncJobTypeFreshness        = "freshness_check"
+	SyncJobTypeRepair           = "repair"
+	SyncJobTypeCanary           = "canary"
+	SyncJobTypeConverge         = "converge"
+	SyncJobTypeHygieneCheck     = "hygiene_check"
+	SyncJobTypeHygieneApply     = "hygiene_apply"
+	SyncJobTypeConflictAccept   = "conflict_accept"
+	SyncJobTypeConflictReject   = "conflict_reject"
+	SyncJobTypeDeletePropagate  = "delete_propagate"
+	SyncJobTypeTombstoneCreate  = "tombstone_create"
+	SyncJobTypeTombstoneRestore = "tombstone_restore"
+	SyncJobTypeTombstoneDismiss = "tombstone_dismiss"
 )
 
 // Error classes recorded on a failed step (last_error_class).
@@ -277,6 +281,8 @@ type JobStore struct {
 	now func() time.Time
 	// opRetention is how long recorded sync_operations stay before pruning.
 	opRetention time.Duration
+	// tombstoneRetention is the default recovery window for sync tombstones (issue #369).
+	tombstoneRetention time.Duration
 }
 
 // OpenJobStore opens the sync job table. When shared is non-nil the table is
@@ -290,11 +296,21 @@ func OpenJobStore(shared *sql.DB, path string) (*JobStore, error) {
 		if err := initSyncJobsSchema(shared); err != nil {
 			return nil, err
 		}
-		return &JobStore{db: shared, path: path, now: clock, opRetention: DefaultSyncOpRetention}, nil
+		return &JobStore{
+			db:                 shared,
+			path:               path,
+			now:                clock,
+			opRetention:        DefaultSyncOpRetention,
+			tombstoneRetention: DefaultTombstoneRetention,
+		}, nil
 	}
 	path = strings.TrimSpace(path)
 	if path == "" {
-		return &JobStore{now: clock, opRetention: DefaultSyncOpRetention}, nil
+		return &JobStore{
+			now:                clock,
+			opRetention:        DefaultSyncOpRetention,
+			tombstoneRetention: DefaultTombstoneRetention,
+		}, nil
 	}
 	if dir := filepath.Dir(path); dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil && !os.IsExist(err) {
@@ -318,7 +334,14 @@ func OpenJobStore(shared *sql.DB, path string) (*JobStore, error) {
 		db.Close()
 		return nil, err
 	}
-	return &JobStore{db: db, path: path, own: true, now: clock, opRetention: DefaultSyncOpRetention}, nil
+	return &JobStore{
+		db:                 db,
+		path:               path,
+		own:                true,
+		now:                clock,
+		opRetention:        DefaultSyncOpRetention,
+		tombstoneRetention: DefaultTombstoneRetention,
+	}, nil
 }
 
 // clock returns the store's time source (never nil).
@@ -337,6 +360,9 @@ func initSyncJobsSchema(db *sql.DB) error {
 		return err
 	}
 	if err := initSyncOperationsSchema(db); err != nil {
+		return err
+	}
+	if err := initSyncTombstonesSchema(db); err != nil {
 		return err
 	}
 	return nil
@@ -943,6 +969,13 @@ func ClassifyError(runErr error, attempt int, retryAfter time.Duration) (class s
 	if errors.As(runErr, &hra) {
 		if hra.After > 0 {
 			after = hra.After
+		}
+		return SyncErrorClassRetry, after
+	}
+	var raIface interface{ RetryAfterDuration() time.Duration }
+	if errors.As(runErr, &raIface) {
+		if d := raIface.RetryAfterDuration(); d > 0 {
+			after = d
 		}
 		return SyncErrorClassRetry, after
 	}

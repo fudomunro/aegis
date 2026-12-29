@@ -141,15 +141,25 @@ func (r *convergeRunner) JobTypes() []string {
 // Kind implements SyncRunner.
 func (r *convergeRunner) Kind() string { return r.kind }
 
-// planErr classifies a converge-plan operation failure: a composition
-// failure (a service that cannot serve the plan's op) is terminal — the
-// group is misconfigured in a way retrying cannot fix. Provider trouble
-// stays retryable and is returned unchanged.
+// planErr classifies a converge-plan operation failure: a composition or
+// permission/configuration failure (a service that cannot serve the plan's op
+// or lacks write permission) is terminal — retrying cannot fix it. Provider
+// rate-limit Retry-After hints are preserved so SyncWorker paces retries;
+// other transient upstream/transport errors are returned unchanged.
 func planErr(err error) error {
-	if err == nil || !errors.Is(err, kinds.ErrConvergeUnsupported) {
-		return err
+	if err == nil {
+		return nil
 	}
-	return fmt.Errorf("%w: %v", ErrSyncTerminal, err)
+	if errors.Is(err, kinds.ErrConvergeUnsupported) || errors.Is(err, shared.ErrHygieneConfig) {
+		return fmt.Errorf("%w: %v", ErrSyncTerminal, err)
+	}
+	var raIface interface{ RetryAfterDuration() time.Duration }
+	if errors.As(err, &raIface) {
+		if d := raIface.RetryAfterDuration(); d > 0 {
+			return &SyncRetryAfter{Err: err, After: d}
+		}
+	}
+	return err
 }
 
 // Run executes one bounded converge step: one source batch on one member
@@ -304,11 +314,13 @@ func (r *convergeRunner) runCollectionStep(ctx context.Context, job SyncJob, p c
 	}
 
 	cursor := p.ItemCursor
+	usedDelta := false
 	if cursor == "" && plan.DeltaSource {
 		// Resume the change feed where this member pair left off
 		// (issue #145): the collection row's watermark is the source's
 		// next-token, recorded at the previous chain end.
 		cursor = s.collectionWatermark(p.Kind, p.SourceService, target)
+		usedDelta = cursor != ""
 	}
 	page, err := plan.ReadSource(ctx, p.SourceService, "", cursor, library.MirrorTrackCap)
 	if err != nil {
@@ -320,6 +332,9 @@ func (r *convergeRunner) runCollectionStep(ctx context.Context, job SyncJob, p c
 		st.DryRun = p.DryRun
 		st.Effect = shared.SyncEffectRead
 		return st, planErr(err)
+	}
+	if page.Delta {
+		usedDelta = true
 	}
 	if page.Items.Len() > library.MirrorTrackCap {
 		page.Items = page.Items.Truncate(library.MirrorTrackCap)
@@ -422,6 +437,15 @@ func (r *convergeRunner) runCollectionStep(ctx context.Context, job SyncJob, p c
 		return st, nil
 	}
 
+	// Detect items deleted directly on the canonical home during a complete,
+	// non-truncated, non-delta collection pass (issue #369). Skip during a
+	// tombstone-restore converge so recovery never re-triggers deletion
+	// detection. Defaults to pending tombstones unless the sync relationship
+	// opts into automatic propagation.
+	if !page.Truncated && !usedDelta && job.Trigger != shared.SyncTriggerTombstoneRestore {
+		s.detectHubDeletions(ctx, p.Kind, p.SourceService, target, plan, usedDelta)
+	}
+
 	// Canonical collection exhausted on this member: stamp the collection
 	// row freshness reads. The member-count shapes record the member's
 	// items as they stand now; the entity shapes record the canonical
@@ -441,21 +465,23 @@ func (r *convergeRunner) runCollectionStep(ctx context.Context, job SyncJob, p c
 	// Member-only items are non-hub creates: recorded here (the watermark
 	// count diverges from the canonical total) for accept — adopt onto
 	// the canonical home — or reject — keep local. Convergence itself
-	// never removes them. A truncated hub list cannot judge extras, and
-	// only the shapes that track a member count raise one — the entity
-	// shapes place the whole collection and have no extras channel here.
+	// never removes them. Skip raising an extras conflict when an active
+	// tombstone explains the excess (awaiting delete propagation; issue #369).
 	if plan.LoadMember != nil {
 		if memberAfter, hubTotal := memberCount, page.HubTotal; !page.Truncated && hubTotal > 0 && memberAfter > hubTotal {
-			s.recordConflict(SyncConflict{
-				Kind:        p.Kind,
-				Service:     target,
-				EntityKey:   library.MirrorEntityKey(p.Kind, p.SourceService, ""),
-				Subject:     plan.RowName,
-				Field:       ConflictFieldItems,
-				MemberValue: fmt.Sprintf("%d items", memberAfter),
-				LastValue:   fmt.Sprintf("%d items", hubTotal),
-				Source:      ConflictSourceConverge,
-			})
+			collectionKey := library.MirrorEntityKey(p.Kind, p.SourceService, "")
+			if s.Tombstones == nil || !s.Tombstones.Enabled() || !hasActiveTombstoneForKind(s.Tombstones, p.Kind, p.SourceService) {
+				s.recordConflict(SyncConflict{
+					Kind:        p.Kind,
+					Service:     target,
+					EntityKey:   collectionKey,
+					Subject:     plan.RowName,
+					Field:       ConflictFieldItems,
+					MemberValue: fmt.Sprintf("%d items", memberAfter),
+					LastValue:   fmt.Sprintf("%d items", hubTotal),
+					Source:      ConflictSourceConverge,
+				})
+			}
 		}
 	}
 
@@ -595,6 +621,12 @@ func (s *Runners) memberItemRefs(kind, target string) map[string]kinds.ItemRef {
 	}
 	byEntity := make(map[string]copies.Record, len(rows))
 	for _, row := range rows {
+		// Skip rows deleted on purpose via tombstones (issue #369): a restored
+		// or re-created hub item must create fresh on members rather than
+		// If-Match patching a deleted remote ID.
+		if row.Status == copies.CopyStatusDeleted {
+			continue
+		}
 		prev, ok := byEntity[row.EntityKey]
 		if !ok || (prev.Watermark == "" && row.Watermark != "") {
 			byEntity[row.EntityKey] = row
@@ -608,6 +640,21 @@ func (s *Runners) memberItemRefs(kind, target string) map[string]kinds.ItemRef {
 		out[key] = kinds.ItemRef{ExternalID: row.ExternalID, ETag: etag}
 	}
 	return out
+}
+
+// hasActiveTombstoneForKind reports whether any active tombstone exists for
+// (kind, sourceService) — used to avoid false extras conflicts while a hub
+// deletion awaits propagation (issue #369).
+func hasActiveTombstoneForKind(store *TombstoneStore, kind, sourceService string) bool {
+	if store == nil || !store.Enabled() {
+		return false
+	}
+	return len(store.List(TombstoneFilter{
+		Status:  "active",
+		Kind:    kind,
+		Service: sourceService,
+		Limit:   1,
+	})) > 0
 }
 
 // recordConflicts records placement If-Match refusals as record conflicts:
@@ -656,6 +703,11 @@ func (r *convergeRunner) runPlaylistStep(ctx context.Context, job SyncJob, p con
 			return st, err
 		}
 		if p.SourceID == "" {
+			// Detect items deleted directly on the canonical home once this
+			// member's playlist list has been completely enumerated (issue #369).
+			if !p.Truncated && job.Trigger != shared.SyncTriggerTombstoneRestore {
+				s.detectHubDeletions(ctx, p.Kind, p.SourceService, target, plan, false)
+			}
 			// This member's source list is exhausted: emit its concrete
 			// per-target sync operation, then chain to the next member or
 			// close the job when all targets are done.

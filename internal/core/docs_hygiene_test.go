@@ -112,6 +112,7 @@ func TestUserFacingDocs_NoIssueRefs(t *testing.T) {
 		filepath.Join("docs", "configuration.md"),
 		filepath.Join("docs", "observability.md"),
 		filepath.Join("docs", "data-hygiene.md"),
+		filepath.Join("docs", "sync-delete-propagation.md"),
 	}
 	connectDir := filepath.Join(root, "docs", "connect")
 	entries, err := os.ReadDir(connectDir)

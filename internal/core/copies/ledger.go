@@ -44,10 +44,14 @@ const (
 	CopyProvenanceShare = "share"
 
 	// Copy status values. "unknown" is the default until a check runs.
+	// "deleted" marks a copy deleted on purpose via a sync tombstone, distinct
+	// from "missing" (unexplained upstream absence, issue #369). Copy ledger
+	// rows are never deleted during delete propagation.
 	CopyStatusUnknown = "unknown"
 	CopyStatusInSync  = "in_sync"
 	CopyStatusStale   = "stale"
 	CopyStatusMissing = "missing"
+	CopyStatusDeleted = "deleted"
 
 	copyLedgerSchema = `
 CREATE TABLE IF NOT EXISTS copy_records (
@@ -484,6 +488,7 @@ type Freshness struct {
 	InSync      int    `json:"in_sync"`
 	Stale       int    `json:"stale"`
 	Missing     int    `json:"missing"`
+	Deleted     int    `json:"deleted"`
 	Unknown     int    `json:"unknown"`
 	Unchecked   int    `json:"unchecked"`
 	Checked     int    `json:"checked"`
@@ -502,6 +507,7 @@ SELECT kind,
   SUM(CASE WHEN status='in_sync' THEN 1 ELSE 0 END),
   SUM(CASE WHEN status='stale' THEN 1 ELSE 0 END),
   SUM(CASE WHEN status='missing' THEN 1 ELSE 0 END),
+  SUM(CASE WHEN status='deleted' THEN 1 ELSE 0 END),
   SUM(CASE WHEN status='unknown' THEN 1 ELSE 0 END),
   SUM(CASE WHEN last_checked_at='' THEN 1 ELSE 0 END),
   COUNT(*),
@@ -518,12 +524,12 @@ ORDER BY kind
 	out := make([]Freshness, 0, 8)
 	for rows.Next() {
 		var f Freshness
-		var inSync, stale, missing, unknown, unchecked, total int
+		var inSync, stale, missing, deleted, unknown, unchecked, total int
 		var lastChecked sql.NullString
-		if err := rows.Scan(&f.Kind, &inSync, &stale, &missing, &unknown, &unchecked, &total, &lastChecked); err != nil {
+		if err := rows.Scan(&f.Kind, &inSync, &stale, &missing, &deleted, &unknown, &unchecked, &total, &lastChecked); err != nil {
 			break
 		}
-		f.InSync, f.Stale, f.Missing, f.Unknown = inSync, stale, missing, unknown
+		f.InSync, f.Stale, f.Missing, f.Deleted, f.Unknown = inSync, stale, missing, deleted, unknown
 		f.Unchecked, f.Total = unchecked, total
 		f.Checked = total - unchecked
 		if lastChecked.Valid {
@@ -532,6 +538,112 @@ ORDER BY kind
 		out = append(out, f)
 	}
 	return out
+}
+
+// MarkDeleted transitions one copy row to status='deleted' (deleted on purpose
+// via a sync tombstone, issue #369) without deleting the copy ledger row.
+func (c *Ledger) MarkDeleted(kind, entityKey, service, externalID, note string) error {
+	if !c.Enabled() {
+		return nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := c.db.Exec(`
+UPDATE copy_records
+SET status=?, note=CASE WHEN ? <> '' THEN ? ELSE note END,
+    last_checked_at=?, updated_at=?
+WHERE kind=? AND entity_key=? AND service=? AND external_id=?
+`, CopyStatusDeleted, strings.TrimSpace(note), strings.TrimSpace(note), now, now,
+		strings.TrimSpace(kind), strings.TrimSpace(entityKey), strings.TrimSpace(service), strings.TrimSpace(externalID))
+	return err
+}
+
+// MarkEntityDeleted transitions every copy row for (kind, entity_key, service)
+// to status='deleted' without deleting ledger rows. Returns how many rows changed.
+func (c *Ledger) MarkEntityDeleted(kind, entityKey, service, note string) (int, error) {
+	if !c.Enabled() {
+		return 0, nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	kind = strings.TrimSpace(kind)
+	entityKey = strings.TrimSpace(entityKey)
+	service = strings.TrimSpace(service)
+	note = strings.TrimSpace(note)
+	var res sql.Result
+	var err error
+	if service != "" {
+		res, err = c.db.Exec(`
+UPDATE copy_records
+SET status=?, note=CASE WHEN ? <> '' THEN ? ELSE note END,
+    last_checked_at=?, updated_at=?
+WHERE kind=? AND entity_key=? AND service=?
+`, CopyStatusDeleted, note, note, now, now, kind, entityKey, service)
+	} else {
+		res, err = c.db.Exec(`
+UPDATE copy_records
+SET status=?, note=CASE WHEN ? <> '' THEN ? ELSE note END,
+    last_checked_at=?, updated_at=?
+WHERE kind=? AND entity_key=?
+`, CopyStatusDeleted, note, note, now, now, kind, entityKey)
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// MarkSourceDeleted transitions hub-side copy rows for (kind, source_service,
+// source_id) to status='deleted' without deleting ledger rows. Returns how many
+// rows changed.
+func (c *Ledger) MarkSourceDeleted(kind, sourceService, sourceID, note string) (int, error) {
+	if !c.Enabled() {
+		return 0, nil
+	}
+	kind = strings.TrimSpace(kind)
+	sourceService = strings.TrimSpace(sourceService)
+	sourceID = strings.TrimSpace(sourceID)
+	if kind == "" || sourceService == "" || sourceID == "" {
+		return 0, nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	note = strings.TrimSpace(note)
+	res, err := c.db.Exec(`
+UPDATE copy_records
+SET status=?, note=CASE WHEN ? <> '' THEN ? ELSE note END,
+    last_checked_at=?, updated_at=?
+WHERE kind=? AND source_service=? AND source_id=? AND service=source_service
+`, CopyStatusDeleted, note, note, now, now, kind, sourceService, sourceID)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// RestoreEntityStatus transitions copy rows matching (kind, entity_key) whose
+// status is 'deleted' back to targetStatus (used when dismissing a tombstone
+// for an item still present on the canonical home). Never deletes rows.
+func (c *Ledger) RestoreEntityStatus(kind, entityKey, targetStatus string) (int, error) {
+	if !c.Enabled() {
+		return 0, nil
+	}
+	kind = strings.TrimSpace(kind)
+	entityKey = strings.TrimSpace(entityKey)
+	targetStatus = strings.TrimSpace(targetStatus)
+	if targetStatus == "" {
+		targetStatus = CopyStatusUnknown
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	res, err := c.db.Exec(`
+UPDATE copy_records
+SET status=?, updated_at=?
+WHERE kind=? AND entity_key=? AND status=?
+`, targetStatus, now, kind, entityKey, CopyStatusDeleted)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
 }
 
 // Delete removes one copy row.

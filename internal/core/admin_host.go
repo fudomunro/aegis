@@ -46,6 +46,8 @@ func (s *Server) admin() *admin.Handlers {
 				SyncSchedules: s.syncSchedules,
 				SyncConflicts: s.syncConflicts,
 				Conflicts:     s.runners(),
+				SyncTombstones: s.syncTombstones,
+				Tombstones:    s.runners(),
 				Hygiene:       s.hygiene,
 				Metrics:       s.metrics,
 				Prom:          s.prom,
@@ -90,10 +92,17 @@ func (x searchStatus) CountsByKind() (map[string]int, error) {
 func (s *Server) serviceFactsOf(svc Service) admin.ServiceFacts {
 	rows := make([]shared.SyncRelationship, 0, len(svc.SyncRelationships))
 	for kind, canonical := range svc.SyncRelationships {
+		delPolicy := shared.SyncDeletePolicyManual
+		if p, ok := svc.SyncDeletePolicies[kind]; ok && p != "" {
+			delPolicy = shared.NormalizeSyncDeletePolicy(p)
+		}
+		delMode := svc.SyncDeleteModes[kind]
 		rows = append(rows, shared.SyncRelationship{
-			Kind:      kind,
-			Canonical: canonical,
-			ReadOnly:  !s.syncKindWriteCapable(kind, s.connectors[svc.ID]),
+			Kind:         kind,
+			Canonical:    canonical,
+			ReadOnly:     !s.syncKindWriteCapable(kind, s.connectors[svc.ID]),
+			DeletePolicy: delPolicy,
+			DeleteMode:   delMode,
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Kind < rows[j].Kind })
@@ -374,6 +383,7 @@ func (s *Server) runners() *syncjobs.Runners {
 				Copies:      s.copyLedger,
 				Jobs:        s.syncJobs,
 				Conflicts:   s.syncConflicts,
+				Tombstones:  s.syncTombstones,
 				Hygiene:     s.hygiene,
 				DataDir:     s.dataDir,
 				Version:     Version,
@@ -386,6 +396,9 @@ func (s *Server) runners() *syncjobs.Runners {
 	}
 	if s.syncDomain != nil && s.syncDomain.Jobs == nil && s.syncJobs != nil {
 		s.syncDomain.Jobs = s.syncJobs
+	}
+	if s.syncDomain != nil && s.syncDomain.Tombstones == nil && s.syncTombstones != nil {
+		s.syncDomain.Tombstones = s.syncTombstones
 	}
 	return s.syncDomain
 }
@@ -415,6 +428,17 @@ func (s *Server) SyncGroup(kind string) (string, []string) {
 		}
 	}
 	return hub, members
+}
+
+// SyncDeletePolicy implements syncjobs.Host (issue #369): returns the delete
+// propagation policy ("manual" or "propagate") and optional delete mode
+// override configured on the canonical home's sync relationship for kind.
+func (s *Server) SyncDeletePolicy(kind string) (policy, mode string) {
+	hub, _ := s.SyncGroup(kind)
+	if hub == "" || s.config == nil {
+		return shared.SyncDeletePolicyManual, ""
+	}
+	return s.config.SyncDeletePolicyFor(hub, kind)
 }
 
 // RunMailIngest implements admin.Host — one ingest walk shared with the sync

@@ -202,12 +202,12 @@ func (c *MicrosoftContactsConnector) HandleGetContact(w http.ResponseWriter, r *
 
 // microsoftContact is the subset of a Graph contact record we use.
 type microsoftContact struct {
-	ID                   string `json:"id"`
-	ETag                 string `json:"@odata.etag"`
-	DisplayName          string `json:"displayName"`
-	GivenName            string `json:"givenName"`
-	Surname              string `json:"surname"`
-	EmailAddresses       []struct {
+	ID             string `json:"id"`
+	ETag           string `json:"@odata.etag"`
+	DisplayName    string `json:"displayName"`
+	GivenName      string `json:"givenName"`
+	Surname        string `json:"surname"`
+	EmailAddresses []struct {
 		Name    string `json:"name"`
 		Address string `json:"address"`
 	} `json:"emailAddresses"`
@@ -239,6 +239,15 @@ func (e *microsoftHTTPError) Error() string {
 		return fmt.Sprintf("microsoft graph %s returned %d: %s", op, e.statusCode, e.detail)
 	}
 	return fmt.Sprintf("microsoft graph %s returned %d", op, e.statusCode)
+}
+
+// RetryAfterDuration returns the upstream Retry-After backoff suggested by
+// Microsoft Graph (429/throttled responses), or 0 when none was supplied.
+func (e *microsoftHTTPError) RetryAfterDuration() time.Duration {
+	if e == nil {
+		return 0
+	}
+	return e.retryAfter
 }
 
 func parseMicrosoftRetryAfter(h http.Header) time.Duration {

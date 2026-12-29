@@ -502,3 +502,120 @@ func (c *YouTubeMusicConnector) searchChannelID(ctx context.Context, a kinds.Art
 	channelID, _ := id["channelId"].(string)
 	return channelID, nil
 }
+
+// --- delete propagation (issue #369) ---
+
+// DeletePlaylist implements kinds.PlaylistDeleteProvider over YouTube Data API
+// (DELETE /playlists?id=...). 404 reports alreadyGone=true idempotently.
+func (c *YouTubeMusicConnector) DeletePlaylist(ctx context.Context, playlistID string) (bool, error) {
+	playlistID = strings.TrimSpace(playlistID)
+	if playlistID == "" {
+		return true, nil
+	}
+	_, status, err := apiJSON(ctx, c.host, YouTubeMusicServiceID, "DELETE", "/playlists",
+		url.Values{"id": []string{playlistID}}, nil)
+	if err != nil {
+		if status == http.StatusNotFound || status == http.StatusGone {
+			return true, nil
+		}
+		return false, err
+	}
+	return false, nil
+}
+
+// EmptyPlaylist implements kinds.PlaylistEmptyProvider by removing all
+// playlistItems from playlistID without deleting the playlist itself.
+func (c *YouTubeMusicConnector) EmptyPlaylist(ctx context.Context, playlistID string) (int, bool, error) {
+	playlistID = strings.TrimSpace(playlistID)
+	if playlistID == "" {
+		return 0, true, nil
+	}
+	entries, err := youtubePlaylistEntries(ctx, c, playlistID)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "404") || strings.Contains(strings.ToLower(err.Error()), "not found") {
+			return 0, true, nil
+		}
+		return 0, false, err
+	}
+	removed := 0
+	for _, e := range entries {
+		if _, status, derr := apiJSON(ctx, c.host, YouTubeMusicServiceID, "DELETE", "/playlistItems",
+			url.Values{"id": []string{e.itemID}}, nil); derr != nil {
+			if status == http.StatusNotFound {
+				continue
+			}
+			return removed, false, derr
+		}
+		removed++
+	}
+	return removed, false, nil
+}
+
+// UnlikeTracks implements kinds.LikedTrackDeleteProvider by clearing the
+// video rating (POST /videos/rate?id=...&rating=none).
+func (c *YouTubeMusicConnector) UnlikeTracks(ctx context.Context, tracks []kinds.Track) (kinds.UnsaveResult, error) {
+	var res kinds.UnsaveResult
+	seen := map[string]bool{}
+	for _, t := range tracks {
+		id, _ := placeTrackLocalRef(t, YouTubeMusicServiceID)
+		if id == "" {
+			res.Skipped = append(res.Skipped, kinds.PlaceSkip{Name: placeTrackDisplay(t), Reason: "no service-local video id on youtube-music"})
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if _, status, err := apiJSON(ctx, c.host, YouTubeMusicServiceID, "POST", "/videos/rate",
+			url.Values{"id": []string{id}, "rating": []string{"none"}}, nil); err != nil {
+			if status == http.StatusNotFound {
+				res.AlreadyGone++
+				continue
+			}
+			return res, err
+		}
+		res.Removed++
+	}
+	return res, nil
+}
+
+// UnfollowArtists implements kinds.ArtistDeleteProvider by removing channel
+// subscriptions for the specified channels.
+func (c *YouTubeMusicConnector) UnfollowArtists(ctx context.Context, artists []kinds.Artist) (kinds.UnsaveResult, error) {
+	var res kinds.UnsaveResult
+	for _, a := range artists {
+		chID := placeArtistLocalRef(a, YouTubeMusicServiceID)
+		if chID == "" {
+			res.Skipped = append(res.Skipped, kinds.PlaceSkip{Name: placeArtistDisplay(a), Reason: "no service-local channel id on youtube-music"})
+			continue
+		}
+		raw, _, err := apiJSON(ctx, c.host, YouTubeMusicServiceID, "GET", "/subscriptions",
+			url.Values{"part": []string{"id"}, "mine": []string{"true"}, "forChannelId": []string{chID}}, nil)
+		if err != nil {
+			return res, err
+		}
+		items, _ := raw["items"].([]any)
+		if len(items) == 0 {
+			res.AlreadyGone++
+			continue
+		}
+		subID := ""
+		if first, ok := items[0].(map[string]any); ok {
+			subID, _ = first["id"].(string)
+		}
+		if subID == "" {
+			res.AlreadyGone++
+			continue
+		}
+		if _, status, err := apiJSON(ctx, c.host, YouTubeMusicServiceID, "DELETE", "/subscriptions",
+			url.Values{"id": []string{subID}}, nil); err != nil {
+			if status == http.StatusNotFound {
+				res.AlreadyGone++
+				continue
+			}
+			return res, err
+		}
+		res.Removed++
+	}
+	return res, nil
+}

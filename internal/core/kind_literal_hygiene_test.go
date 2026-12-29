@@ -171,14 +171,18 @@ func TestHygieneCoreAndAdmin_ProviderAndKindFree(t *testing.T) {
 	for _, rel := range []string{
 		"internal/shared/hygiene.go",
 		"internal/shared/sync.go",
+		"internal/shared/tombstone.go",
 		"internal/connectors/hygiene.go",
 		"internal/kinds/hygiene_dedupe.go",
 		"internal/core/hygiene/store.go",
 		"internal/admin/hygiene_admin.go",
 		"internal/admin/sync_activity_admin.go",
+		"internal/admin/tombstones_admin.go",
 		"internal/syncjobs/hygiene_runner.go",
 		"internal/syncjobs/operations.go",
 		"internal/syncjobs/op_record.go",
+		"internal/syncjobs/delete_runner.go",
+		"internal/syncjobs/tombstones.go",
 	} {
 		scanFile(rel, true)
 	}

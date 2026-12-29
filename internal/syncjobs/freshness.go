@@ -8,8 +8,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/core/copies"
 	"github.com/fudomunro/aegis/internal/kinds"
+	"github.com/fudomunro/aegis/internal/shared"
 )
 
 // Copy freshness checks (issue #227 phase 2, closing the observational
@@ -197,12 +199,29 @@ func (e *FreshnessEngine) RunBatch(ctx context.Context, kind string, afterID int
 					"kind", rec.Kind, "service", rec.Service,
 					"external_id", rec.ExternalID, "reason", res.Skip)
 			}
-		} else {
+		} else if res.Checked {
+			activeTS, hasTS := e.activeTombstoneFor(rec)
+			if rec.Status == copies.CopyStatusDeleted && !hasTS {
+				// Deleted on purpose in the past and no active tombstone remains
+				// (e.g. recovery window elapsed): keep 'deleted', never re-flag as 'missing'.
+				out.Checked++
+				continue
+			}
+			if hasTS && !res.Exists {
+				// Absent upstream matches an active tombstone: deleted on purpose,
+				// not an unexplained missing copy (issue #369).
+				if err := e.run.Copies.MarkChecked(rec.Kind, rec.EntityKey, rec.Service, rec.ExternalID, copies.CopyStatusDeleted); err != nil {
+					e.logger.Warn("copy freshness stamp failed",
+						"kind", rec.Kind, "service", rec.Service, "error", err)
+				}
+				out.Checked++
+				continue
+			}
 			if err := e.run.Copies.MarkChecked(rec.Kind, rec.EntityKey, rec.Service, rec.ExternalID, res.Status); err != nil {
 				e.logger.Warn("copy freshness stamp failed",
 					"kind", rec.Kind, "service", rec.Service, "error", err)
 			}
-			e.recordDivergence(rec, res.Cur, res.Exists)
+			e.recordDivergence(rec, res.Cur, res.Exists, activeTS, hasTS)
 			out.Checked++
 			switch res.Status {
 			case copies.CopyStatusStale:
@@ -221,18 +240,39 @@ func (e *FreshnessEngine) RunBatch(ctx context.Context, kind string, afterID int
 	return out, nil
 }
 
+// activeTombstoneFor checks whether an active (non-restored, non-expired)
+// sync tombstone covers rec (issue #369).
+func (e *FreshnessEngine) activeTombstoneFor(rec copies.Record) (shared.SyncTombstone, bool) {
+	if e == nil || e.run == nil || e.run.Tombstones == nil || !e.run.Tombstones.Enabled() {
+		return shared.SyncTombstone{}, false
+	}
+	if ts, ok := e.run.Tombstones.FindActiveForEntity(rec.Kind, rec.EntityKey); ok {
+		return ts, true
+	}
+	return shared.SyncTombstone{}, false
+}
+
 // recordDivergence files a sync conflict when a member copy's live tokens
 // diverge from its watermark (issue #365 phase 3). Only sync-group members
 // are in scope: a plain mirror target has no canonical home to accept into
 // or reject against, and the canonical home's own rows record its edits —
-// which propagate rather than conflict.
-func (e *FreshnessEngine) recordDivergence(rec copies.Record, cur copies.Version, exists bool) {
-	field := classifyCopyDivergence(rec.Version, cur, exists)
-	if field == "" || e.run == nil || e.run.Host == nil {
+// which propagate rather than conflict (except when the canonical home item
+// itself vanishes, which can create a pending hub_detect tombstone; issue #369).
+func (e *FreshnessEngine) recordDivergence(rec copies.Record, cur copies.Version, exists bool, activeTS shared.SyncTombstone, hasTS bool) {
+	if e == nil || e.run == nil || e.run.Host == nil {
 		return
 	}
 	hub, members := e.run.Host.SyncGroup(rec.Kind)
-	if hub == "" || hub == rec.Service {
+	if hub == "" {
+		return
+	}
+	if hub == rec.Service {
+		// Item vanished on the canonical home itself: record a pending hub_detect
+		// tombstone when the kind supports delete propagation and has write-capable
+		// members (never auto-deleting from a freshness check; issue #369).
+		if !exists && !hasTS && rec.Status != copies.CopyStatusDeleted {
+			e.maybeRecordHubMissingTombstone(rec, hub, members)
+		}
 		return
 	}
 	inGroup := false
@@ -245,6 +285,41 @@ func (e *FreshnessEngine) recordDivergence(rec copies.Record, cur copies.Version
 	if !inGroup {
 		return
 	}
+	if hasTS {
+		// Honor an operator's explicit Reject (kept) on this member copy so
+		// freshness never re-flags it on subsequent runs (issue #369).
+		if activeTS.MemberStates != nil && activeTS.MemberStates[rec.Service].Status == shared.TombstoneMemberKept {
+			return
+		}
+		// An active tombstone exists for this entity on the canonical home:
+		// only flag a delete conflict if the member copy STILL exists AND diverged
+		// from its recorded watermark (otherwise propagation will handle it).
+		if !exists {
+			return
+		}
+		field := classifyCopyDivergence(rec.Version, cur, exists)
+		if field == "" {
+			return
+		}
+		e.run.recordConflict(SyncConflict{
+			Kind:        rec.Kind,
+			Service:     rec.Service,
+			EntityKey:   rec.EntityKey,
+			ExternalID:  rec.ExternalID,
+			Subject:     rec.Version.Name,
+			Field:       ConflictFieldDelete,
+			MemberValue: divergenceMemberValue(field, cur, exists),
+			LastValue:   "deleted on canonical home",
+			Source:      ConflictSourceDelete,
+			TombstoneID: activeTS.ID,
+			Note:        "Canonical home deleted this item; member copy diverged",
+		})
+		return
+	}
+	field := classifyCopyDivergence(rec.Version, cur, exists)
+	if field == "" {
+		return
+	}
 	e.run.recordConflict(SyncConflict{
 		Kind:        rec.Kind,
 		Service:     rec.Service,
@@ -255,6 +330,45 @@ func (e *FreshnessEngine) recordDivergence(rec copies.Record, cur copies.Version
 		MemberValue: divergenceMemberValue(field, cur, exists),
 		LastValue:   divergenceLastValue(field, rec.Version),
 		Source:      ConflictSourceFreshness,
+	})
+}
+
+// maybeRecordHubMissingTombstone records a pending hub_detect tombstone when a
+// previously synced item vanishes from the canonical home during a freshness
+// pass (issue #369). Never deletes anything upstream on its own.
+func (e *FreshnessEngine) maybeRecordHubMissingTombstone(rec copies.Record, hub string, members []string) {
+	if e == nil || e.run == nil || e.run.Tombstones == nil || !e.run.Tombstones.Enabled() {
+		return
+	}
+	if connectors.LocalImportStoreIDs()[hub] {
+		return
+	}
+	plan := e.run.planFor(rec.Kind)
+	if plan == nil || plan.DeleteOps == nil || !plan.DeleteOps.Semantics.Supported || plan.DeleteOps.Semantics.ItemLevelOnly {
+		return
+	}
+	if len(e.run.eligibleDeleteTargets(rec.Kind, plan, hub, members)) == 0 {
+		return
+	}
+	deleteMode := plan.DeleteOps.Semantics.Mode
+	if _, relMode := e.run.Host.SyncDeletePolicy(rec.Kind); relMode != "" && tombstoneModeAllowed(plan.DeleteOps.Semantics, relMode) {
+		deleteMode = relMode
+	}
+	if deleteMode == "" {
+		deleteMode = shared.TombstoneDeleteModeEntity
+	}
+	_, _ = e.run.Tombstones.Upsert(shared.SyncTombstone{
+		Kind:          rec.Kind,
+		SourceService: hub,
+		SourceID:      rec.SourceID,
+		EntityKey:     rec.EntityKey,
+		ExternalID:    rec.ExternalID,
+		Subject:       rec.Version.Name,
+		DeleteMode:    deleteMode,
+		Status:        shared.TombstoneStatusPending,
+		Source:        shared.TombstoneSourceHubDetect,
+		Reason:        "missing on canonical home during freshness check",
+		MemberStates:  map[string]shared.TombstoneMemberResult{},
 	})
 }
 

@@ -808,6 +808,14 @@ POST /v1/admin/sync/pause — hold sync work {"service":"spotify","reason":"quot
 POST /v1/admin/sync/resume — release a paused scope {"service":"spotify"}
 POST /v1/admin/sync/schedules/{id}/enable — resume a paused sync schedule
 POST /v1/admin/sync/schedules/{id}/disable — pause a sync schedule
+GET /v1/admin/sync/conflicts — detected non-hub divergences (?status=open&kind=)
+POST /v1/admin/sync/conflicts/{id}/accept — accept a non-hub edit (or confirm a delete / adopt a missing copy's deletion via tombstone)
+POST /v1/admin/sync/conflicts/{id}/reject — reject a non-hub edit (re-converge from canonical home, or keep a diverged copy on a delete conflict)
+GET /v1/admin/sync/tombstones — list durable sync tombstones (?status=all|active|restorable|pending|propagating|propagated|partial|restored|dismissed|expired&kind=&service=&entity_key=&include_expired=&limit=); returns tombstones[], delete_semantics per registered kind, retention_days, and per-tombstone can_restore
+POST /v1/admin/sync/tombstones — record a sync tombstone {"kind","source_service","source_id","entity_key","subject","delete_mode","delete_on_hub","propagate","dry_run"}
+POST /v1/admin/sync/tombstones/{id}/propagate — enqueue delete propagation {"dry_run":false,"force_service":""}
+POST /v1/admin/sync/tombstones/{id}/restore — undo a tombstone within its retention window {"from_service":""} (restores from saved snapshot or a surviving member, then enqueues convergence)
+POST /v1/admin/sync/tombstones/{id}/dismiss — dismiss a pending tombstone {"note":""} without deleting upstream
 GET /v1/admin/library/{kind} — admin Library tab preview (; not counted as agent Home access)
 GET /v1/admin/search/status — search index health: enabled, path, per-kind searchable flag + indexed doc counts
 GET /v1/admin/permissions — kind-centric data grants editor model: agent level + relevant apps/sync per kind

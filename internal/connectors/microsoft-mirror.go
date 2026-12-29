@@ -20,10 +20,12 @@ import (
 // the default target.
 
 var (
-	_ kinds.ContactWriteProvider       = (*MicrosoftContactsConnector)(nil)
-	_ kinds.CalendarEventWriteProvider = (*MicrosoftCalendarConnector)(nil)
-	_ kinds.ContactDeltaProvider       = (*MicrosoftContactsConnector)(nil)
-	_ kinds.CalendarEventDeltaProvider = (*MicrosoftCalendarConnector)(nil)
+	_ kinds.ContactWriteProvider        = (*MicrosoftContactsConnector)(nil)
+	_ kinds.CalendarEventWriteProvider  = (*MicrosoftCalendarConnector)(nil)
+	_ kinds.ContactDeltaProvider        = (*MicrosoftContactsConnector)(nil)
+	_ kinds.CalendarEventDeltaProvider  = (*MicrosoftCalendarConnector)(nil)
+	_ kinds.ContactDeleteProvider       = (*MicrosoftContactsConnector)(nil)
+	_ kinds.CalendarEventDeleteProvider = (*MicrosoftCalendarConnector)(nil)
 )
 
 // microsoftContactWrite is the Graph create/update contact body subset.
@@ -194,6 +196,17 @@ func (c *MicrosoftContactsConnector) DeleteMicrosoftContact(ctx context.Context,
 	}
 }
 
+// DeleteContacts implements kinds.ContactDeleteProvider over Microsoft Graph
+// with If-Match etag optimistic concurrency (issue #369).
+func (c *MicrosoftContactsConnector) DeleteContacts(ctx context.Context, refs []kinds.DeleteEntityRef) (kinds.DeleteEntitiesResult, error) {
+	return runEntityDeletes(MicrosoftContactsServiceID, refs,
+		"remote contact changed (etag mismatch); not deleted",
+		func(ref kinds.DeleteEntityRef) (bool, error) {
+			err := c.DeleteMicrosoftContact(ctx, ref.ID, ref.ETag)
+			return false, err
+		})
+}
+
 // PlaceEvents implements kinds.CalendarEventWriteProvider over Microsoft
 // Graph. Events are placed on the Microsoft calendar the event already
 // carries for this service, else the user's default calendar — a foreign
@@ -249,6 +262,53 @@ func (c *MicrosoftCalendarConnector) PlaceEvents(ctx context.Context, events []k
 		result.Placed = append(result.Placed, kinds.PlaceRecord{Name: name, ExternalID: ref.ID, ETag: ref.ETag, EntityName: kinds.EventItemKey(ev)})
 	}
 	return result, nil
+}
+
+// DeleteMicrosoftEvent deletes one Microsoft Graph calendar event via DELETE
+// with optional If-Match etag optimistic concurrency (issue #369). 404/410
+// returns alreadyGone=true; 409/412 returns ErrConflict.
+func (c *MicrosoftCalendarConnector) DeleteMicrosoftEvent(ctx context.Context, id, etag string) (bool, error) {
+	logger := slog.With("service", MicrosoftCalendarServiceID)
+	token := c.host.GetValidToken(MicrosoftCalendarServiceID, logger)
+	if token == "" {
+		return false, kinds.ErrUnauthorized
+	}
+	id = strings.Trim(strings.TrimSpace(id), "/")
+	if id == "" {
+		return false, fmt.Errorf("microsoft event delete requires an id")
+	}
+	u := microsoftGraphURL(c.MicrosoftCalendarUpstreamBase(), "/me/events/"+url.PathEscape(id))
+	data, hdr, status, err := microsoftGraphDo(ctx, token, http.MethodDelete, u, etag, nil, 1<<20)
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case status >= 200 && status < 300:
+		return false, nil
+	case status == http.StatusUnauthorized:
+		return false, kinds.ErrUnauthorized
+	case status == http.StatusNotFound || status == http.StatusGone:
+		return true, nil
+	case status == http.StatusConflict || status == http.StatusPreconditionFailed:
+		return false, ErrConflict
+	default:
+		return false, &microsoftHTTPError{
+			op:         "delete event",
+			statusCode: status,
+			retryAfter: parseMicrosoftRetryAfter(hdr),
+			detail:     truncateBytes(data, 200),
+		}
+	}
+}
+
+// DeleteEvents implements kinds.CalendarEventDeleteProvider over Microsoft
+// Graph with If-Match etag optimistic concurrency (issue #369).
+func (c *MicrosoftCalendarConnector) DeleteEvents(ctx context.Context, refs []kinds.DeleteEntityRef) (kinds.DeleteEntitiesResult, error) {
+	return runEntityDeletes(MicrosoftCalendarServiceID, refs,
+		"remote event changed (etag mismatch); not deleted",
+		func(ref kinds.DeleteEntityRef) (bool, error) {
+			return c.DeleteMicrosoftEvent(ctx, ref.ID, ref.ETag)
+		})
 }
 
 // microsoftWriteEntity runs one Graph write and decodes the id + etag

@@ -23,6 +23,10 @@ type Host interface {
 	// home and the service IDs of every member row (issue #365). Empty hub
 	// means no member is designated. Members are in configuration order.
 	SyncGroup(kind string) (hub string, members []string)
+	// SyncDeletePolicy returns the configured delete-propagation policy
+	// ("manual" or "propagate") and optional delete-mode override on the
+	// canonical home's sync relationship for kind (issue #369).
+	SyncDeletePolicy(kind string) (policy, mode string)
 	// InvalidateLibraryKind drops cached aggregates for one library kind.
 	InvalidateLibraryKind(kind string)
 	// InvalidateService drops cached transport and library entries for one service.
@@ -57,6 +61,9 @@ type Runners struct {
 	// Conflicts is the durable conflict queue (issue #365 phase 3): the
 	// detected non-hub edits awaiting an accept/reject decision.
 	Conflicts *ConflictStore
+	// Tombstones is the durable sync tombstone store (issue #369): affirmative
+	// deletions retained within a recovery window for propagation and undo.
+	Tombstones *TombstoneStore
 	// Hygiene is the durable data-hygiene config and cleanup-opportunity store
 	// (issues #433, #434). Nil when disabled.
 	Hygiene *hygiene.Store
@@ -82,5 +89,6 @@ func (r *Runners) Register(reg *RunnerRegistry) {
 	registerCanaryRunners(reg, r)
 	registerFreshnessRunners(reg, r)
 	registerConvergeRunners(reg, r)
+	registerDeleteRunners(reg, r)
 	registerHygieneRunners(reg, r)
 }

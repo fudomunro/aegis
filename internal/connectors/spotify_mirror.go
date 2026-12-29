@@ -551,3 +551,181 @@ func (c *SpotifyConnector) searchArtistID(ctx context.Context, a kinds.Artist) (
 	}
 	return placeArtistLocalRef(hit, SpotifyServiceID), nil
 }
+
+// --- delete propagation (issue #369) ---
+
+// DeletePlaylist implements kinds.PlaylistDeleteProvider by unfollowing the
+// playlist on Spotify (DELETE /playlists/{id}/followers). 404 reports
+// alreadyGone=true idempotently.
+func (c *SpotifyConnector) DeletePlaylist(ctx context.Context, playlistID string) (bool, error) {
+	playlistID = strings.TrimSpace(playlistID)
+	if playlistID == "" {
+		return true, nil
+	}
+	_, status, err := apiJSON(ctx, c.host, SpotifyServiceID, "DELETE",
+		"/playlists/"+url.PathEscape(playlistID)+"/followers", nil, nil)
+	if err != nil {
+		if status == http.StatusNotFound || status == http.StatusGone {
+			return true, nil
+		}
+		return false, err
+	}
+	return false, nil
+}
+
+// EmptyPlaylist implements kinds.PlaylistEmptyProvider by removing all tracks
+// from a Spotify playlist in chunks of 100 without deleting the playlist itself.
+func (c *SpotifyConnector) EmptyPlaylist(ctx context.Context, playlistID string) (int, bool, error) {
+	playlistID = strings.TrimSpace(playlistID)
+	if playlistID == "" {
+		return 0, true, nil
+	}
+	var uris []string
+	cursor := ""
+	for i := 0; i < shared.LibraryPageCap; i++ {
+		_, page, err := c.ListPlaylistItems(ctx, playlistID, cursor, 100)
+		if err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "404") {
+				return 0, true, nil
+			}
+			return 0, false, err
+		}
+		for _, t := range page.Tracks {
+			_, uri := placeTrackLocalRef(t, SpotifyServiceID)
+			if uri == "" {
+				for _, src := range t.Sources {
+					if src.Service == SpotifyServiceID && src.ID != "" {
+						if strings.HasPrefix(src.ID, "spotify:track:") {
+							uri = src.ID
+						} else {
+							uri = "spotify:track:" + src.ID
+						}
+						break
+					}
+				}
+			}
+			if uri != "" {
+				uris = append(uris, uri)
+			}
+		}
+		if page.Next == "" {
+			break
+		}
+		cursor = page.Next
+	}
+	removed := 0
+	const chunk = 100
+	for i := 0; i < len(uris); i += chunk {
+		end := min(i+chunk, len(uris))
+		batch := make([]map[string]string, 0, end-i)
+		for _, u := range uris[i:end] {
+			batch = append(batch, map[string]string{"uri": u})
+		}
+		_, status, err := apiJSON(ctx, c.host, SpotifyServiceID, "DELETE",
+			"/playlists/"+url.PathEscape(playlistID)+"/tracks", nil,
+			map[string]any{"tracks": batch})
+		if err != nil {
+			if status == http.StatusNotFound {
+				return removed, true, nil
+			}
+			return removed, false, err
+		}
+		removed += end - i
+	}
+	return removed, false, nil
+}
+
+func spotifyDeleteChunks(ctx context.Context, host Host, path string, extra url.Values, ids []string) (int, error) {
+	const chunk = 50
+	removed := 0
+	for i := 0; i < len(ids); i += chunk {
+		end := min(i+chunk, len(ids))
+		q := url.Values{"ids": []string{strings.Join(ids[i:end], ",")}}
+		for k, vs := range extra {
+			q[k] = vs
+		}
+		if _, _, err := apiJSON(ctx, host, SpotifyServiceID, "DELETE", path, q, nil); err != nil {
+			return removed, err
+		}
+		removed += end - i
+	}
+	return removed, nil
+}
+
+// UnlikeTracks implements kinds.LikedTrackDeleteProvider over Spotify's
+// saved-tracks endpoint (DELETE /me/tracks). Only the passed tracks are unliked.
+func (c *SpotifyConnector) UnlikeTracks(ctx context.Context, tracks []kinds.Track) (kinds.UnsaveResult, error) {
+	var ids []string
+	var skips []kinds.PlaceSkip
+	seen := map[string]bool{}
+	for _, t := range tracks {
+		id, uri := placeTrackLocalRef(t, SpotifyServiceID)
+		if id == "" && strings.HasPrefix(uri, "spotify:track:") {
+			id = strings.TrimPrefix(uri, "spotify:track:")
+		}
+		if id == "" {
+			skips = append(skips, kinds.PlaceSkip{Name: placeTrackDisplay(t), Reason: "no service-local track id on spotify"})
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return kinds.UnsaveResult{Skipped: skips}, nil
+	}
+	removed, err := spotifyDeleteChunks(ctx, c.host, "/me/tracks", nil, ids)
+	return kinds.UnsaveResult{Removed: removed, Skipped: skips}, err
+}
+
+// UnsaveAlbums implements kinds.AlbumDeleteProvider over Spotify's saved-albums
+// endpoint (DELETE /me/albums).
+func (c *SpotifyConnector) UnsaveAlbums(ctx context.Context, albums []kinds.Album) (kinds.UnsaveResult, error) {
+	var ids []string
+	var skips []kinds.PlaceSkip
+	seen := map[string]bool{}
+	for _, a := range albums {
+		id := placeAlbumLocalRef(a, SpotifyServiceID)
+		if id == "" {
+			skips = append(skips, kinds.PlaceSkip{Name: placeAlbumDisplay(a), Reason: "no service-local album id on spotify"})
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return kinds.UnsaveResult{Skipped: skips}, nil
+	}
+	removed, err := spotifyDeleteChunks(ctx, c.host, "/me/albums", nil, ids)
+	return kinds.UnsaveResult{Removed: removed, Skipped: skips}, err
+}
+
+// UnfollowArtists implements kinds.ArtistDeleteProvider over Spotify's
+// following endpoint (DELETE /me/following?type=artist).
+func (c *SpotifyConnector) UnfollowArtists(ctx context.Context, artists []kinds.Artist) (kinds.UnsaveResult, error) {
+	var ids []string
+	var skips []kinds.PlaceSkip
+	seen := map[string]bool{}
+	for _, a := range artists {
+		id := placeArtistLocalRef(a, SpotifyServiceID)
+		if id == "" {
+			skips = append(skips, kinds.PlaceSkip{Name: placeArtistDisplay(a), Reason: "no service-local artist id on spotify"})
+			continue
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return kinds.UnsaveResult{Skipped: skips}, nil
+	}
+	removed, err := spotifyDeleteChunks(ctx, c.host, "/me/following", url.Values{"type": []string{"artist"}}, ids)
+	return kinds.UnsaveResult{Removed: removed, Skipped: skips}, err
+}

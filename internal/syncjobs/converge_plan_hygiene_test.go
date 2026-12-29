@@ -19,7 +19,7 @@ import (
 // forms the per-kind switch regrew in before the plans absorbed it. Job
 // types, conflict fields, and shape names are engine vocabulary and pass.
 
-var convergeEngineFiles = []string{"converge_runner.go", "resolve.go"}
+var convergeEngineFiles = []string{"converge_runner.go", "resolve.go", "delete_runner.go", "tombstones.go"}
 
 func TestConvergeEngineNeverNamesAKind(t *testing.T) {
 	kindIDs := map[string]bool{}

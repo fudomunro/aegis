@@ -29,9 +29,11 @@ func (h *Handlers) HandleAdminServiceSync(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req struct {
-		Kind       string `json:"kind"`
-		Canonical  bool   `json:"canonical"`
-		Projection string `json:"projection"`
+		Kind         string  `json:"kind"`
+		Canonical    bool    `json:"canonical"`
+		Projection   string  `json:"projection"`
+		DeletePolicy *string `json:"delete_policy"`
+		DeleteMode   *string `json:"delete_mode"`
 	}
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
@@ -43,7 +45,20 @@ func (h *Handlers) HandleAdminServiceSync(w http.ResponseWriter, r *http.Request
 		shared.WriteJSONError(w, http.StatusBadRequest, "kind is required")
 		return
 	}
-	rel := shared.SyncRelationship{Kind: req.Kind, Canonical: req.Canonical, Projection: req.Projection}
+	rel := shared.SyncRelationship{
+		Kind:       req.Kind,
+		Canonical:  req.Canonical,
+		Projection: req.Projection,
+	}
+	if req.DeletePolicy != nil {
+		rel.DeletePolicy = *req.DeletePolicy
+	}
+	if req.DeleteMode != nil {
+		rel.DeleteMode = *req.DeleteMode
+		if strings.TrimSpace(*req.DeleteMode) == "" {
+			rel.ClearDeleteMode = true
+		}
+	}
 	if err := h.Host.SetSyncRelationship(id, rel); err != nil {
 		h.Host.Logger(r, "admin_service_sync").
 			Warn("failed to update sync relationship", "service", id, "kind", req.Kind, "error", err)
