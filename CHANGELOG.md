@@ -26,6 +26,37 @@ issue numbers; this file is where that context lives.
 
 ### Added
 
+- **Photo identity ladder, sync convergence, and Immich write/delete surface (issue #376).**
+  Established a kind-owned, rule-extensible **photo identity** ladder in
+  `internal/kinds` (`PhotoIdentity`, `PhotoHash`, `PhotoMatchPolicy`,
+  `PhotoMatchRule`, `PhotoMatchLadder`, `PhotoMatcher`, `PhotosMatch`,
+  `PhotoMatchKey`, `PhotoItemKey`, and within-service duplicate grouping via
+  `FindDuplicatePhotos` / `SelectCanonicalPhoto`) so content-hash matches
+  (`match=content_hash`) and asymmetric capture-metadata fallbacks
+  (`match=taken_at_dimensions`, guarded by camera make/model when both sides
+  declare one) merge order-independently while distinct compatible hashes never
+  merge and future hygiene/cleanup identification methods (perceptual hashes,
+  provider duplicate cluster IDs, custom rules) plug in without changing callers.
+  Added `EntityID` and `Match` fields to the neutral `Photo` model, declared
+  `photos` as a ready sync participant (`SyncParticipant: true`,
+  `SyncIdentity.Ready: true`) in `BuiltinLibraryKinds`, and added typed photo
+  write/delete/paging/metadata/trash-restore provider seams
+  (`PhotoWriteProvider`, `PhotoDeleteProvider`, `PhotoPageProvider`,
+  `PhotoMetaProvider`, `PhotoTrashRestoreProvider`) plus the kind-owned
+  `photosConvergePlan` (ephemeral in-memory byte transfer — Aegis still never
+  stores media — dry-run classification, member-extras conflict adoption, and
+  `DeleteOps` with metadata-only tombstone snapshots) in `internal/kinds`.
+  Implemented the write, bulk-upload-check, soft-delete to trash, trash restore,
+  cursor-paging, and metadata lookup surface on `ImmichConnector` (enriching
+  Immich EXIF camera make/model, byte size, `updatedAt` etag, and `sha1:`
+  `entity_id`), keeping `GooglePhotosConnector` (Picker API) and
+  `BlueskyConnector` (`POST /me/photos/share`) read-only for sync convergence.
+  Added `photoChecker` and checker chaining in `internal/syncjobs/freshness.go`,
+  registered `photos` in `SyncFreshnessKinds`, added glossary entries for
+  **photo identity** and **photo write surface**, and updated
+  `docs/sync-identity.md`, `docs/sync-delete-propagation.md`, `docs/api.md`,
+  `docs/configuration.md`, and `docs/connect/immich.md`.
+
 - **Sync delete propagation via tombstones (issue #369).** Added durable **sync
   tombstones** (`sync_tombstones` SQLite table co-located with `sync_jobs` /
   `copy_ledger.db`, default 30-day recovery window configurable via

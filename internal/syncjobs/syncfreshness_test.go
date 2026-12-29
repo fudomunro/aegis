@@ -361,8 +361,8 @@ func TestNewFreshnessRunners_CoverSupportedKinds(t *testing.T) {
 			t.Fatalf("kind %s has no freshness runner", kind)
 		}
 	}
-	if _, ok := reg.For("photos", SyncJobTypeFreshness); ok {
-		t.Fatal("photos has no checker yet and must not advertise a runner")
+	if _, ok := reg.For("photos", SyncJobTypeFreshness); !ok {
+		t.Fatal("photos must advertise a freshness runner")
 	}
 }
 

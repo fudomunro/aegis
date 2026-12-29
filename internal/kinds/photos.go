@@ -18,8 +18,10 @@ func newPhotosKind(h Host, e *Engine, d Deps) Kind {
 	k.mark, k.copies = Stamps(h, "photos", forEachPhotoSource)
 	def := *BuiltinKindByID("photos")
 	k.providerKind = providerKind{
-		def:      def,
-		provides: providerProvides[PhotoProvider],
+		def:          def,
+		provides:     providerProvides[PhotoProvider],
+		writeCapable: providerProvides[PhotoWriteProvider],
+		converge:     photosConvergePlan(h),
 		routes: []Route{{
 			Pattern:     def.Path,
 			AppReadable: def.AppReadable,

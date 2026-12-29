@@ -292,10 +292,10 @@ pre-request injection adds a short write-policy block:
 Library instructions always include the multi-source mutation rule: write to
 `sources[].canonical` first, then ask the user before updating other copies.
 Aegis still does **not** route or mirror writes automatically — agents call
-the service proxy for whichever service they choose. Deliberate copies are
-owner-driven: a `mirror` job on the sync queue (below) copies a playlist or
-liked-tracks list to another service, and `converge` keeps each kind's sync
-group consistent with its canonical home.
+the service proxy for whichever service they choose. Deliberate copies are owner-driven: a `converge` job keeps each
+participating kind's sync group (including `photos` via ephemeral byte transfer
+on write-capable photo libraries) consistent with its canonical home and
+propagates tombstone deletes where enabled.
 
 Immich is supported as a **local/foreign canonical photo source** (see
 [Immich](connect/immich.md)). Additional foreign-DB /
@@ -321,7 +321,7 @@ copy:
 
 | Kind | Mode | Version token | Incremental rule |
 |------|------|---------------|------------------|
-| `photos` | `full` | `content_hash` / `modified_at` | Re-check metadata; change ⇒ stale |
+| `photos` | `full` | `content_hash` / `etag` | Cheap metadata check (`content_hash` or `etag` drift ⇒ stale) |
 | `playlists`, `tracks` | `full` | `snapshot_id` / `item_count` | Snapshot mismatch ⇒ stale |
 | `messages` | `optimistic` | Takeout watermark / ingest cursor | Only material newer than the watermark; force-full is repair work |
 | `contacts`, `events` | `full` | etag / `updated` | Cheap metadata check |

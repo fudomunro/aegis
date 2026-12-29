@@ -318,18 +318,53 @@ func (c *ImmichConnector) NeutralPhoto(a immichAsset) kinds.Photo {
 		},
 	}
 	if a.Checksum != "" {
-		src.Extra["content_hash"] = strings.ToLower(a.Checksum)
-		src.Extra["checksum"] = strings.ToLower(a.Checksum)
+		hash := strings.ToLower(strings.TrimSpace(a.Checksum))
+		src.Extra["content_hash"] = hash
+		src.Extra["content_hash_algo"] = "sha1"
+		src.Extra["checksum"] = hash
+	}
+	if a.UpdatedAt != "" {
+		etag := strings.TrimSpace(a.UpdatedAt)
+		src.Extra["etag"] = etag
+		src.Extra["updated_at"] = etag
+	}
+
+	width, height := a.Exif.ExifImageWidth, a.Exif.ExifImageHeight
+	if width == 0 {
+		width = a.Width
+	}
+	if height == 0 {
+		height = a.Height
+	}
+
+	var entityID string
+	extra := map[string]any{}
+	if a.Checksum != "" {
+		entityID = "sha1:" + strings.ToLower(strings.TrimSpace(a.Checksum))
+	}
+	if mk := strings.TrimSpace(a.Exif.Make); mk != "" {
+		extra["camera_make"] = mk
+	}
+	if md := strings.TrimSpace(a.Exif.Model); md != "" {
+		extra["camera_model"] = md
+	}
+	if a.Exif.FileSizeInByte > 0 {
+		extra["byte_size"] = a.Exif.FileSizeInByte
+	}
+	if len(extra) == 0 {
+		extra = nil
 	}
 
 	p := kinds.Photo{
 		TakenAt:  taken,
-		Width:    a.Exif.ExifImageWidth,
-		Height:   a.Exif.ExifImageHeight,
+		Width:    width,
+		Height:   height,
 		MimeType: mime,
 		Filename: filename,
 		Caption:  strings.TrimSpace(a.Exif.Description),
+		EntityID: entityID,
 		Sources:  []kinds.PhotoSource{src},
+		Extra:    extra,
 	}
 	return p
 }
@@ -463,11 +498,17 @@ type immichAsset struct {
 	Type             string `json:"type"`
 	OriginalFileName string `json:"originalFileName"`
 	FileCreatedAt    string `json:"fileCreatedAt"`
+	UpdatedAt        string `json:"updatedAt"`
 	Checksum         string `json:"checksum"`
+	Width            int    `json:"width"`
+	Height           int    `json:"height"`
 	Exif             struct {
 		DateTimeOriginal string `json:"dateTimeOriginal"`
 		ExifImageWidth   int    `json:"exifImageWidth"`
 		ExifImageHeight  int    `json:"exifImageHeight"`
 		Description      string `json:"description"`
+		Make             string `json:"make"`
+		Model            string `json:"model"`
+		FileSizeInByte   int64  `json:"fileSizeInByte"`
 	} `json:"exifInfo"`
 }

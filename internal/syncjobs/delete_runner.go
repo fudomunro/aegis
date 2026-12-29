@@ -858,6 +858,36 @@ func (r *deletePropagateRunner) Run(ctx context.Context, job SyncJob) (SyncStep,
 				break
 			}
 		}
+		// Fallback: when the tombstone was created from a hub-local source_id,
+		// the converged member's per-item watermark row may be keyed on the
+		// kind's item identity rather than source_id — match by source_id,
+		// item_key, or subject name on non-deleted rows for this member.
+		if extID == "" {
+			tsItem := strings.TrimSpace(ts.ItemKey)
+			if tsItem == "" {
+				tsItem = itemKeyFromTombstoneEntityKey(ts.EntityKey, ts.Kind)
+			}
+			tsSubj := strings.TrimSpace(ts.Subject)
+			for _, row := range s.Copies.List(copies.Filter{Kind: ts.Kind, Service: target}) {
+				if row.Status == copies.CopyStatusDeleted || row.ExternalID == "" {
+					continue
+				}
+				matched := (ts.SourceID != "" && row.SourceID == ts.SourceID) ||
+					(tsItem != "" && (strings.HasSuffix(row.EntityKey, ":"+tsItem) || strings.HasSuffix(row.EntityKey, ":"+ts.Kind+":"+tsItem))) ||
+					(tsSubj != "" && row.Version.Name != "" && strings.EqualFold(row.Version.Name, tsSubj))
+				if matched {
+					extID = row.ExternalID
+					etag = row.Watermark
+					if etag == "" {
+						etag = row.Version.ETag
+					}
+					if rowName == "" {
+						rowName = row.Version.Name
+					}
+					break
+				}
+			}
+		}
 	}
 	if extID == "" && ts.MemberStates != nil {
 		if ms, ok := ts.MemberStates[target]; ok && ms.ExternalID != "" {
@@ -1436,4 +1466,13 @@ func subjectOrKey(subject, entityKey string) string {
 		return s
 	}
 	return strings.TrimSpace(entityKey)
+}
+
+func itemKeyFromTombstoneEntityKey(entityKey, kind string) string {
+	s := strings.TrimSpace(entityKey)
+	prefix := strings.TrimSpace(kind) + ":"
+	if kind != "" && strings.HasPrefix(s, prefix) {
+		return strings.TrimSpace(strings.TrimPrefix(s, prefix))
+	}
+	return s
 }

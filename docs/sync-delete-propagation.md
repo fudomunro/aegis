@@ -123,7 +123,8 @@ and `internal/core` free of built-in kind and provider names:
 | `tracks` | `unsave` (`item_level_only`) | Synced-item scope | Unlikes **only** the previously synced track on replicas whose connector implements unlike. Member-only likes are never touched; connectors without unlike skip cleanly. |
 | `albums` | `unsave` (`item_level_only`) | Synced-item scope | Removes **only** the previously synced saved album on replicas that support unsave. Member-only saves survive untouched. |
 | `artists` | `unsave` (`item_level_only`) | Synced-item scope | Unfollows **only** the previously synced artist on replicas that support unfollow. Member-only follows survive untouched. |
-| `messages`, `transactions`, `places`, `documents`, `photos` | Not supported | — | Read-only by design or not yet a sync participant (`Converge() == nil`). Rejected terminally on tombstone creation. |
+| `photos` | `entity` | Checksum / ETag metadata check | Deletes the member photo asset (on connectors implementing `PhotoDeleteProvider`, such as Immich) after verifying checksum/etag divergence; a modified copy raises a `delete` conflict. Soft-deletes to trash so tombstone recovery can restore natively or from a surviving copy. Tombstone snapshots store neutral metadata only, never image bytes. Read-only photo members (Google Photos Picker, Bluesky) are never deleted. |
+| `messages`, `transactions`, `places`, `documents` | Not supported | — | Read-only by design (`Converge() == nil`). Rejected terminally on tombstone creation. |
 
 ---
 

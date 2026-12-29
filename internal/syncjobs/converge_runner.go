@@ -468,7 +468,7 @@ func (r *convergeRunner) runCollectionStep(ctx context.Context, job SyncJob, p c
 	// never removes them. Skip raising an extras conflict when an active
 	// tombstone explains the excess (awaiting delete propagation; issue #369).
 	if plan.LoadMember != nil {
-		if memberAfter, hubTotal := memberCount, page.HubTotal; !page.Truncated && hubTotal > 0 && memberAfter > hubTotal {
+		if memberAfter, hubTotal := memberCount, page.HubTotal; !page.Truncated && !state.Truncated && hubTotal > 0 && memberAfter > hubTotal {
 			collectionKey := library.MirrorEntityKey(p.Kind, p.SourceService, "")
 			if s.Tombstones == nil || !s.Tombstones.Enabled() || !hasActiveTombstoneForKind(s.Tombstones, p.Kind, p.SourceService) {
 				s.recordConflict(SyncConflict{

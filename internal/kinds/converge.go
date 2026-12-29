@@ -110,6 +110,9 @@ func batchItems[T any](b Batch) []T {
 type MemberState struct {
 	// Count is how many items the member holds now.
 	Count int
+	// Truncated is true when the member's list hit the page cap before
+	// exhausting upstream.
+	Truncated bool
 	// Title is the member copy's live title (the playlist shape's rename
 	// detection reads it).
 	Title string

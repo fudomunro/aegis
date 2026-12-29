@@ -50,10 +50,25 @@ func (*eventsWriteStub) PlaceEvents(context.Context, []kinds.CalendarEvent) (kin
 	return kinds.PlaceEntitiesResult{}, nil
 }
 
-// photosStub provides photos — a kind outside the sync participant set.
+// photosStub provides photos (read-only for sync).
 type photosStub struct{ syncStub }
 
 func (*photosStub) ListUserPhotos(context.Context) ([]kinds.Photo, bool, error) {
+	return nil, false, nil
+}
+
+// photosWriteStub also receives photo writes (write-capable photo library).
+type photosWriteStub struct{ photosStub }
+
+func (*photosWriteStub) PlacePhotos(context.Context, []kinds.PhotoWriteRequest) (kinds.PlacePhotosResult, error) {
+	return kinds.PlacePhotosResult{}, nil
+}
+
+// transactionsStub provides transactions — a read-only-by-design kind outside
+// the sync participant set.
+type transactionsStub struct{ syncStub }
+
+func (*transactionsStub) ListUserTransactions(context.Context) ([]kinds.Transaction, bool, error) {
 	return nil, false, nil
 }
 
@@ -86,10 +101,12 @@ func TestEstablishSyncRelationships_CreatesRowsForProvidedKinds(t *testing.T) {
 	cfg := &Config{Services: []Service{
 		{ID: "google-contacts", Name: "Google Contacts", Action: "inject", Endpoint: "https://contacts.example.com"},
 		{ID: "photo-service", Name: "Photos", Action: "inject", Endpoint: "https://photos.example.com"},
+		{ID: "tx-service", Name: "Bank", Action: "inject", Endpoint: "https://bank.example.com"},
 	}}
 	srv := syncTestServer(t, cfg, map[string]connectors.ServiceConnector{
 		"google-contacts": &contactsAlbumsStub{},
 		"photo-service":   &photosStub{},
+		"tx-service":      &transactionsStub{},
 	})
 
 	srv.EstablishSyncRelationships()
@@ -101,8 +118,35 @@ func TestEstablishSyncRelationships_CreatesRowsForProvidedKinds(t *testing.T) {
 	if _, ok := rows["albums"]; !ok {
 		t.Fatalf("albums is a sync participant; expected a row, got %v", rows)
 	}
-	if rows := syncRows(t, srv, "photo-service"); len(rows) != 0 {
+	photoRows := syncRows(t, srv, "photo-service")
+	if canonical, ok := photoRows["photos"]; !ok || canonical {
+		t.Fatalf("read-only photo source should join photos group without claiming hub: %v", photoRows)
+	}
+	if rows := syncRows(t, srv, "tx-service"); len(rows) != 0 {
 		t.Fatalf("a source outside every participant kind joins no group: %v", rows)
+	}
+}
+
+func TestEstablishSyncRelationships_PhotoWriteSourceClaimsHub(t *testing.T) {
+	cfg := &Config{Services: []Service{
+		{ID: "google-photos", Name: "Google Photos", Action: "inject", Endpoint: "https://photos.example.com"},
+		{ID: "immich", Name: "Immich", Action: "inject", Endpoint: "https://immich.example.com"},
+	}}
+	srv := syncTestServer(t, cfg, map[string]connectors.ServiceConnector{
+		"google-photos": &photosStub{},
+		"immich":        &photosWriteStub{},
+	})
+
+	srv.EstablishSyncRelationships()
+
+	if rows := syncRows(t, srv, "google-photos"); rows["photos"] {
+		t.Fatalf("read-only photo source must not claim hub: %v", rows)
+	}
+	if rows := syncRows(t, srv, "immich"); !rows["photos"] {
+		t.Fatalf("first write-capable photo source should claim hub: %v", rows)
+	}
+	if svc := cfg.GetService("immich"); svc == nil || !svc.IsCanonicalFor("photos") {
+		t.Fatalf("immich should claim canonical_for photos, got %+v", svc)
 	}
 }
 

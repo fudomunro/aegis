@@ -44,14 +44,20 @@ Tailnet URL** — read them there rather than from a table here, so the two
 cannot drift.
 
 Only **one** non-blocked service may claim `canonical_for: ["photos"]`. If
-Immich is the home copy, remove that key from `google-photos` (or omit it).
+Immich is the canonical source, remove that key from `google-photos` (or omit
+it).
 
-The connector implements `PhotoProvider` via Immich `POST /search/metadata`
-(with EXIF). Library photos get `sources[].canonical: true` and
+The connector implements `PhotoProvider`, `PhotoPageProvider`,
+`PhotoMetaProvider`, `PhotoBytesProvider`, `PhotoWriteProvider`,
+`PhotoDeleteProvider`, and `PhotoTrashRestoreProvider`. Library photos get
+`sources[].canonical: true` when Immich is the configured canonical source, and
 `blob_url` / `thumbnail_url` pointing at the **Aegis proxy**
 (`/v1/services/immich/assets/{id}/original`), so agents never need the Immich
-API key. Proxy paths under `/assets/*` and `/search/metadata` are classified
-as the `photos` permission.
+API key. Proxy paths under `/assets/*` and `/search/metadata` are classified as
+the `photos` permission. Photo convergence and tombstone delete propagation use
+Immich's asset upload, duplicate pre-check, metadata lookup, soft-delete to
+trash, and trash restore endpoints, streaming original bytes ephemerally in
+memory — Aegis never stores photo bytes.
 
 ```
 GET /me/photos

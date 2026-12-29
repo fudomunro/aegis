@@ -19,8 +19,8 @@ import (
 // and canonical_for is kept in step with it — pointing canonical_for at a
 // source reassigns the hub across the group (the bulk knob), and reading it
 // shows the hub. For every row-managed kind the two agree exactly
-// (flag(S,K) ⇔ S claims K); kinds without rows (e.g. photos) keep the plain
-// claim behavior they have today. Write paths update both.
+// (flag(S,K) ⇔ S claims K); non-participating kinds keep the plain claim
+// behavior they have today. Write paths update both.
 //
 // Establishment is idempotent and runs at connect events (OAuth, static
 // credential saves) and at startup (migration). Local file imports join as

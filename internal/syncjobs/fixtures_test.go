@@ -631,6 +631,7 @@ func convergeStubRunners(t *testing.T, kind, hub string, members []string, conns
 		"tracks":    shared.AccessFull,
 		"albums":    shared.AccessFull,
 		"artists":   shared.AccessFull,
+		"photos":    shared.AccessFull,
 	}
 	for id, conn := range conns {
 		h.services[id] = fixtureService{Name: id, Action: "inject"}
