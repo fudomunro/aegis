@@ -980,6 +980,100 @@ func TestStore_RecordOpportunityApplyingError(t *testing.T) {
 	}
 }
 
+func TestStore_CrashRecoveryDecodesPayloadsAndProtectsApplyingRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hygiene-recovery.db")
+	s, err := OpenStore(nil, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+
+	// Disabled and nil-callback guards on RecoverOrphanedApplying.
+	disabled, err := OpenStore(nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := disabled.RecoverOrphanedApplying(func(shared.CleanupOpportunity, string, string) bool { return false }); !errors.Is(err, ErrStoreDisabled) {
+		t.Fatalf("disabled RecoverOrphanedApplying = %v, want ErrStoreDisabled", err)
+	}
+	if n, err := s.RecoverOrphanedApplying(nil); err != nil || n != 0 {
+		t.Fatalf("nil hasActiveJob = (%d, %v), want (0, nil)", n, err)
+	}
+
+	// Upsert an opportunity with non-empty Items and ActionPayload, then claim it (applying).
+	opp, err := s.UpsertOpportunity(shared.CleanupOpportunity{
+		Service:       "ynab",
+		Kind:          "transactions",
+		CheckID:       "duplicate-payees",
+		Fingerprint:   "fp-recover-1",
+		Summary:       "Merge payees",
+		Items:         []shared.HygieneItemRef{{ID: "p1", Label: "Coffee"}, {ID: "p2", Label: "Coffee Dup"}},
+		ActionPayload: map[string]any{"plan_id": "plan-1", "canonical_id": "p1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := s.ClaimOpportunityApplyingWithPayload(opp.ID, opp.Revision, map[string]any{
+		"plan_id": "plan-1", "canonical_id": "p1", "custom": "yes",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-detecting via SyncCheckOpportunities must NOT clobber an in-flight applying row!
+	// (Its fingerprint is absent from detected -> must remain applying, not disappear or become resolved.)
+	if _, err := s.SyncCheckOpportunities("ynab", "duplicate-payees", "transactions", []shared.CleanupOpportunity{}); err != nil {
+		t.Fatalf("SyncCheckOpportunities: %v", err)
+	}
+	afterScan, ok := s.GetOpportunity(claimed.ID)
+	if !ok || afterScan.Status != shared.HygieneStatusApplying {
+		t.Fatalf("applying opp after re-scan = (%+v, %v), must remain applying", afterScan, ok)
+	}
+
+	// RecoverOrphanedApplying decodes non-empty Items and ActionPayload before passing to hasActiveJob.
+	var seenItems, seenPayload bool
+	recovered, err := s.RecoverOrphanedApplying(func(o shared.CleanupOpportunity, rev, jobID string) bool {
+		if len(o.Items) == 2 && o.ActionPayload["custom"] == "yes" {
+			seenItems = true
+			seenPayload = true
+		}
+		return false // simulate orphan (no active job)
+	})
+	if err != nil || recovered != 1 || !seenItems || !seenPayload {
+		t.Fatalf("RecoverOrphanedApplying = (n=%d, items=%v, payload=%v, err=%v)", recovered, seenItems, seenPayload, err)
+	}
+	// Second call with zero orphans returns (0, nil).
+	if n, err := s.RecoverOrphanedApplying(func(shared.CleanupOpportunity, string, string) bool { return false }); err != nil || n != 0 {
+		t.Fatalf("second RecoverOrphanedApplying = (%d, %v), want (0, nil)", n, err)
+	}
+
+	// Unknown ID and disabled store error contracts on RestorePending / MarkApplied / MarkFailed / GetApproval.
+	if _, err := s.RestoreOpportunityPending("missing"); !errors.Is(err, ErrOpportunityNotFound) {
+		t.Fatalf("RestoreOpportunityPending missing = %v", err)
+	}
+	if _, err := s.MarkOpportunityApplied("missing"); !errors.Is(err, ErrOpportunityNotFound) {
+		t.Fatalf("MarkOpportunityApplied missing = %v", err)
+	}
+	if _, err := s.MarkOpportunityFailed("missing", "err"); !errors.Is(err, ErrOpportunityNotFound) {
+		t.Fatalf("MarkOpportunityFailed missing = %v", err)
+	}
+	if _, _, ok := s.GetOpportunityApproval("missing"); ok {
+		t.Fatal("GetOpportunityApproval missing must return false")
+	}
+	if _, _, ok := disabled.GetOpportunityApproval("any"); ok {
+		t.Fatal("GetOpportunityApproval disabled must return false")
+	}
+	if _, err := disabled.RestoreOpportunityPending("x"); !errors.Is(err, ErrStoreDisabled) {
+		t.Fatalf("disabled RestorePending = %v", err)
+	}
+	if _, err := disabled.MarkOpportunityApplied("x"); !errors.Is(err, ErrStoreDisabled) {
+		t.Fatalf("disabled MarkApplied = %v", err)
+	}
+	if _, err := disabled.MarkOpportunityFailed("x", "e"); !errors.Is(err, ErrStoreDisabled) {
+		t.Fatalf("disabled MarkFailed = %v", err)
+	}
+}
+
 func TestStore_ApprovalMetadataAndOrphanRecovery(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hygiene.db")
 	s, err := OpenStore(nil, path)
@@ -1065,7 +1159,7 @@ func TestStore_ClaimOpportunityApplyingWithPayload_UpdatesRevisionAtomically(t *
 
 	// Stale revision must fail with ErrRevisionMismatch and leave payload/status untouched.
 	if _, err := s.ClaimOpportunityApplyingWithPayload(opp.ID, "stale-rev", map[string]any{
-		"keeper_id": "k1",
+		"keeper_id":                           "k1",
 		shared.HygieneCanonicalDisplayNameKey: "Clean Name",
 	}); !errors.Is(err, ErrRevisionMismatch) {
 		t.Fatalf("stale claim err = %v, want ErrRevisionMismatch", err)
