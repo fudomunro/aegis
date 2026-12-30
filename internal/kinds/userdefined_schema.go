@@ -43,6 +43,9 @@ type UserDefinedKindSchema struct {
 	ExampleQuestion string `json:"example_question,omitempty"`
 	// Keywords detect service-less questions that should inject this endpoint.
 	Keywords []string `json:"keywords,omitempty"`
+	// DiscoveryAliases are optional domain phrases identifying this UDK in
+	// operator coverage check-ins. Defaults to label and id when omitted.
+	DiscoveryAliases []string `json:"discovery_aliases,omitempty"`
 	// EmptyMsg / DenyMsg / FailMsg override the default API error strings.
 	EmptyMsg string `json:"empty_msg,omitempty"`
 	DenyMsg  string `json:"deny_msg,omitempty"`
@@ -395,9 +398,18 @@ func (s UserDefinedKindSchema) LibraryKind() LibraryKind {
 		SyncRule:        s.SyncRule,
 		ExampleQuestion: s.ExampleQuestion,
 		Keywords:        s.Keywords,
+		DiscoveryAliases: append([]string(nil), s.DiscoveryAliases...),
 		EmptyMsg:        s.EmptyMsg,
 		DenyMsg:         s.DenyMsg,
 		FailMsg:         s.FailMsg,
+	}
+	if len(k.DiscoveryAliases) == 0 {
+		if strings.TrimSpace(s.Label) != "" {
+			k.DiscoveryAliases = append(k.DiscoveryAliases, strings.TrimSpace(s.Label))
+		}
+		if strings.TrimSpace(s.ID) != "" && s.ID != s.Label {
+			k.DiscoveryAliases = append(k.DiscoveryAliases, strings.TrimSpace(s.ID))
+		}
 	}
 	if s.Search != nil {
 		title := s.Search.TitleField

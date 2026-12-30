@@ -29,6 +29,7 @@ var BuiltinLibraryKinds = []LibraryKind{
 		Keywords: []string{
 			"playlist", "play list", "music library", "my library", "saved playlists",
 		},
+		DiscoveryAliases: []string{"playlist", "playlists", "music playlists"},
 		SyncIdentity: SyncIdentity{
 			Primary:  "user-confirmed playlist link",
 			Fallback: "duration-guarded name (items)",
@@ -62,6 +63,7 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"songs have i liked", "tracks have i liked",
 			"my likes", "my favorites", "my favourites",
 		},
+		DiscoveryAliases: []string{"track", "tracks", "liked songs", "saved songs", "songs"},
 		SyncParticipant: true,
 		SyncIdentity: SyncIdentity{
 			Primary:  "ISRC / recording MBID",
@@ -91,6 +93,7 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"albums i've saved", "albums have i saved", "albums i saved",
 			"my albums", "album library",
 		},
+		DiscoveryAliases: []string{"album", "albums", "saved albums", "photo albums"},
 		SyncParticipant: true,
 		SyncIdentity: SyncIdentity{
 			Primary:  "UPC / MBID",
@@ -121,6 +124,7 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"favorite artist", "favourite artist", "my artists",
 			"top artists", "artists i like",
 		},
+		DiscoveryAliases: []string{"artist", "artists", "followed artists"},
 		SyncParticipant: true,
 		SyncIdentity: SyncIdentity{
 			Primary:  "MBID",
@@ -149,6 +153,7 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"my contacts", "address book", "contact list", "contacts list",
 			"who is in my contacts", "people i know",
 		},
+		DiscoveryAliases: []string{"contact", "contacts", "address book", "phonebook"},
 		SyncIdentity: SyncIdentity{
 			Primary:  "vCard UID / email",
 			Fallback: "phone → handle → name",
@@ -183,6 +188,7 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"photo", "picture",
 			"photo collection", "photos in my", "pictures in my",
 		},
+		DiscoveryAliases: []string{"photo", "photos", "picture", "pictures", "camera roll", "images", "photo library"},
 		SyncParticipant: true,
 		SyncIdentity: SyncIdentity{
 			Primary:  "content hash",
@@ -215,6 +221,7 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"appointments", "my events", "events this week",
 			"google calendar", "what's on my calendar", "whats on my calendar",
 		},
+		DiscoveryAliases: []string{"calendar", "calendars", "events", "meetings", "appointments", "schedule", "agenda"},
 		SyncIdentity: SyncIdentity{
 			Primary:  "iCal UID",
 			Fallback: "title + start",
@@ -248,6 +255,7 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"messages in my inbox", "unread email", "unread emails",
 			"google mail", "gmail inbox", "correspondence",
 		},
+		DiscoveryAliases: []string{"email", "emails", "mail", "inbox", "messages", "chats", "chat", "sms", "text messages", "dms", "direct messages", "correspondence", "drafts"},
 		SyncParticipant: false,
 		SyncIdentity: SyncIdentity{
 			Primary:  "RFC Message-ID",
@@ -286,6 +294,7 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"groceries", "subscription", "subscriptions",
 			"ynab", "quicken", "mint",
 		},
+		DiscoveryAliases: []string{"transaction", "transactions", "spending", "bank", "banking", "budget", "budgets", "expenses", "finances"},
 		SyncParticipant: false,
 		SyncIdentity: SyncIdentity{
 			Primary:  "provider id",
@@ -324,6 +333,7 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"residence", "absence timeline", "when was i home",
 			"which beach was that", "where was that photo taken",
 		},
+		DiscoveryAliases: []string{"location", "locations", "places", "timeline", "visits", "trips", "travel", "gps", "location history"},
 		SyncParticipant: false,
 		SyncIdentity: SyncIdentity{
 			Primary:  "provider id",
@@ -360,6 +370,7 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"find my warranty", "find my lease", "find my policy",
 			"paperless",
 		},
+		DiscoveryAliases: []string{"document", "documents", "paperwork", "receipts", "leases", "warranties", "pdfs"},
 		SyncParticipant: false,
 		SyncIdentity: SyncIdentity{
 			Primary:  "content checksum",

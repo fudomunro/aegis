@@ -35,29 +35,32 @@ func (s *Server) admin() *admin.Handlers {
 				Apps:          s.apps,
 				Grants:        s.grants,
 				Scopes:        s.scopes,
-				UDKs:          s.udks,
-				Ownership:     s.ownership,
-				Mail:          s.mail,
-				MailIngests:   s.mailIngests,
-				Copies:        s.copyLedger,
-				SyncJobs:      s.syncJobs,
-				SyncRunners:   s.syncRunners,
-				SyncWorker:    s.syncWorker,
-				SyncSchedules: s.syncSchedules,
-				SyncConflicts: s.syncConflicts,
-				Conflicts:     s.runners(),
+				UDKs:           s.udks,
+				Ownership:      s.ownership,
+				Coverage:       s.coverage,
+				Mail:           s.mail,
+				MailIngests:    s.mailIngests,
+				Copies:         s.copyLedger,
+				SyncJobs:       s.syncJobs,
+				SyncRunners:    s.syncRunners,
+				SyncWorker:     s.syncWorker,
+				SyncSchedules:  s.syncSchedules,
+				SyncConflicts:  s.syncConflicts,
+				Conflicts:      s.runners(),
 				SyncTombstones: s.syncTombstones,
-				Tombstones:    s.runners(),
-				Hygiene:       s.hygiene,
-				Metrics:       s.metrics,
-				Prom:          s.prom,
-				Connectors:    s.connectors,
-				LocalStores:   s.localStores,
-				Cache:         s.cache,
-				MBCache:       s.mbCache,
-				HookHealth:    s.hookHealth,
-				BaseURL:       s.baseURL,
-				DataDir:       s.dataDir,
+				Tombstones:     s.runners(),
+				Hygiene:        s.hygiene,
+				Metrics:        s.metrics,
+				Prom:           s.prom,
+				Connectors:     s.connectors,
+				LocalStores:    s.localStores,
+				Cache:          s.cache,
+				MBCache:        s.mbCache,
+				HookHealth:     s.hookHealth,
+				BaseURL:        s.baseURL,
+				DataDir:        s.dataDir,
+				Version:        Version,
+				Commit:         Commit,
 			}
 		}
 	})
@@ -221,6 +224,38 @@ func (s *Server) ConnectionSecretState(serviceID string) (string, bool, bool) {
 // RequiredScopes implements admin.Host.
 func (s *Server) RequiredScopes(serviceID string) []string {
 	return s.config.requiredScopes(serviceID)
+}
+
+// MissingOAuthScopes implements admin.Host — returns required OAuth scopes
+// not satisfied by the current token for serviceID, or nil when satisfied or
+// when the service has no required OAuth scopes.
+func (s *Server) MissingOAuthScopes(serviceID string) []string {
+	if s == nil || s.config == nil {
+		return nil
+	}
+	req := s.config.requiredScopes(serviceID)
+	if len(req) == 0 {
+		return nil
+	}
+	connID := s.config.connectionIDForService(serviceID)
+	if s.tokens == nil {
+		return nil
+	}
+	tok := s.tokens.Get(connID)
+	if tok == nil || len(tok.Scopes) == 0 {
+		return nil
+	}
+	have := make(map[string]bool, len(tok.Scopes))
+	for _, sc := range tok.Scopes {
+		have[strings.TrimSpace(sc)] = true
+	}
+	var missing []string
+	for _, r := range req {
+		if !scopeSatisfiedByGranted(r, have) {
+			missing = append(missing, r)
+		}
+	}
+	return missing
 }
 
 // ConnectionName implements admin.Host.

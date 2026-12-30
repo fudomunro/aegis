@@ -278,17 +278,23 @@ func TestMaturityCatalogCoversPublishedManifest(t *testing.T) {
 // TestOwnershipStartDeclarationsAreReal pins the connector-declared
 // call-to-action (issue #165 phase 2) against the seams it names: "setup"
 // connectors implement Onboarder, "import" sources expose an import panel,
-// everything else is "connect". Core reads these declarations and never
-// derives the action, so a wrong one is the only thing left to catch.
+// "connect" covers OAuth logins and MailIngest protocol sources (IMAP/POP3).
+// Core reads these declarations and never derives the action, so a wrong one
+// is the only thing left to catch.
 func TestOwnershipStartDeclarationsAreReal(t *testing.T) {
 	conns := map[string]ServiceConnector{}
 	for _, c := range maturityTestConnectors() {
 		conns[c.id] = c.conn
 	}
+	mailIngests := map[string]MailIngest{
+		ImapMailServiceID: NewImapMailConnector(maturityHost{}),
+		Pop3MailServiceID: NewPop3MailConnector(maturityHost{}),
+	}
 	for _, m := range ConnectionMaturityCatalog() {
 		conn := conns[m.Service]
-		if conn == nil {
-			t.Fatalf("catalog entry %q has no connector under test", m.Service)
+		mailIngest := mailIngests[m.Service]
+		if conn == nil && mailIngest == nil {
+			t.Fatalf("catalog entry %q has no connector or mail ingest under test", m.Service)
 		}
 		start := m.Start
 		if start.Label == "" {
@@ -321,6 +327,38 @@ func TestOwnershipStartDeclarationsAreReal(t *testing.T) {
 				t.Errorf("connector %q has no setup or import seam but Start.Kind = %q, want %q", m.Service, start.Kind, shared.OwnershipActionConnect)
 			}
 		}
+	}
+}
+
+// TestMaturityCatalogCoversMailIngestSources pins IMAP and POP3 mail ingest
+// sources to the catalog so ownership routes and data-coverage assessments see
+// every declared protocol mail source.
+func TestMaturityCatalogCoversMailIngestSources(t *testing.T) {
+	cat := maturityByService(t)
+	for _, id := range []string{ImapMailServiceID, Pop3MailServiceID} {
+		m, ok := cat[id]
+		if !ok {
+			t.Errorf("mail ingest source %q missing from ConnectionMaturityCatalog", id)
+			continue
+		}
+		if m.Transport != TransportProtocol {
+			t.Errorf("%s transport = %q, want %q", id, m.Transport, TransportProtocol)
+		}
+		if m.Connection != "" {
+			t.Errorf("%s connection = %q, want empty for protocol credential source", id, m.Connection)
+		}
+		if !m.Kinds[0].Supported || m.Kinds[0].Name != "messages" {
+			t.Errorf("%s kinds[0] = %+v, want supported messages", id, m.Kinds[0])
+		}
+	}
+	if got := MaturityForConnection("google"); len(got) < 5 {
+		t.Fatalf("MaturityForConnection(google) returned %d entries, want >= 5", len(got))
+	}
+	if _, ok := ServiceMaturity(ImmichServiceID); !ok {
+		t.Fatal("ServiceMaturity(immich) missing")
+	}
+	if _, ok := ServiceMaturity("nope"); ok {
+		t.Fatal("ServiceMaturity(nope) should be false")
 	}
 }
 

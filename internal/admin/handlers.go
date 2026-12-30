@@ -9,6 +9,7 @@ import (
 	"github.com/fudomunro/aegis/internal/admin/scopes"
 	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/core/copies"
+	"github.com/fudomunro/aegis/internal/core/coverage"
 	"github.com/fudomunro/aegis/internal/core/hookhealth"
 	"github.com/fudomunro/aegis/internal/core/hygiene"
 	"github.com/fudomunro/aegis/internal/core/mail"
@@ -86,6 +87,14 @@ type Handlers struct {
 	UDKs *udk.Registry
 	// Ownership holds per-kind user confirmation state.
 	Ownership *ownership.Store
+	// Coverage holds local data-coverage check-ins and gap preferences (issue #453).
+	Coverage *coverage.Store
+	// CoverageParser optionally overrides the deterministic declared-registry
+	// check-in parser (nil uses the built-in local parser).
+	CoverageParser CoverageParser
+	// Version and Commit stamp exported maintenance coverage bundles.
+	Version string
+	Commit  string
 	// Mail is the optional local mail archive.
 	Mail *mail.Archive
 	// MailIngests are the archive ingest sources keyed by service id

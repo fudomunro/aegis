@@ -38,6 +38,11 @@ var adminWriteCases = []struct {
 	{"hygiene-check-run", http.MethodPost, "/v1/admin/hygiene/checks/svc/dup-check/run", `{}`},
 	{"hygiene-opportunity-approve", http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/approve", `{}`},
 	{"hygiene-opportunity-dismiss", http.MethodPost, "/v1/admin/hygiene/opportunities/opp1/dismiss", `{}`},
+	{"coverage-checkin", http.MethodPost, "/v1/admin/coverage/checkin", `{"response":"notes"}`},
+	{"coverage-dismiss", http.MethodPost, "/v1/admin/coverage/gaps/gap1/dismiss", `{}`},
+	{"coverage-queue", http.MethodPost, "/v1/admin/coverage/gaps/gap1/queue", `{}`},
+	{"coverage-tickets", http.MethodPost, "/v1/admin/coverage/tickets", `{"updates":[]}`},
+	{"maintenance-coverage", http.MethodPost, "/v1/admin/maintenance/coverage", `{}`},
 }
 
 func adminSplitServer(t *testing.T) *Server {

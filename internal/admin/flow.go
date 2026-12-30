@@ -1008,7 +1008,7 @@ func flowServiceStatus(svc ServiceFacts, st tokens.TokenStatus) string {
 // kind. Dispatch is registry-driven so a new kind cannot silently drop out
 // of the flow map (issue #254).
 func (h *Handlers) FlowProvidesKind(connector connectors.ServiceConnector, kindID string) bool {
-	if k, ok := h.KindCatalog.RegistryKind(kindID); ok {
+	if k, ok := h.KindCatalog.RegistryKind(kindID); ok && k != nil {
 		return k.Provides(connector)
 	}
 	return false

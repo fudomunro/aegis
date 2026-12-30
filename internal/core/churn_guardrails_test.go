@@ -39,6 +39,7 @@ import (
 var allowedImports = map[string][]string{
 	"internal/shared":      nil,
 	"internal/core/policy": {"github.com/fudomunro/aegis/internal/shared"},
+	"internal/core/coverage": {"github.com/fudomunro/aegis/internal/shared"},
 	// the sync domain (issue #358): queue engine, background runners,
 	// freshness, and maintenance capture. It drives the data plane's mirror
 	// engine, so it sits above internal/library in the layering.
@@ -130,6 +131,7 @@ var allowedImports = map[string][]string{
 		"github.com/fudomunro/aegis/internal/kinds",
 		"github.com/fudomunro/aegis/internal/connectors",
 		"github.com/fudomunro/aegis/internal/core/copies",
+		"github.com/fudomunro/aegis/internal/core/coverage",
 		"github.com/fudomunro/aegis/internal/core/hookhealth",
 		"github.com/fudomunro/aegis/internal/core/hygiene",
 		"github.com/fudomunro/aegis/internal/core/mail",

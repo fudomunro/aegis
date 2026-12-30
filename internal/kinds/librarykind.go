@@ -61,6 +61,10 @@ type LibraryKind struct {
 	ExampleQuestion string
 	// Keywords detect service-less questions that should inject this endpoint.
 	Keywords []string
+	// DiscoveryAliases are provider-neutral domain phrases identifying this
+	// dataset in operator coverage check-ins (issue #453). Owned beside the
+	// kind so core never switches on kind IDs.
+	DiscoveryAliases []string
 	// EmptyMsg / DenyMsg / FailMsg are API error strings.
 	EmptyMsg string
 	DenyMsg  string

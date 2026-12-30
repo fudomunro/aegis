@@ -64,7 +64,7 @@ the shared word “agent”.
 | `/me/{kind}` | Runtime LLM agent | Third-party apps (scoped), admin Library tab | Neutral fields (`sources[]`, `canonical`, `truncated`, `entity_id`, `match`). Actionable `EmptyMsg`/`DenyMsg`/`FailMsg`. |
 | `/v1/services/{id}/…` | Runtime LLM agent (content/ingest) | Human ops (imports) | Boundary errors: “content/ingest only”. |
 | `/v1/auth/*`, `/v1/apps/*` | End user (browser), Third-party app | Human ops | Short OAuth machine strings; human success pages. |
-| `/v1/admin/*` | Admin UI | Human ops curl, Security auditor | Diagnostic + prescriptive `fix` strings (hook-health is best-in-class). Includes declaration-driven data hygiene checks and cleanup opportunity review (`/hygiene`, `/v1/admin/hygiene/*`). |
+| `/v1/admin/*` | Admin UI | Human ops curl, Security auditor | Diagnostic + prescriptive `fix` strings (hook-health is best-in-class). Includes declaration-driven data hygiene checks and cleanup opportunity review (`/hygiene`, `/v1/admin/hygiene/*`) and data coverage assessment / check-ins (`/v1/admin/coverage`, `/v1/admin/maintenance/coverage`). |
 | `/healthz`, `/readyz`, `/metrics` | Supervisors, Ops/Prometheus | — | Deliberately free of config detail; metrics never label agent identities. |
 | Audit log | Security auditor, Human ops | — | `agent`, `surface`, `target`, `data_type`, `decision`, `reason`. |
 

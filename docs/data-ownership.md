@@ -20,12 +20,19 @@ but most users also care about chats, and Aegis should keep prompting them
 to bring more messages under management until they confirm the collection
 is complete.
 
-Two questions have to stay distinct:
+From the user's point of view, **data ownership** and **data coverage**
+answer the same question (*"where is my data?"*) toward the same long-term
+solution (*"put my data in Aegis"*). They differ in the technical process
+they drive — so data ownership owns the per-kind completeness model and user
+confirmation, and [`data-coverage.md`](data-coverage.md) builds directly on
+it rather than creating a parallel kind model or confirmation store:
 
-| Mark | Question | Moves when |
-|------|----------|------------|
-| **Connection maturity** (#247) | How completely does one *connector* cover the kinds its service offers? | Connector code moves |
-| **Data ownership** (#165) | How completely is the *user's* data of one kind under management? | The user ingests more, or confirms |
+| Concept | Question | Process it drives |
+|---------|----------|-------------------|
+| **Data ownership** | How completely does Aegis own the *user's* data of one kind? | Per-kind completeness evidence (`under_management`, `unused_routes`, `freshness`, `agent_access`, `source_issues`) and user confirmation (*"I have all my …"*) in `ownership.json` |
+| **Data coverage** | What data is missing across the instance, and what must Aegis build to capture more? | Instance-wide assessment (embedding `OwnershipStatus` directly and confirming kinds in `ownership.json`) plus engineering work items for unsupported connector kinds/fields and user-reported sources |
+| **Connection maturity** (#247) | How completely does one *connector* cover the kinds its service offers in code? | Connector code changes |
+| **Data coverage** | What data is missing across kinds, configured services, and connected connectors, and what work closes the gap? | Live state, connector declarations, and operator **coverage check-ins** (see [`data-coverage.md`](data-coverage.md)) |
 
 Maturity is a coverage statement in code. Ownership is user state joined
 with live evidence.
@@ -95,12 +102,14 @@ user's confirmation marks a kind complete.
 
 | Route | Meaning |
 |-------|---------|
-| `GET /v1/admin/ownership` | Per-kind status: confirmed state, under-management sources, unused routes, freshness |
+| `GET /v1/admin/ownership` | Per-kind status: confirmed state, sources under management, unused routes, copy freshness, agent access level, and live source issues |
 | `POST /v1/admin/ownership/{kind}` | Confirm the kind is complete (`{"note": "…"}` optional) |
 | `DELETE /v1/admin/ownership/{kind}` | Reopen — return the kind to the call-to-action state (the note is kept) |
 
 Confirm/reopen answer with the refreshed single-kind status so the UI does
-not need a second fetch (the onboarding-runner pattern).
+not need a second fetch (the onboarding-runner pattern). Coverage check-ins
+(`POST /v1/admin/coverage/checkin`) confirm kinds directly in this store so
+the Library tab and coverage views share one source of truth.
 
 ## 5. Phases
 

@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/core/copies"
 	"github.com/fudomunro/aegis/internal/core/mail"
 	"github.com/fudomunro/aegis/internal/core/ownership"
+	"github.com/fudomunro/aegis/internal/core/policy"
 	"github.com/fudomunro/aegis/internal/core/tokens"
 	"github.com/fudomunro/aegis/internal/kinds"
 	"github.com/fudomunro/aegis/internal/shared"
@@ -401,4 +403,39 @@ func hasRoute(routes []shared.OwnershipRoute, serviceID string) bool {
 		}
 	}
 	return false
+}
+
+func TestOwnershipStatuses_LiveAccessAndSourceIssues(t *testing.T) {
+	cfg := &Config{
+		Services: []Service{
+			{
+				ID:          "google-gmail",
+				Name:        "Google Gmail",
+				Action:      "inject",
+				Connection:  "google",
+				OAuthScopes: []string{"https://www.googleapis.com/auth/gmail.readonly"},
+			},
+		},
+	}
+	srv := testServerWithBase(cfg, "https://aegis.example.com")
+	srv.ownership = mustOwnershipStore(t, "")
+	srv.connectors["google-gmail"] = connectors.NewGoogleGmailConnector(srv)
+	if err := srv.tokens.Save("google", &tokens.OAuthToken{
+		AccessToken: "tok",
+		Expiry:      time.Now().Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.typePolicies = policy.DataGrants{
+		"messages": {Default: shared.AccessNone},
+	}
+	byKind := ownershipByKind(t, srv.admin().OwnershipStatuses())
+	msgs := byKind["messages"]
+	if msgs.AgentAccess != shared.AccessNone || !msgs.GrantDisabled {
+		t.Fatalf("expected AgentAccess=none and GrantDisabled=true for ungranted messages, got %+v", msgs)
+	}
+	if len(msgs.SourceIssues) == 0 || !strings.Contains(msgs.SourceIssues[0], "token expired") {
+		t.Fatalf("expected expired token source issue on messages, got %+v", msgs.SourceIssues)
+	}
 }

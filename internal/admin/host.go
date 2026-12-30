@@ -80,6 +80,9 @@ type Host interface {
 	ConnectionSecretState(serviceID string) (connID string, hasClientID, hasSecret bool)
 	// RequiredScopes returns the OAuth scopes a service surface requires.
 	RequiredScopes(serviceID string) []string
+	// MissingOAuthScopes returns the required OAuth scopes not satisfied by
+	// the current token for serviceID, or nil when satisfied or not OAuth-backed.
+	MissingOAuthScopes(serviceID string) []string
 	// ConnectionName returns the display name of a connection, or "".
 	ConnectionName(connID string) string
 	// SetConnection persists admin-owned connection fields (and secret
