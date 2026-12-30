@@ -127,8 +127,9 @@ func TestCoverageEndToEnd_AdminAuthListenerAndPersistence(t *testing.T) {
 	}
 
 	// 5. Admin key POST /v1/admin/coverage/checkin works and persists to coverage.json (0600).
+	// Verify ownership.json and coverage share the exact same per-kind OwnershipStatus view.
 	w = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/v1/admin/coverage/checkin", strings.NewReader(`{"response":"Missing my Apple Notes"}`))
+	req = httptest.NewRequest(http.MethodPost, "/v1/admin/coverage/checkin", strings.NewReader(`{"response":"Missing my Apple Notes","confirm_kinds":["messages"]}`))
 	req.Header.Set("Authorization", "Bearer admin-secret-key")
 	req.Header.Set("Content-Type", "application/json")
 	mux.ServeHTTP(w, req)
@@ -144,6 +145,19 @@ func TestCoverageEndToEnd_AdminAuthListenerAndPersistence(t *testing.T) {
 	}
 	if checkRes.Assessment.LastCheckInAt == nil || checkRes.Assessment.NeedsCheckIn {
 		t.Fatalf("expected LastCheckInAt set and NeedsCheckIn=false, got %+v", checkRes.Assessment)
+	}
+	// Confirming "messages" in coverage check-in must persist directly in ownership.json.
+	if !ownStore.Get("messages").Confirmed {
+		t.Fatal("expected confirm_kinds in coverage check-in to confirm messages in ownership.json")
+	}
+	foundMessagesKind := false
+	for _, k := range checkRes.Assessment.Kinds {
+		if k.Kind == "messages" && k.Confirmed {
+			foundMessagesKind = true
+		}
+	}
+	if !foundMessagesKind {
+		t.Fatal("expected CoverageAssessment.Kinds to reflect confirmed OwnershipStatus for messages")
 	}
 
 	// 6. POST /v1/admin/maintenance/coverage writes a 0600 bundle under <dataDir>/maintenance/.

@@ -302,18 +302,23 @@ func TestCoverageAssessment_AllGapCategories(t *testing.T) {
 		t.Fatalf("expected empty-store capture gap for signal; got %v", gapIDs(ass.Gaps))
 	}
 	if _, ok := byID["capture-gap:google-gmail:messages:archive-empty"]; !ok {
-		t.Fatalf("expected mail archive-empty capture gap; got %v", gapIDs(ass.Gaps))
-	}
-	if _, ok := byID["capture-gap:places:empty"]; !ok {
-		t.Fatalf("expected empty kind capture gap for places; got %v", gapIDs(ass.Gaps))
+		t.Fatalf("expected mail archive-empty capture gap for google-gmail; got %v", gapIDs(ass.Gaps))
 	}
 
-	// Ownership gap: contacts is confirmed, so it must NOT appear; places is unconfirmed, so it MUST.
-	if _, ok := byID["ownership-gap:contacts:unconfirmed"]; ok {
-		t.Fatal("confirmed kind contacts should not emit ownership_gap")
+	// Ownership summary: contacts is confirmed, so KindsConfirmed >= 1 and KindsUnconfirmed > 0.
+	// Unconfirmed kinds live directly on Kinds ([]shared.OwnershipStatus) rather than as ownership_gap entries.
+	kindByID := map[string]shared.OwnershipStatus{}
+	for _, k := range ass.Kinds {
+		kindByID[k.Kind] = k
 	}
-	if _, ok := byID["ownership-gap:places:unconfirmed"]; !ok {
-		t.Fatalf("expected ownership_gap for places; got %v", gapIDs(ass.Gaps))
+	if !kindByID["contacts"].Confirmed || kindByID["places"].Confirmed {
+		t.Fatalf("expected contacts confirmed and places unconfirmed on Kinds: contacts=%+v places=%+v", kindByID["contacts"], kindByID["places"])
+	}
+	if ass.Summary.KindsConfirmed != 1 || ass.Summary.KindsUnconfirmed != len(kinds.BuiltinLibraryKinds)-1 {
+		t.Fatalf("unexpected kind confirmation summary: %+v", ass.Summary)
+	}
+	if _, ok := byID["capture-gap:places:empty"]; ok {
+		t.Fatal("empty kind should live on Kinds (OwnershipStatus), not be duplicated as capture_gap")
 	}
 
 	// Connector gaps on connected services: spotify shows/audiobooks, dav-calendar todos.
@@ -340,7 +345,7 @@ func TestCoverageAssessment_AllGapCategories(t *testing.T) {
 	}
 
 	// Summary counts must be non-zero across categories.
-	if ass.Summary.SetupGaps == 0 || ass.Summary.CaptureGaps == 0 || ass.Summary.OwnershipGaps == 0 || ass.Summary.ConnectorGaps == 0 {
+	if ass.Summary.SetupGaps == 0 || ass.Summary.CaptureGaps == 0 || ass.Summary.KindsUnconfirmed == 0 || ass.Summary.ConnectorGaps == 0 {
 		t.Fatalf("unexpected summary: %+v", ass.Summary)
 	}
 }
@@ -356,7 +361,8 @@ func gapIDs(gaps []shared.CoverageGap) []string {
 func TestCoverageCheckInParser_Deterministic(t *testing.T) {
 	h, _ := newCoverageHandlers(t)
 
-	// 1. Affirmative complete.
+	// 1. Affirmative complete confirms all registered library kinds in ownership.json
+	// (single source of truth shared with Data Ownership) and preserves existing notes.
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/admin/coverage/checkin", strings.NewReader(`{"response":"Yes, Aegis captured all my data"}`))
 	h.HandleAdminCoverage(w, req)
@@ -369,6 +375,22 @@ func TestCoverageCheckInParser_Deterministic(t *testing.T) {
 	}
 	if !res.CheckIn.Complete || res.Assessment.LastCheckInAt == nil {
 		t.Fatalf("expected complete checkin and recorded timestamp: %+v", res)
+	}
+	if res.Assessment.Summary.KindsUnconfirmed != 0 || res.Assessment.Summary.KindsConfirmed != len(kinds.BuiltinLibraryKinds) {
+		t.Fatalf("expected complete check-in to confirm all kinds in ownership store, got summary %+v", res.Assessment.Summary)
+	}
+	if res.Assessment.NeedsCheckIn {
+		t.Fatal("expected NeedsCheckIn=false right after confirming complete")
+	}
+	// Existing user note on contacts must be preserved.
+	if got := h.Ownership.Get("contacts"); !got.Confirmed || got.Note != "complete" {
+		t.Fatalf("expected contacts confirmation note preserved, got %+v", got)
+	}
+	// Reopening a kind in Data Ownership immediately surfaces in Data Coverage.
+	_, _ = h.Ownership.Reopen("contacts")
+	afterReopen := h.CoverageAssessment()
+	if afterReopen.Summary.KindsUnconfirmed != 1 {
+		t.Fatalf("expected reopening contacts in ownership to show 1 unconfirmed kind in coverage, got %+v", afterReopen.Summary)
 	}
 
 	// 2. Mixed free-text response covering:

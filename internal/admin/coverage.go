@@ -8,13 +8,13 @@ import (
 
 	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/core/tokens"
-	"github.com/fudomunro/aegis/internal/kinds"
 	"github.com/fudomunro/aegis/internal/shared"
 )
 
 const (
 	// coverageCheckInStaleAfter is how long a clean check-in stays fresh
-	// before Aegis gently prompts the operator again.
+	// before Aegis gently prompts the operator again when gaps or unconfirmed
+	// kinds remain.
 	coverageCheckInStaleAfter = 7 * 24 * time.Hour
 	// coverageDenialWindow is the window inspected for recent agent access
 	// denials when flagging grant gaps.
@@ -22,9 +22,15 @@ const (
 )
 
 // CoverageAssessment computes the live, declaration-driven data-coverage view
-// across library kinds, configured/connected services, and persisted operator
-// check-ins and preferences (issue #453). Fail-open throughout: any nil or
-// disabled store drops its own evidence cleanly without failing the request.
+// across data ownership, configured/connected services, and persisted operator
+// check-ins and preferences (issue #453).
+//
+// From the user's point of view, data ownership and data coverage answer the
+// same question ("where is my data?") toward the same goal ("put my data in
+// Aegis"). CoverageAssessment embeds OwnershipStatus directly for every library
+// kind so there is one per-kind completeness and confirmation model, and adds
+// instance-wide capture gaps plus code-coverage work items for data Aegis does
+// not yet support. Fail-open throughout.
 func (h *Handlers) CoverageAssessment() shared.CoverageAssessment {
 	return h.buildCoverageAssessment(time.Now().UTC())
 }
@@ -38,24 +44,17 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 		return shared.CoverageAssessment{
 			GeneratedAt:  now,
 			NeedsCheckIn: true,
-			Kinds:        []shared.KindCoverageSummary{},
+			Kinds:        []shared.OwnershipStatus{},
 			Services:     []shared.ServiceCoverageSummary{},
 			Gaps:         []shared.CoverageGap{},
 		}
 	}
 
-	var kindList []kinds.LibraryKind
-	if h.KindCatalog != nil {
-		kindList = h.KindCatalog.AllLibraryKinds()
-	}
-
-	var ownershipList []shared.OwnershipStatus
-	if h.KindCatalog != nil {
-		ownershipList = h.OwnershipStatuses()
-	}
-	ownByKind := make(map[string]shared.OwnershipStatus, len(ownershipList))
-	for _, st := range ownershipList {
-		ownByKind[st.Kind] = st
+	// 1. Per-kind completeness comes directly from Data Ownership — no
+	// parallel kind model and no separate ownership_gap category.
+	kindList := h.OwnershipStatuses()
+	if kindList == nil {
+		kindList = []shared.OwnershipStatus{}
 	}
 
 	// Index configured services and tokens.
@@ -70,6 +69,7 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 
 	// Index local import store counts.
 	localCounts := h.localImportCounts()
+	localStoreIDs := connectors.LocalImportStoreIDs()
 
 	// Index mail archive counts by service id (fail-open).
 	var mailByService map[string]int
@@ -82,7 +82,7 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 	// Index recent denied agent accesses by library kind.
 	deniedByKind := h.recentDeniedLibraryKinds()
 
-	// Persisted gap preferences and user-reported support gaps.
+	// Persisted gap preferences, user-reported support gaps, and last check-in.
 	gapStates := map[string]shared.CoverageGapState{}
 	var lastCheckIn *time.Time
 	if h.Coverage != nil {
@@ -94,86 +94,34 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 	}
 
 	maturity := connectors.MaturityByService()
-	localStoreIDs := connectors.LocalImportStoreIDs()
-	kindSummaries := make([]shared.KindCoverageSummary, 0, len(kindList))
 	serviceSummaries := make([]shared.ServiceCoverageSummary, 0, len(svcRows))
 	gaps := make([]shared.CoverageGap, 0, 32)
-	activeServiceIDs := map[string]bool{}
 	configuredByID := make(map[string]ServiceFacts, len(svcRows))
 	configuredConns := map[string]bool{}
 
-	// 1. Kinds: capture, freshness, grant, and ownership gaps.
-	for _, k := range kindList {
-		permKey := k.PermType
-		if permKey == "" {
-			permKey = k.ID
-		}
-		own := ownByKind[k.ID]
-		sourceNames := make([]string, 0, len(own.UnderManagement))
-		for _, src := range own.UnderManagement {
-			label := src.Name
-			if label == "" {
-				label = src.ServiceID
-			}
-			if label != "" {
-				sourceNames = append(sourceNames, label)
-			}
-		}
-		readable := h.ownerGrantLevel(permKey)
+	// 2. Kind-level live gaps (freshness and agent grant access). Empty and
+	// unconfirmed kinds themselves are carried directly on Kinds[i]
+	// (OwnershipStatus), not duplicated as separate gap entries.
+	for _, own := range kindList {
 		capturing := len(own.UnderManagement) > 0
-		_, isUDK := h.udkSchemaForKind(k.ID)
-
-		ks := shared.KindCoverageSummary{
-			ID:               k.ID,
-			Label:            k.Label,
-			Builtin:          kinds.BuiltinKindByID(k.ID) != nil,
-			UserDefined:      isUDK,
-			Confirmed:        own.Confirmed,
-			ConfirmedAt:      own.ConfirmedAt,
-			Note:             own.Note,
-			AgentAccess:      readable,
-			SourceCount:      len(own.UnderManagement),
-			Capturing:        capturing,
-			Sources:          sourceNames,
-			UnusedRouteCount: len(own.UnusedRoutes),
-		}
-
-		// Empty / uncaptured kind.
-		if !capturing {
-			action := defaultKindCaptureAction(k, own.UnusedRoutes)
-			gaps = append(gaps, shared.CoverageGap{
-				ID:         shared.CoverageGapID(shared.CoverageGapCapture, "", k.ID, "", "empty"),
-				Signature:  "capture|" + shared.NormalizeCoverageToken(k.ID) + "|empty",
-				Category:   shared.CoverageGapCapture,
-				Priority:   shared.CoveragePriorityP3,
-				Source:     shared.CoverageSourceLiveState,
-				Title:      "No sources capturing " + k.Label,
-				Summary:    k.EmptyMsg,
-				Kind:       k.ID,
-				KindLabel:  k.Label,
-				Status:     shared.CoverageStatusOpen,
-				Action:     action,
-				DetectedAt: now,
-			})
-		}
 
 		// Stale or missing copy freshness.
 		if own.Freshness != nil && own.Freshness.Stale+own.Freshness.Missing > 0 {
 			gaps = append(gaps, shared.CoverageGap{
-				ID:        shared.CoverageGapID(shared.CoverageGapCapture, "", k.ID, "", "freshness"),
-				Signature: "capture|" + shared.NormalizeCoverageToken(k.ID) + "|freshness",
+				ID:        shared.CoverageGapID(shared.CoverageGapCapture, "", own.Kind, "", "freshness"),
+				Signature: "capture|" + shared.NormalizeCoverageToken(own.Kind) + "|freshness",
 				Category:  shared.CoverageGapCapture,
 				Priority:  shared.CoveragePriorityP2,
 				Source:    shared.CoverageSourceLiveState,
-				Title:     fmt.Sprintf("Stale or missing copies for %s", k.Label),
+				Title:     fmt.Sprintf("Stale or missing copies for %s", own.Label),
 				Summary:   fmt.Sprintf("%d stale, %d missing across %d tracked copies", own.Freshness.Stale, own.Freshness.Missing, own.Freshness.Total),
-				Kind:      k.ID,
-				KindLabel: k.Label,
+				Kind:      own.Kind,
+				KindLabel: own.Label,
 				Status:    shared.CoverageStatusOpen,
 				Action: &shared.OwnershipAction{
 					Kind:   "sync",
-					Target: k.ID,
-					Label:  "Check " + k.Label + " freshness",
+					Target: own.Kind,
+					Label:  "Check " + own.Label + " freshness",
 				},
 				DetectedAt: now,
 			})
@@ -181,78 +129,51 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 
 		// Captured data that agents cannot read, or recent agent denials.
 		grantGapEmitted := false
-		if capturing && !h.kindReadable(permKey) {
+		if own.GrantDisabled {
 			gaps = append(gaps, shared.CoverageGap{
-				ID:        shared.CoverageGapID(shared.CoverageGapGrant, "", k.ID, "", "disabled"),
-				Signature: "grant|" + shared.NormalizeCoverageToken(k.ID) + "|disabled",
+				ID:        shared.CoverageGapID(shared.CoverageGapGrant, "", own.Kind, "", "disabled"),
+				Signature: "grant|" + shared.NormalizeCoverageToken(own.Kind) + "|disabled",
 				Category:  shared.CoverageGapGrant,
 				Priority:  shared.CoveragePriorityP3,
 				Source:    shared.CoverageSourceLiveState,
-				Title:     fmt.Sprintf("Agent access to %s is off", k.Label),
+				Title:     fmt.Sprintf("Agent access to %s is off", own.Label),
 				Summary:   fmt.Sprintf("%d source(s) under management, but the agent data grant is off", len(own.UnderManagement)),
-				Kind:      k.ID,
-				KindLabel: k.Label,
+				Kind:      own.Kind,
+				KindLabel: own.Label,
 				Status:    shared.CoverageStatusOpen,
 				Action: &shared.OwnershipAction{
 					Kind:   "grants",
-					Target: permKey,
-					Label:  "Enable " + k.Label + " data grant",
+					Target: own.Kind,
+					Label:  "Enable " + own.Label + " data grant",
 				},
 				DetectedAt: now,
 			})
 			grantGapEmitted = true
 		}
-		if !grantGapEmitted && deniedByKind[k.ID] > 0 {
+		if !grantGapEmitted && deniedByKind[own.Kind] > 0 {
 			gaps = append(gaps, shared.CoverageGap{
-				ID:        shared.CoverageGapID(shared.CoverageGapGrant, "", k.ID, "", "denied"),
-				Signature: "grant|" + shared.NormalizeCoverageToken(k.ID) + "|denied",
+				ID:        shared.CoverageGapID(shared.CoverageGapGrant, "", own.Kind, "", "denied"),
+				Signature: "grant|" + shared.NormalizeCoverageToken(own.Kind) + "|denied",
 				Category:  shared.CoverageGapGrant,
 				Priority:  shared.CoveragePriorityP2,
 				Source:    shared.CoverageSourceLiveState,
-				Title:     fmt.Sprintf("Agents were denied access to %s", k.Label),
-				Summary:   fmt.Sprintf("%d denied access attempt(s) in the last 24h", deniedByKind[k.ID]),
-				Kind:      k.ID,
-				KindLabel: k.Label,
+				Title:     fmt.Sprintf("Agents were denied access to %s", own.Label),
+				Summary:   fmt.Sprintf("%d denied access attempt(s) in the last 24h", deniedByKind[own.Kind]),
+				Kind:      own.Kind,
+				KindLabel: own.Label,
 				Status:    shared.CoverageStatusOpen,
 				Action: &shared.OwnershipAction{
 					Kind:   "grants",
-					Target: permKey,
-					Label:  "Review " + k.Label + " data grant",
+					Target: own.Kind,
+					Label:  "Review " + own.Label + " data grant",
 				},
 				DetectedAt: now,
 			})
 		}
-
-		// Unconfirmed ownership.
-		if !own.Confirmed {
-			summary := fmt.Sprintf("%d source(s) active — confirm whether Aegis captures all your %s", len(own.UnderManagement), k.Label)
-			if !capturing {
-				summary = fmt.Sprintf("No sources active and completeness for %s is not confirmed", k.Label)
-			}
-			gaps = append(gaps, shared.CoverageGap{
-				ID:        shared.CoverageGapID(shared.CoverageGapOwnership, "", k.ID, "", "unconfirmed"),
-				Signature: "ownership|" + shared.NormalizeCoverageToken(k.ID) + "|unconfirmed",
-				Category:  shared.CoverageGapOwnership,
-				Priority:  shared.CoveragePriorityP3,
-				Source:    shared.CoverageSourceLiveState,
-				Title:     fmt.Sprintf("%s completeness not confirmed", capitalizeFirst(k.Label)),
-				Summary:   summary,
-				Kind:      k.ID,
-				KindLabel: k.Label,
-				Status:    shared.CoverageStatusOpen,
-				Action: &shared.OwnershipAction{
-					Kind:   "confirm",
-					Target: k.ID,
-					Label:  "Review " + k.Label + " completeness",
-				},
-				DetectedAt: now,
-			})
-		}
-
-		kindSummaries = append(kindSummaries, ks)
+		_ = capturing
 	}
 
-	// 2. Configured services: auth, scope, empty-store, mail-archive, and
+	// 3. Configured services: auth, scope, empty-store, mail-archive, and
 	// connected-service maturity gaps (unsupported kinds and missing fields).
 	for _, svc := range svcRows {
 		configuredByID[svc.ID] = svc
@@ -293,9 +214,6 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 			case FlowStatusConfigured:
 				active = svc.Endpoint != "" || isLocal
 			}
-		}
-		if active {
-			activeServiceIDs[svc.ID] = true
 		}
 
 		kindsProvided := h.providedKindIDsForService(svc.ID)
@@ -503,7 +421,7 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 		})
 	}
 
-	// 3. Active shared OAuth connections with unconfigured sibling services
+	// 4. Active shared OAuth connections with unconfigured sibling services
 	// (setup_gap). Derived strictly from ConnectionMaturityCatalog().Connection
 	// and live non-expired tokens — zero provider literals.
 	activeOAuthConns := map[string]bool{}
@@ -512,7 +430,6 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 			activeOAuthConns[connID] = true
 		}
 	}
-	// Also include configured connections that have valid tokens.
 	for connID := range configuredConns {
 		if st, ok := tokenStatus[connID]; ok && st.HasToken && !st.Expired {
 			activeOAuthConns[connID] = true
@@ -553,7 +470,7 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 		}
 	}
 
-	// 4. Persisted user-reported support gaps from coverage check-ins.
+	// 5. Persisted user-reported support gaps from coverage check-ins.
 	seenGapIDs := make(map[string]bool, len(gaps))
 	for i := range gaps {
 		seenGapIDs[gaps[i].ID] = true
@@ -612,7 +529,7 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 		})
 	}
 
-	// 5. Merge persisted gap preferences (dismissed / wanted / queued / ticketed).
+	// 6. Merge persisted gap preferences (dismissed / wanted / queued / ticketed).
 	bySig := map[string]shared.CoverageGapState{}
 	for id, st := range gapStates {
 		if st.Title != "" || st.Source == shared.CoverageSourceUserCheckIn {
@@ -652,39 +569,31 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 	}
 
 	sortCoverageGaps(gaps)
-	sort.Slice(kindSummaries, func(i, j int) bool {
-		if kindSummaries[i].Builtin != kindSummaries[j].Builtin {
-			return kindSummaries[i].Builtin
-		}
-		return strings.ToLower(kindSummaries[i].Label) < strings.ToLower(kindSummaries[j].Label)
-	})
 	sort.Slice(serviceSummaries, func(i, j int) bool {
 		return strings.ToLower(serviceSummaries[i].Name) < strings.ToLower(serviceSummaries[j].Name)
 	})
 
-	// Tally per-kind and per-service active gap counts and overall summary.
-	kindGapCounts := map[string]int{}
-	svcGapCounts := map[string]int{}
+	// Tally summary directly from Data Ownership's Kinds + Services + Gaps.
+	svcSummaryIdx := make(map[string]int, len(serviceSummaries))
+	for i, ss := range serviceSummaries {
+		svcSummaryIdx[ss.ID] = i
+	}
 	var sum shared.CoverageSummary
-	sum.KindsTotal = len(kindSummaries)
-	for _, ks := range kindSummaries {
-		if ks.Capturing {
+	sum.KindsTotal = len(kindList)
+	for _, own := range kindList {
+		if len(own.UnderManagement) > 0 {
 			sum.KindsCapturing++
 		}
-		if ks.Confirmed {
+		if own.Confirmed {
 			sum.KindsConfirmed++
+		} else {
+			sum.KindsUnconfirmed++
 		}
 	}
 	for _, ss := range serviceSummaries {
 		if ss.Connected {
 			sum.ServicesConnected++
 		}
-		ss.GapCount = 0
-		serviceSummaries[indexServiceSummary(serviceSummaries, ss.ID)].GapCount = 0
-	}
-	svcSummaryIdx := make(map[string]int, len(serviceSummaries))
-	for i, ss := range serviceSummaries {
-		svcSummaryIdx[ss.ID] = i
 	}
 
 	for _, g := range gaps {
@@ -692,11 +601,10 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 			sum.DismissedGaps++
 			continue
 		}
-		if g.Kind != "" {
-			kindGapCounts[g.Kind]++
-		}
 		if g.Service != "" {
-			svcGapCounts[g.Service]++
+			if idx, ok := svcSummaryIdx[g.Service]; ok {
+				serviceSummaries[idx].GapCount++
+			}
 		}
 		if shared.IsOperatorActionableCategory(g.Category) {
 			sum.OperatorActionableGaps++
@@ -710,8 +618,6 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 			sum.CaptureGaps++
 		case shared.CoverageGapGrant:
 			sum.GrantGaps++
-		case shared.CoverageGapOwnership:
-			sum.OwnershipGaps++
 		case shared.CoverageGapConnector:
 			sum.ConnectorGaps++
 		case shared.CoverageGapSupport:
@@ -726,14 +632,6 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 			}
 		}
 	}
-	for i := range kindSummaries {
-		kindSummaries[i].GapCount = kindGapCounts[kindSummaries[i].ID]
-	}
-	for svcID, n := range svcGapCounts {
-		if idx, ok := svcSummaryIdx[svcID]; ok {
-			serviceSummaries[idx].GapCount = n
-		}
-	}
 
 	needsCheckIn := coverageNeedsCheckIn(now, lastCheckIn, sum)
 	return shared.CoverageAssessment{
@@ -741,7 +639,7 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 		Summary:       sum,
 		LastCheckInAt: lastCheckIn,
 		NeedsCheckIn:  needsCheckIn,
-		Kinds:         kindSummaries,
+		Kinds:         kindList,
 		Services:      serviceSummaries,
 		Gaps:          gaps,
 	}
@@ -752,7 +650,7 @@ func coverageNeedsCheckIn(now time.Time, last *time.Time, sum shared.CoverageSum
 		return true
 	}
 	if now.Sub(*last) >= coverageCheckInStaleAfter {
-		return sum.OwnershipGaps > 0 || sum.CodeWorkGaps > 0 || sum.CaptureGaps > 0
+		return sum.KindsUnconfirmed > 0 || sum.OperatorActionableGaps > 0 || sum.CodeWorkGaps > 0
 	}
 	return false
 }
@@ -773,13 +671,6 @@ func (h *Handlers) kindReadable(permKey string) bool {
 		return false
 	}
 	return h.Host.OwnerGrants().AllowsRead(permKey)
-}
-
-func (h *Handlers) udkSchemaForKind(id string) (kinds.UserDefinedKindSchema, bool) {
-	if h.KindCatalog == nil {
-		return kinds.UserDefinedKindSchema{}, false
-	}
-	return h.KindCatalog.UDKSchemaForKind(id)
 }
 
 func (h *Handlers) providedKindIDsForService(serviceID string) []string {
@@ -841,7 +732,7 @@ func (h *Handlers) recentDeniedLibraryKinds() map[string]int {
 	return h.Metrics.DeniedLibraryCounts(coverageDenialWindow)
 }
 
-func defaultKindCaptureAction(k kinds.LibraryKind, unused []shared.OwnershipRoute) *shared.OwnershipAction {
+func defaultKindCaptureAction(kLabel, kindID string, unused []shared.OwnershipRoute) *shared.OwnershipAction {
 	for _, r := range unused {
 		if strings.TrimSpace(r.Action.Label) != "" {
 			a := r.Action
@@ -853,8 +744,8 @@ func defaultKindCaptureAction(k kinds.LibraryKind, unused []shared.OwnershipRout
 	}
 	return &shared.OwnershipAction{
 		Kind:   "review",
-		Target: k.ID,
-		Label:  "Review sources for " + k.Label,
+		Target: kindID,
+		Label:  "Review sources for " + kLabel,
 	}
 }
 
@@ -990,15 +881,6 @@ func supportTargetToken(kind, label, fallbackID string) string {
 	return fallbackID
 }
 
-func capitalizeFirst(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return ""
-	}
-	r := []rune(s)
-	return strings.ToUpper(string(r[0])) + string(r[1:])
-}
-
 func sortCoverageGaps(gaps []shared.CoverageGap) {
 	statusRank := func(s string) int {
 		switch s {
@@ -1032,10 +914,8 @@ func sortCoverageGaps(gaps []shared.CoverageGap) {
 			return 2
 		case shared.CoverageGapGrant:
 			return 3
-		case shared.CoverageGapOwnership:
-			return 4
 		default:
-			return 5
+			return 4
 		}
 	}
 	sort.SliceStable(gaps, func(i, j int) bool {
@@ -1053,13 +933,4 @@ func sortCoverageGaps(gaps []shared.CoverageGap) {
 		}
 		return gaps[i].ID < gaps[j].ID
 	})
-}
-
-func indexServiceSummary(list []shared.ServiceCoverageSummary, id string) int {
-	for i := range list {
-		if list[i].ID == id {
-			return i
-		}
-	}
-	return 0
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/fudomunro/aegis/internal/core/coverage"
+	"github.com/fudomunro/aegis/internal/core/ownership"
 	"github.com/fudomunro/aegis/internal/shared"
 )
 
@@ -148,28 +149,6 @@ func (h *Handlers) handleCoverageCheckIn(w http.ResponseWriter, r *http.Request)
 		gapByID[g.ID] = g
 	}
 
-	// Confirm any explicitly named kinds in ownership.json (fail-open if disabled).
-	var confirmedKinds []string
-	if len(req.ConfirmKinds) > 0 {
-		for _, kindID := range req.ConfirmKinds {
-			if h.KindCatalog != nil {
-				if _, ok := h.KindCatalog.RegistryKind(kindID); !ok {
-					if _, isUDK := h.KindCatalog.UDKSchemaForKind(kindID); !isUDK {
-						shared.WriteJSONError(w, http.StatusNotFound, "unknown kind "+kindID)
-						return
-					}
-				}
-			}
-			if h.Ownership != nil {
-				if _, err := h.Ownership.Confirm(kindID, ""); err != nil {
-					shared.WriteJSONError(w, http.StatusInternalServerError, "failed to save ownership confirmation")
-					return
-				}
-			}
-			confirmedKinds = append(confirmedKinds, kindID)
-		}
-	}
-
 	// Apply explicit dismiss and want selections.
 	var dismissed []shared.CoverageGap
 	for _, gid := range req.DismissGapIDs {
@@ -217,6 +196,36 @@ func (h *Handlers) handleCoverageCheckIn(w http.ResponseWriter, r *http.Request)
 			out, _ = fallback.Parse(r.Context(), req.Response, parseCtx)
 		}
 		parseOut = out
+	}
+
+	// Confirm kinds directly in Data Ownership (ownership.json) so "I have all
+	// my …" has a single source of truth across the Library tab and coverage
+	// check-ins. When complete=true (or an affirmative "yes, all captured"
+	// response) and no explicit confirm_kinds are named, confirm every
+	// registered library kind (preserving existing user notes).
+	var confirmedKinds []string
+	if len(req.ConfirmKinds) > 0 {
+		for _, kindID := range req.ConfirmKinds {
+			if !h.isKnownLibraryKind(kindID) {
+				shared.WriteJSONError(w, http.StatusNotFound, "unknown kind "+kindID)
+				return
+			}
+			if h.Ownership != nil {
+				if _, err := h.confirmKindPreservingNote(kindID, "confirmed in coverage check-in"); err != nil {
+					shared.WriteJSONError(w, http.StatusInternalServerError, "failed to save ownership confirmation")
+					return
+				}
+			}
+			confirmedKinds = append(confirmedKinds, kindID)
+		}
+	} else if (req.Complete || parseOut.AffirmativeComplete) && h.Ownership != nil && h.KindCatalog != nil {
+		for _, k := range h.KindCatalog.AllLibraryKinds() {
+			if _, err := h.confirmKindPreservingNote(k.ID, "confirmed in coverage check-in"); err != nil {
+				shared.WriteJSONError(w, http.StatusInternalServerError, "failed to save ownership confirmation")
+				return
+			}
+			confirmedKinds = append(confirmedKinds, k.ID)
+		}
 	}
 
 	// Persist code opportunities in the local coverage store (scrubbed).
@@ -401,6 +410,14 @@ func (h *Handlers) coverageParser() CoverageParser {
 		return h.CoverageParser
 	}
 	return declaredRegistryParser{}
+}
+
+func (h *Handlers) confirmKindPreservingNote(kindID, fallbackNote string) (ownership.OwnershipEntry, error) {
+	note := fallbackNote
+	if prev := h.Ownership.Get(kindID); strings.TrimSpace(prev.Note) != "" {
+		note = prev.Note
+	}
+	return h.Ownership.Confirm(kindID, note)
 }
 
 func (h *Handlers) findCoverageGap(gapID string) (shared.CoverageGap, bool) {

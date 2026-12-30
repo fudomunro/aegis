@@ -9,25 +9,30 @@ import (
 
 // Data-coverage seam vocabulary (issue #453). Stdlib-only shapes and pure
 // constructors, predicates, and scrubbing helpers shared across the durable
-// coverage store and the admin surface. Distinct from connection maturity
-// (connector code coverage), data ownership (per-kind user confirmation), and
-// data hygiene (cleanliness on connected services).
+// coverage store and the admin surface.
+//
+// From the user's point of view, data ownership (ownership.go) and data
+// coverage answer the same question ("where is my data?") toward the same
+// long-term goal ("put my data in Aegis"). They differ in technical process:
+// data ownership owns per-kind completeness and user confirmation ("I have
+// all my …"); data coverage builds on ownership to assess missing capture
+// across the instance and drive engineering work for data Aegis cannot yet
+// capture.
 
-// Coverage gap categories classify why data is missing and who resolves it.
+// Coverage gap categories classify why data is missing and which process
+// resolves it: operator capture in the admin UI vs Aegis engineering work.
 const (
 	// CoverageGapSetup is a configured service that needs auth, re-auth,
 	// scopes, or configuration (e.g. an active shared OAuth connection with an
 	// unconfigured sibling service). Resolved in the admin UI.
 	CoverageGapSetup = "setup_gap"
-	// CoverageGapCapture is an empty library kind, empty local import store,
-	// unsynced source, or stale/missing copy freshness. Resolved in the admin UI.
+	// CoverageGapCapture is a stale/missing copy freshness rollup, an empty
+	// configured import store, or an active mail source with zero archived
+	// rows. (Empty or unconfirmed kinds themselves live in OwnershipStatus.)
 	CoverageGapCapture = "capture_gap"
 	// CoverageGapGrant is captured data that agent data grants deny or that
 	// agents were recently denied from accessing. Resolved in the admin UI.
 	CoverageGapGrant = "grant_gap"
-	// CoverageGapOwnership is an unconfirmed kind in ownership.json. Resolved in
-	// the admin UI.
-	CoverageGapOwnership = "ownership_gap"
 	// CoverageGapConnector is an unsupported declared kind or unpopulated
 	// neutral-model field on a connected or imported service. Code work.
 	CoverageGapConnector = "connector_gap"
@@ -117,7 +122,8 @@ type CoverageWorkItem struct {
 
 // CoverageGap is one detected missing piece of data capture, classified by
 // category so callers know whether the operator can resolve it immediately
-// (Action) or it requires Aegis code work (WorkItem).
+// (Action) or it requires Aegis code work (WorkItem). Per-kind completeness
+// and "I have all my …" confirmation live in OwnershipStatus, not here.
 type CoverageGap struct {
 	ID           string            `json:"id"`
 	Signature    string            `json:"signature"`
@@ -139,24 +145,6 @@ type CoverageGap struct {
 	TicketURL    string            `json:"ticket_url,omitempty"`
 }
 
-// KindCoverageSummary summarizes one library kind's live capture, grant, and
-// ownership posture.
-type KindCoverageSummary struct {
-	ID               string   `json:"id"`
-	Label            string   `json:"label"`
-	Builtin          bool     `json:"builtin"`
-	UserDefined      bool     `json:"user_defined,omitempty"`
-	Confirmed        bool     `json:"confirmed"`
-	ConfirmedAt      string   `json:"confirmed_at,omitempty"`
-	Note             string   `json:"note,omitempty"`
-	AgentAccess      string   `json:"agent_access"`
-	SourceCount      int      `json:"source_count"`
-	Capturing        bool     `json:"capturing"`
-	Sources          []string `json:"sources,omitempty"`
-	UnusedRouteCount int      `json:"unused_route_count"`
-	GapCount         int      `json:"gap_count"`
-}
-
 // ServiceCoverageSummary summarizes one configured or connected service's live
 // capture status and declared maturity gaps.
 type ServiceCoverageSummary struct {
@@ -173,16 +161,17 @@ type ServiceCoverageSummary struct {
 	Connection       string   `json:"connection,omitempty"`
 }
 
-// CoverageSummary rolls up coverage counts across kinds, services, and gaps.
+// CoverageSummary rolls up coverage counts across kinds (from data ownership),
+// services, and gaps.
 type CoverageSummary struct {
 	KindsTotal             int `json:"kinds_total"`
 	KindsCapturing         int `json:"kinds_capturing"`
 	KindsConfirmed         int `json:"kinds_confirmed"`
+	KindsUnconfirmed       int `json:"kinds_unconfirmed"`
 	ServicesConnected      int `json:"services_connected"`
 	SetupGaps              int `json:"setup_gaps"`
 	CaptureGaps            int `json:"capture_gaps"`
 	GrantGaps              int `json:"grant_gaps"`
-	OwnershipGaps          int `json:"ownership_gaps"`
 	ConnectorGaps          int `json:"connector_gaps"`
 	SupportGaps            int `json:"support_gaps"`
 	OperatorActionableGaps int `json:"operator_actionable_gaps"`
@@ -193,13 +182,14 @@ type CoverageSummary struct {
 }
 
 // CoverageAssessment is the full live data-coverage view returned by
-// GET /v1/admin/coverage.
+// GET /v1/admin/coverage. Kinds embeds OwnershipStatus directly so data
+// ownership and data coverage share one per-kind completeness model.
 type CoverageAssessment struct {
 	GeneratedAt   time.Time                `json:"generated_at"`
 	Summary       CoverageSummary          `json:"summary"`
 	LastCheckInAt *time.Time               `json:"last_checkin_at,omitempty"`
 	NeedsCheckIn  bool                     `json:"needs_checkin"`
-	Kinds         []KindCoverageSummary    `json:"kinds"`
+	Kinds         []OwnershipStatus        `json:"kinds"`
 	Services      []ServiceCoverageSummary `json:"services"`
 	Gaps          []CoverageGap            `json:"gaps"`
 }
@@ -215,7 +205,9 @@ type CoverageCheckInRequest struct {
 
 // CoverageCheckInRecord is one stored operator coverage check-in. Response is
 // persisted only locally in coverage.json (0600) and never copied into a
-// maintenance CoverageBundle or GitHub issue.
+// maintenance CoverageBundle or GitHub issue. Confirmations are written
+// directly into ownership.json so data ownership stays the single source of
+// truth for "I have all my …".
 type CoverageCheckInRecord struct {
 	ID             string    `json:"id"`
 	At             time.Time `json:"at"`
@@ -309,7 +301,7 @@ var (
 // IsValidCoverageGapCategory reports whether cat is a recognized gap category.
 func IsValidCoverageGapCategory(cat string) bool {
 	switch cat {
-	case CoverageGapSetup, CoverageGapCapture, CoverageGapGrant, CoverageGapOwnership,
+	case CoverageGapSetup, CoverageGapCapture, CoverageGapGrant,
 		CoverageGapConnector, CoverageGapSupport:
 		return true
 	default:
@@ -321,7 +313,7 @@ func IsValidCoverageGapCategory(cat string) bool {
 // the operator in the admin UI rather than by Aegis code changes.
 func IsOperatorActionableCategory(cat string) bool {
 	switch cat {
-	case CoverageGapSetup, CoverageGapCapture, CoverageGapGrant, CoverageGapOwnership:
+	case CoverageGapSetup, CoverageGapCapture, CoverageGapGrant:
 		return true
 	default:
 		return false

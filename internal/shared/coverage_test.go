@@ -6,11 +6,12 @@ import (
 )
 
 func TestCoveragePredicates(t *testing.T) {
-	if !IsValidCoverageGapCategory(CoverageGapSetup) || !IsValidCoverageGapCategory(CoverageGapSupport) || IsValidCoverageGapCategory("other") {
+	if !IsValidCoverageGapCategory(CoverageGapSetup) || !IsValidCoverageGapCategory(CoverageGapSupport) ||
+		IsValidCoverageGapCategory("ownership_gap") || IsValidCoverageGapCategory("other") {
 		t.Fatal("IsValidCoverageGapCategory failed")
 	}
 	if !IsOperatorActionableCategory(CoverageGapSetup) || !IsOperatorActionableCategory(CoverageGapCapture) ||
-		!IsOperatorActionableCategory(CoverageGapGrant) || !IsOperatorActionableCategory(CoverageGapOwnership) ||
+		!IsOperatorActionableCategory(CoverageGapGrant) ||
 		IsOperatorActionableCategory(CoverageGapConnector) || IsOperatorActionableCategory(CoverageGapSupport) {
 		t.Fatal("IsOperatorActionableCategory failed")
 	}

@@ -469,11 +469,11 @@ func (h *Handlers) buildCoverageParseContext(assessment shared.CoverageAssessmen
 	var ctx CoverageParseContext
 	kindCapturing := map[string]bool{}
 	unusedByKind := map[string][]shared.OwnershipRoute{}
+	for _, own := range assessment.Kinds {
+		kindCapturing[own.Kind] = len(own.UnderManagement) > 0
+		unusedByKind[own.Kind] = own.UnusedRoutes
+	}
 	if h.KindCatalog != nil {
-		for _, own := range h.OwnershipStatuses() {
-			kindCapturing[own.Kind] = len(own.UnderManagement) > 0
-			unusedByKind[own.Kind] = own.UnusedRoutes
-		}
 		for _, k := range h.KindCatalog.AllLibraryKinds() {
 			aliases := append([]string(nil), k.DiscoveryAliases...)
 			if k.Label != "" {
@@ -807,20 +807,7 @@ func domainKeywordOverlap(clauseLower, descLower string) bool {
 }
 
 func defaultKindCaptureActionForDecl(k CoverageKindDecl) *shared.OwnershipAction {
-	for _, r := range k.UnusedRoutes {
-		if strings.TrimSpace(r.Action.Label) != "" {
-			a := r.Action
-			if a.Target == "" {
-				a.Target = r.ServiceID
-			}
-			return &a
-		}
-	}
-	return &shared.OwnershipAction{
-		Kind:   "review",
-		Target: k.ID,
-		Label:  "Review sources for " + k.Label,
-	}
+	return defaultKindCaptureAction(k.Label, k.ID, k.UnusedRoutes)
 }
 
 func extractResidualSourceName(clause string, matchedKind *CoverageKindDecl, matchedDomain *CoverageDomainDecl) string {

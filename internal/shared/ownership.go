@@ -72,7 +72,7 @@ type OwnershipFreshness struct {
 // OwnershipStatus is the derived + confirmed ownership state for one
 // library kind. Confirmed is the only user-authored field; everything else
 // is evidence computed from configured services, local stores, the mail
-// archive, and the copy ledger.
+// archive, the copy ledger, and owner data grants.
 type OwnershipStatus struct {
 	Kind        string `json:"kind"`
 	Label       string `json:"label"`
@@ -85,4 +85,13 @@ type OwnershipStatus struct {
 	// are not yet in use. Empty is not "complete" — only Confirmed is.
 	UnusedRoutes []OwnershipRoute    `json:"unused_routes"`
 	Freshness    *OwnershipFreshness `json:"freshness,omitempty"`
+	// AgentAccess is the owner-tier agent data grant level for this kind
+	// ("read", "read-write", "none", …).
+	AgentAccess string `json:"agent_access,omitempty"`
+	// GrantDisabled is true when at least one source is managing data for
+	// this kind yet the owner agent data grant does not allow reads.
+	GrantDisabled bool `json:"grant_disabled,omitempty"`
+	// SourceIssues lists concise live capture problems on configured sources
+	// feeding this kind (expired token, missing OAuth scopes, empty store).
+	SourceIssues []string `json:"source_issues,omitempty"`
 }

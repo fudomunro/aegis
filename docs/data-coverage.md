@@ -1,16 +1,42 @@
 # Data coverage
 
-How completely Aegis captures the user's data across library kinds, connected
-services, and fields — turning the question *"where is my data?"* into a
-continuous, declaration-driven assessment rather than a guess.
+Helps answer *"where is my data?"* across the whole instance — assessing what
+Aegis captures today, prompting the operator about what is missing (*"Did
+Aegis capture all your data today?"*), and turning gaps Aegis cannot yet
+capture into structured engineering work items.
 
-Distinct from adjacent concepts (see [`glossary.md`](glossary.md)):
+## Relationship to data ownership
 
-| Concept | Answers | Moves when |
-|---------|---------|------------|
-| **Data coverage** | What data is missing across kinds, configured services, and connected connectors, and what work closes the gap? | Services connect, data is imported, grants change, or check-ins record missing sources |
+From the user's point of view, **data coverage** and
+[`data-ownership.md`](data-ownership.md) ask the **same question** (*"where is
+my data?"*) and share the **same long-term goal** (*"put all my data in
+Aegis"*). They differ in the technical process they drive — and Aegis keeps
+them unified rather than splitting the user's question in two:
+
+- **Data ownership** (`ownership.json`, `/v1/admin/ownership`, `OwnershipStatus`)
+  owns the per-kind completeness model (`under_management`, `unused_routes`,
+  `freshness`, `agent_access`, `grant_disabled`, `source_issues`) and user
+  confirmation (*"I have all my …"*).
+- **Data coverage** (`coverage.json`, `/v1/admin/coverage`,
+  `/v1/admin/maintenance/coverage`) builds directly on Data Ownership:
+  - `CoverageAssessment.Kinds` embeds `OwnershipStatus` directly (no duplicate
+    per-kind summary type, and no separate `ownership_gap` to dismiss).
+  - Confirming kinds in a **coverage check-in** (`complete: true` or
+    `confirm_kinds: […]`, including an affirmative *"Yes, Aegis captured all
+    my data"* response) writes directly into `ownership.json` so the Library
+    tab's *"I have all my …"* toggles and coverage check-ins share one source
+    of truth; reopening a kind via `DELETE /v1/admin/ownership/{kind}`
+    immediately surfaces in `GET /v1/admin/coverage`.
+  - Data coverage adds the second half of *"put my data in Aegis"*: turning
+    missing data that Aegis *cannot yet capture* into scrubbed **coverage work
+    items** (`connector_gap`, `support_gap`) that drive GitHub issues and
+    automated fix cycles.
+
+Three other concepts stay distinct because they answer different questions:
+
+| Concept | Question | Moves when |
+|---------|----------|------------|
 | **Connection maturity** | How completely does one connector cover the kinds and fields its service offers in code? | Connector code changes |
-| **Data ownership** | Has the user confirmed that Aegis holds all the data of one library kind they care about? | User ingests more or confirms/reopens in `ownership.json` |
 | **Data hygiene** | How clean and consistent is captured data inside a connected service? | Hygiene checks run and approved cleanups apply |
 | **Sync maintenance** | Are connectors reliable and healthy over time? | Sync failures, drift canaries, and freshness degradation |
 
@@ -20,14 +46,15 @@ Distinct from adjacent concepts (see [`glossary.md`](glossary.md)):
 
 Aegis separates gaps that an operator can resolve immediately in the admin UI
 from gaps that require Aegis code or connector work — so the engineering
-backlog is never polluted with setup clicks:
+backlog is never polluted with setup clicks. (Empty or unconfirmed kinds
+themselves live on `CoverageAssessment.Kinds` as `OwnershipStatus`, not as
+duplicate gap entries.)
 
 | Category | Resolved by | Examples |
 |----------|-------------|----------|
 | `setup_gap` | Admin UI action (`connect` / `setup` / `import`) | Service needs OAuth, token expired, required `oauth_scopes` missing, or an active shared OAuth connection has an unconfigured sibling service |
-| `capture_gap` | Admin UI action (`connect` / `import` / `sync` / `review`) | Library kind with zero sources under management, empty local import store, empty mail archive for an active mail ingest source, or stale/missing copy freshness |
-| `grant_gap` | Admin UI action (`grants`) | Kind has sources under management whose agent data grant is `none`, or agents were recently denied access in the last 24 hours |
-| `ownership_gap` | Admin UI action (`confirm`) | Library kind not yet confirmed complete in `ownership.json` |
+| `capture_gap` | Admin UI action (`connect` / `import` / `sync` / `review`) | Stale or missing copy freshness, empty configured local import store, or active mail ingest source with zero archived messages |
+| `grant_gap` | Admin UI action (`grants`) | Captured kind whose agent data grant is `none`, or recent denied agent access attempts in the last 24 hours |
 | `connector_gap` | Code work (**coverage work item**) | A **currently connected or imported** service declares unsupported kinds (`Supported: false`) or unpopulated neutral-model fields (`FieldCoverage.Supported == false`) in `ConnectionMaturityCatalog()` |
 | `support_gap` | Code work (**coverage work item**) | A data source or kind reported missing in a **coverage check-in** that Aegis does not support yet |
 
@@ -46,10 +73,11 @@ Following Aegis's **declare, don't render** rule:
   `WorkKind`, `WorkHint`, `SkipCoverage`).
 - **Seam vocabulary** lives in `internal/shared/coverage.go` (stdlib-only
   shapes, pure predicates, deterministic gap ID/signature formatting, and
-  privacy scrubbing).
+  privacy scrubbing), beside `internal/shared/ownership.go`.
 - **Local store** lives in `internal/core/coverage/store.go`, persisted as
   `<data-dir>/coverage.json` (`0600`, atomic write, empty path disables
-  persistence, fail-open on read).
+  persistence, fail-open on read). Per-kind confirmations stay in
+  `ownership.json` (`internal/core/ownership/store.go`).
 
 ---
 
@@ -58,6 +86,10 @@ Following Aegis's **declare, don't render** rule:
 A **coverage check-in** captures the operator's response to *"Did Aegis
 capture all your data today?"* (`POST /v1/admin/coverage/checkin`):
 
+- **Shared confirmation with data ownership.** Passing `complete: true` (or an
+  affirmative response such as *"Yes, Aegis captured all my data"*) confirms
+  the library kinds directly in `ownership.json` while preserving existing user
+  notes; passing `confirm_kinds` confirms specific kinds in `ownership.json`.
 - **Deterministic local parser (default).** Runs entirely in-process over the
   declared kind aliases, connector catalog, service title aliases, local
   import store specs, mail sources, and provider-neutral domain hints. Requires
@@ -65,9 +97,10 @@ capture all your data today?"* (`POST /v1/admin/coverage/checkin`):
 - **Pluggable `CoverageParser` seam.** Callers or future opt-in deployments
   may inject a custom parser (for example an operator-enabled local/tailnet
   model); parser failures fail open to the deterministic local parser.
-- **No dropped mentions.** Recognized already-supported services become
-  immediate capture actions (`capture_now`), unsupported kinds on connected
-  services and unrepresented domains become scrubbed `code_opportunities`
+- **No dropped mentions.** Recognized already-supported services and bare kinds
+  become immediate capture actions (`capture_now`, reusing Data Ownership's
+  declared `OwnershipAction`), unsupported kinds on connected services and
+  unrepresented domains become scrubbed `code_opportunities`
   (`support_gap` / `connector_gap`), and unmatched clauses are still surfaced
   both in `unmatched_mentions` and as candidate `support_gap` proposals.
 
@@ -100,8 +133,8 @@ CSRF-guarded):
 
 | Route | Method | Purpose |
 |-------|--------|---------|
-| `/v1/admin/coverage` | `GET` | Live `CoverageAssessment` across kinds, services, and gaps |
-| `/v1/admin/coverage/checkin` | `POST` | Submit a coverage check-in, parse missing data, and return actions + code opportunities |
+| `/v1/admin/coverage` | `GET` | Live `CoverageAssessment` embedding `[]OwnershipStatus` for every kind plus services and classified gaps |
+| `/v1/admin/coverage/checkin` | `POST` | Submit a coverage check-in (confirming kinds in `ownership.json`), parse missing data locally, and return capture actions plus scrubbed code opportunities |
 | `/v1/admin/coverage/gaps/{id}/dismiss` | `POST` | Mark a gap not relevant to this instance |
 | `/v1/admin/coverage/gaps/{id}/reopen` | `POST` | Restore a dismissed gap to `open` |
 | `/v1/admin/coverage/gaps/{id}/queue` | `POST` | Approve a code gap (`connector_gap` / `support_gap`) as a queued work item |
@@ -116,6 +149,9 @@ CSRF-guarded):
 - **A parallel defect tracker.** GitHub issues remain the single work tracker
   for engineering tasks; `coverage.json` stores only local check-ins, gap
   preferences, and ticket reference pointers.
+- **A parallel per-kind completeness or confirmation store.** Data ownership
+  (`ownership.json`, `OwnershipStatus`) remains the single owner of per-kind
+  completeness and *"I have all my …"* confirmation.
 - **GitHub credentials or `exec` inside Aegis.** Issue filing and automated
   fix loops run outside the application in `cmd/aegis-dashboard` using the
   operator's `gh` CLI authentication, matching [`sync-maintenance.md`](sync-maintenance.md).
