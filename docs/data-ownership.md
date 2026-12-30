@@ -26,6 +26,7 @@ Two questions have to stay distinct:
 |------|----------|------------|
 | **Connection maturity** (#247) | How completely does one *connector* cover the kinds its service offers? | Connector code moves |
 | **Data ownership** (#165) | How completely is the *user's* data of one kind under management? | The user ingests more, or confirms |
+| **Data coverage** | What data is missing across kinds, configured services, and connected connectors, and what work closes the gap? | Live state, connector declarations, and operator **coverage check-ins** (see [`data-coverage.md`](data-coverage.md)) |
 
 Maturity is a coverage statement in code. Ownership is user state joined
 with live evidence.

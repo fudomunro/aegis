@@ -131,6 +131,25 @@ Services backed by the drift-injection harness are annotated so their
 deliberately low stability reads as test activity. Open `index.html` in a
 browser, or publish the directory as static files.
 
+### Coverage maintenance bundles
+
+Data-comprehensiveness snapshots follow the same admin-scoped, redacted bundle
+posture as sync-maintenance signals (see [`data-coverage.md`](data-coverage.md)).
+The bundle contains build stamps, rolled-up coverage counts, queued engineering
+work items, open code-coverage candidates, and dismissed gap signatures. Raw
+operator check-in prose, tokens, hostnames, and local filesystem paths are
+never included.
+
+| Endpoint | Method | Meaning |
+|----------|--------|---------|
+| `GET /v1/admin/maintenance/coverage` | GET | Current redacted coverage bundle (JSON) |
+| `POST /v1/admin/maintenance/coverage` | POST | Capture: write the bundle under `<data-dir>/maintenance/coverage-<UTC>.json` (`0600`), return its path |
+
+```bash
+# Capture a redacted coverage bundle under <data-dir>/maintenance/
+curl -X POST -H "Authorization: Bearer $ADMIN_KEY" "$AEGIS/v1/admin/maintenance/coverage"
+```
+
 ### Sync activity log
 
 Durable, append-only **sync operation** log stored in the `sync_operations`

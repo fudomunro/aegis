@@ -111,6 +111,7 @@ func TestResolveStatePaths_DefaultsUnderDataDir(t *testing.T) {
 		"DataGrants":    filepath.Join(dir, "data_grants.json"),
 		"Tokens":        filepath.Join(dir, "tokens.json"),
 		"Links":         filepath.Join(dir, "entity_links.json"),
+		"Coverage":      filepath.Join(dir, "coverage.json"),
 		"copies.Ledger": filepath.Join(dir, "copy_ledger.db"),
 		"mail.Archive":  filepath.Join(dir, "mail-archive.db"),
 		"LogFile":       filepath.Join(dir, "logs", "aegis.log"),
@@ -128,6 +129,9 @@ func TestResolveStatePaths_DefaultsUnderDataDir(t *testing.T) {
 	}
 	if paths.Links != checks["Links"] {
 		t.Fatalf("Links = %q, want %q", paths.Links, checks["Links"])
+	}
+	if paths.Coverage != checks["Coverage"] {
+		t.Fatalf("Coverage = %q, want %q", paths.Coverage, checks["Coverage"])
 	}
 	if paths.CopyLedger != checks["copies.Ledger"] {
 		t.Fatalf("copies.Ledger = %q, want %q", paths.CopyLedger, checks["copies.Ledger"])

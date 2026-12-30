@@ -26,6 +26,9 @@ issue numbers; this file is where that context lives.
 
 ### Added
 
+- **Data coverage seam vocabulary, declaration enrichment, assessment engine, and admin API (issues #444, #453).**
+  Introduced **data coverage** (`internal/shared/coverage.go`, `docs/data-coverage.md`, `docs/glossary.md`) to answer *"where is my data?"* across library kinds, configured/connected services, and connector maturity declarations. Added kind-owned `DiscoveryAliases` on `LibraryKind` (`internal/kinds`) and `UserDefinedKindSchema` so operator coverage check-ins parse without switching on built-in kind IDs in `core`. Enriched `ConnectionMaturity` and `KindMaturity` (`internal/connectors/maturity.go`, `maturity_catalog.go`) with shared OAuth connection families (`Connection`), work-item metadata (`LibraryKind`, `WorkKind`, `WorkHint`, `SkipCoverage`), and missing `imap-mail` and `pop3-mail` protocol-mail maturity rows. Added durable local check-in and gap-preference storage in `internal/core/coverage` (`<data-dir>/coverage.json`, `0600`, atomic write, fail-open on read) plus redacted maintenance bundle writing (`<data-dir>/maintenance/coverage-<UTC>.json`, `0600`, scrubbing emails, tokens, and local filesystem paths while keeping raw operator prose strictly local). Added `AccessMetrics.DeniedLibraryCounts` (`internal/core/metrics/access.go`), `Server.MissingOAuthScopes` (`internal/core/admin_host.go`), and strictly admin-gated `/v1/admin/coverage*` and `/v1/admin/maintenance/coverage` routes (`internal/admin/coverage.go`, `coverage_parse.go`, `coverage_admin.go`, `internal/core/routes.go`, excluded from the published API listener allowlist in `internal/core/listener.go`).
+
 - **Photo identity ladder, sync convergence, and Immich write/delete surface (issue #376).**
   Established a kind-owned, rule-extensible **photo identity** ladder in
   `internal/kinds` (`PhotoIdentity`, `PhotoHash`, `PhotoMatchPolicy`,

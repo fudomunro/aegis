@@ -14,6 +14,7 @@ import (
 	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/core/audit"
 	"github.com/fudomunro/aegis/internal/core/copies"
+	"github.com/fudomunro/aegis/internal/core/coverage"
 	"github.com/fudomunro/aegis/internal/core/hookhealth"
 	"github.com/fudomunro/aegis/internal/core/hygiene"
 	"github.com/fudomunro/aegis/internal/core/mail"
@@ -96,6 +97,8 @@ type Server struct {
 	// ownership holds per-kind user confirmation that Aegis already manages
 	// all the data of that kind the user cares about (issue #165).
 	ownership *ownership.Store
+	// coverage holds local data-coverage check-ins and gap preferences (issue #453).
+	coverage *coverage.Store
 	// copies is the durable copy ledger (issue #76). May be disabled.
 	copyLedger *copies.Ledger
 	// syncJobs is the durable sync job queue (issue #227). May be disabled.

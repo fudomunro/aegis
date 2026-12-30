@@ -304,4 +304,34 @@ func (m *AccessMetrics) Snapshot(window time.Duration) MetricsSnapshot {
 	return snap
 }
 
+// DeniedLibraryCounts returns per-kind denied access counts within window
+// (issue #453). Used by data coverage to surface grant gaps without exposing
+// agent identities.
+func (m *AccessMetrics) DeniedLibraryCounts(window time.Duration) map[string]int {
+	out := map[string]int{}
+	if m == nil {
+		return out
+	}
+	if window <= 0 {
+		window = time.Hour
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cutoff := time.Now().Add(-window)
+	for i := 0; i < m.count; i++ {
+		ev := m.events[(m.start+i)%m.capacity]
+		if ev.At.Before(cutoff) || ev.Decision != "deny" {
+			continue
+		}
+		kind := ev.Kind
+		if kind == "" && ev.Surface == MetricSurfaceLibrary {
+			kind = ev.Target
+		}
+		if kind != "" {
+			out[kind]++
+		}
+	}
+	return out
+}
+
 // agentForRequest returns a redacted agent id: tailnet login, app id, or

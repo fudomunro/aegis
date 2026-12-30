@@ -50,6 +50,7 @@ func (f *fakeAdminHost) DataGrantsFormatVersion() int                         { 
 func (f *fakeAdminHost) ConnectionIDForService(string) string                  { return "" }
 func (f *fakeAdminHost) ConnectionSecretState(string) (string, bool, bool)     { return "", false, false }
 func (f *fakeAdminHost) RequiredScopes(string) []string                        { return nil }
+func (f *fakeAdminHost) MissingOAuthScopes(string) []string                   { return nil }
 func (f *fakeAdminHost) ConnectionName(string) string                          { return "" }
 func (f *fakeAdminHost) SetConnection(string, shared.ConnectionMetadata, shared.ConnectionUpdate) error {
 	return nil

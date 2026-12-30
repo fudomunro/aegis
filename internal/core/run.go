@@ -20,6 +20,7 @@ import (
 	"github.com/fudomunro/aegis/internal/connectors"
 	"github.com/fudomunro/aegis/internal/core/audit"
 	"github.com/fudomunro/aegis/internal/core/copies"
+	"github.com/fudomunro/aegis/internal/core/coverage"
 	"github.com/fudomunro/aegis/internal/core/hookhealth"
 	"github.com/fudomunro/aegis/internal/core/hygiene"
 	"github.com/fudomunro/aegis/internal/core/mail"
@@ -161,6 +162,7 @@ func Run() {
 		"data_grants", paths.DataGrants,
 		"service_connections", paths.ServiceConnections,
 		"links", paths.Links,
+		"coverage", paths.Coverage,
 		"copy_ledger", paths.CopyLedger,
 		"sync_jobs", paths.SyncJobs,
 		"mail_archive", paths.MailArchive,
@@ -307,9 +309,15 @@ func Run() {
 		os.Exit(1)
 	}
 
-	ownership, err := ownership.NewStore(paths.Ownership)
+	ownershipStore, err := ownership.NewStore(paths.Ownership)
 	if err != nil {
 		slog.Error("failed to load ownership state", "path", paths.Ownership, "error", err)
+		os.Exit(1)
+	}
+
+	coverageStore, err := coverage.NewStore(paths.Coverage)
+	if err != nil {
+		slog.Error("failed to load coverage state", "path", paths.Coverage, "error", err)
 		os.Exit(1)
 	}
 
@@ -526,7 +534,8 @@ func Run() {
 		connectors:    make(map[string]connectors.ServiceConnector),
 		metrics:       metrics.NewAccessMetrics(0),
 		links:         linkStore,
-		ownership:     ownership,
+		ownership:     ownershipStore,
+		coverage:      coverageStore,
 		apps:          appStore,
 		scopes:        scopes,
 		demoMode:      *demoMode,

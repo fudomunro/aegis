@@ -65,6 +65,20 @@ type KindMaturity struct {
 	// path. Types the service offers but the connection does not serve
 	// stay false so the gap is visible.
 	Supported bool `json:"supported"`
+	// LibraryKind optionally names the target library kind ID for this type
+	// when it differs from Name (issue #453). Empty means Name or a new kind.
+	LibraryKind string `json:"library_kind,omitempty"`
+	// WorkKind optionally classifies the engineering work item for an
+	// unsupported type (connector-kind, new-kind, local-import). Defaults to
+	// connector-kind when empty.
+	WorkKind string `json:"work_kind,omitempty"`
+	// WorkHint is a short, non-secret engineering hint for coverage work items
+	// (e.g. "Provider API available" or "Requires export import").
+	WorkHint string `json:"work_hint,omitempty"`
+	// SkipCoverage excludes a Supported=false row from data-coverage gap
+	// generation when another Aegis surface already covers it (e.g. freebusy
+	// via /me/freebusy, or a sibling connector on the same provider).
+	SkipCoverage bool `json:"skip_coverage,omitempty"`
 	// Fields grades content-field coverage for supported types that map
 	// to a neutral model. Nil for operational types (user, search, …).
 	Fields []FieldCoverage `json:"fields,omitempty"`
@@ -75,7 +89,11 @@ type ConnectionMaturity struct {
 	// Service is the connector ID: "spotify", "google-gmail", ….
 	Service   string         `json:"service"`
 	Transport Transport      `json:"transport"`
-	Kinds     []KindMaturity `json:"data_types"`
+	// Connection names the shared OAuth connection family this service belongs
+	// to (e.g. "google", "microsoft", "github"), or empty for standalone,
+	// static-credential, protocol, and archive sources (issue #453).
+	Connection string `json:"connection,omitempty"`
+	Kinds      []KindMaturity `json:"data_types"`
 	// Start is how a user brings this connection's data under management
 	// (issue #165). Declared beside the connector; core never derives it
 	// from interfaces or transport class.

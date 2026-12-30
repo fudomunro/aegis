@@ -808,6 +808,8 @@ GET /v1/admin/hook-health — Aperture hook health + expected config snippet
 POST /v1/admin/hook-health/check — validate a pasted Aperture policy/hooks JSON
 GET /v1/admin/maintenance/signals — sync-maintenance signal bundle: build stamp, sync-queue rollups, recent failures (scrubbed), copy freshness
 POST /v1/admin/maintenance/signals — capture the bundle as <data-dir>/maintenance/signals-<UTC>.json (0600) and return its path
+GET /v1/admin/maintenance/coverage — redacted data-coverage maintenance bundle (queued work items, candidate code gaps, dismissed signatures; never raw check-in prose)
+POST /v1/admin/maintenance/coverage — capture the coverage bundle as <data-dir>/maintenance/coverage-<UTC>.json (0600) and return its path
 GET /v1/admin/cache — in-memory cache inventory (response cache and MusicBrainz lookups)
 POST /v1/admin/cache/clear — clear the response cache and MusicBrainz lookups
 GET /v1/admin/sync — sync job queue rollup + recent jobs (state, attempts, progress, next run), copy freshness per kind, and recurring schedules (optional ?service=&kind=&job_type=&state=&limit=)
@@ -835,6 +837,12 @@ PUT /v1/admin/data-grants — replace data grants {"data_grants":{"tracks":{"def
 GET /v1/admin/ownership — per-kind data-ownership status (confirmed state, sources under management, unused routes, copy freshness)
 POST /v1/admin/ownership/{kind} — confirm the kind is complete {"note":"…"}; answers with the refreshed status
 DELETE /v1/admin/ownership/{kind} — reopen the kind (clear the confirmation; the note is kept)
+GET /v1/admin/coverage — live data-coverage assessment across library kinds, configured/connected services, and classified gaps (see docs/data-coverage.md)
+POST /v1/admin/coverage/checkin — submit a coverage check-in {"complete":bool,"response":"…","want_gap_ids":[…],"dismiss_gap_ids":[…],"confirm_kinds":[…]}; parses missing data locally and returns capture actions plus scrubbed code opportunities
+POST /v1/admin/coverage/gaps/{id}/dismiss — mark a coverage gap not relevant to this instance
+POST /v1/admin/coverage/gaps/{id}/reopen — restore a dismissed coverage gap to open
+POST /v1/admin/coverage/gaps/{id}/queue — approve a connector_gap or support_gap as a queued engineering work item (400 for operator-actionable gaps)
+POST /v1/admin/coverage/tickets — record GitHub issue numbers and URLs reported back for coverage gaps {"updates":[{"gap_id":"…","signature":"…","ticket_number":N,"ticket_url":"…"}]}
 GET /v1/admin/setup/{id} — connector-declared setup spec + live status (fields, ladder, checklist, guides, probes)
 POST /v1/admin/setup/{id}/{action} — run one declared verb ({"values":…,"flags":…,"selected":[…]})
   verbs include probe (diagnose a candidate connection), save (persist it: service_connections.json + encrypted token store),

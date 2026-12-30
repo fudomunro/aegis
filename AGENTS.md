@@ -230,7 +230,7 @@ All mutable local state defaults under one data directory (override with
 
 ```
 <data-dir>/aegis.json, data_grants.json, apps.json, data_scopes.json,
-entity_links.json, ownership.json, tokens.json,
+entity_links.json, ownership.json, coverage.json, tokens.json,
 user_kinds.json, user-kinds/, service_connections.json, copy_ledger.db, mail-archive.db,
 search-index.db, quicken.db, timeline.db, signal.db, audit_log.db, maintenance/, logs/aegis.log
 ```
@@ -519,6 +519,7 @@ scope runs everything.
 | Mail ingest / local mail archive | `docs/mail-ingest.md`, `internal/connectors` (ingests), `internal/core` hub (`MailSink` wiring) |
 | Data grants / agent visibility | `internal/core/policy` (`DataGrant` resolution), `internal/shared` (`GrantMap` vocabulary) + hub enforcement | One grant map per key, deny-by-default; product English: **data grant** |
 | Data ownership / completeness feedback | `docs/data-ownership.md`, `internal/core/ownership` (store), `internal/shared` (shapes), hub (derivation) | Per-kind user confirmation + derived evidence; distinct from connection maturity |
+| Data coverage / automated comprehensiveness | `docs/data-coverage.md`, `internal/shared` (`coverage.go`), `internal/kinds` (`DiscoveryAliases`), `internal/connectors` (`ConnectionMaturity`), `internal/core/coverage` (store), `internal/admin` (`coverage.go`, `coverage_parse.go`, `coverage_admin.go`), hub (`datadir.go`, `routes.go`, `admin_host.go`) | Declaration-driven gap assessment (`setup_gap`, `capture_gap`, `grant_gap`, `ownership_gap`, `connector_gap`, `support_gap`), local check-ins (`coverage.json`, `0600`), deterministic local parser, and redacted `/v1/admin/maintenance/coverage` bundles (issue #453) |
 | Admin map / flow | `internal/admin`, `internal/admin/web/admin.html` |
 | Auth model / ACLs | `SECURITY.md`, `internal/core` hub (identity) |
 | Product/API docs | `README.md` (entry), `docs/api.md`, `docs/configuration.md`, `docs/connect/` |
