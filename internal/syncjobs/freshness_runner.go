@@ -101,11 +101,9 @@ func (r *freshnessRunner) Run(ctx context.Context, job SyncJob) (SyncStep, error
 }
 
 // SyncFreshnessKinds are the library kinds a freshness_check runner is registered
-// for today. Copy rows for other kinds (photos) still show up in the freshness
-// rollup as unchecked — they simply have no checker yet. Contacts and events
-// check against the entity probe (issue #377): per-item etag watermarks and
-// the collection count, which is where member-side creates surface.
-var SyncFreshnessKinds = []string{"messages", "playlists", "tracks", "contacts", "events"}
+// for today. Contacts and events check against the entity probe (issue #377),
+// and photos check against a cheap metadata lookup or cached list (issue #376).
+var SyncFreshnessKinds = []string{"messages", "playlists", "tracks", "contacts", "events", "photos"}
 
 // newFreshnessRunners builds one freshness runner per supported kind.
 func newFreshnessRunners(run *Runners) []SyncRunner {

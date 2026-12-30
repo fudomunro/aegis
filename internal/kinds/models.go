@@ -197,7 +197,7 @@ type ContactList struct {
 // Photo is a user-facing photo (or video still). Service identity lives in
 // Sources. Aegis never stores photo bytes — the authoritative copy stays on
 // a non-Aegis service marked Canonical (issue #16). Ownership / provenance
-// claims are intentionally deferred: https://github.com/fudomunro/aegis/issues/20
+// claims are tracked separately: https://github.com/fudomunro/aegis/issues/20
 type Photo struct {
 	// TakenAt is the capture time in RFC3339, when the service provides it.
 	TakenAt string `json:"taken_at,omitempty"`
@@ -212,6 +212,12 @@ type Photo struct {
 	Caption string `json:"caption,omitempty"`
 	// People lists known people in the photo (Contact identity matching).
 	People []Contact `json:"people,omitempty"`
+	// EntityID is a durable cross-service content identity when a provider
+	// supplies one (content hash, optionally algorithm-prefixed like sha1:…).
+	EntityID string `json:"entity_id,omitempty"`
+	// Match records cross-service identity on multi-source photos:
+	// "content_hash" or "taken_at_dimensions". Empty on single-source items.
+	Match string `json:"match,omitempty"`
 	// Sources lists service-local copies. At least one source should be
 	// Canonical when the blob lives outside Aegis.
 	Sources []PhotoSource `json:"sources,omitempty"`

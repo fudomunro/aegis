@@ -333,11 +333,22 @@ Neutral photo fields (user-facing):
 | `filename` | Original filename or service display name |
 | `caption` | Description, when present |
 | `people[]` | Known people as `Contact` values; merged with contacts-library identity matching |
+| `entity_id` | Durable content hash when known (for example Immich's checksum) |
+| `match` | Cross-service merge identity on multi-source photos: `content_hash` or `taken_at_dimensions` |
 | `sources[]` | Service-local copies: `service`, `id`, `url`, `canonical`, `copy`, `blob_url`, `thumbnail_url` |
 
-Cross-service merge uses a **content hash** when a provider supplies one
-(`extra.content_hash`), otherwise **taken_at + dimensions**. Filename alone is
+Cross-service merge uses a **two-tier photo identity ladder**: compatible
+**content hash** first (`match=content_hash`; distinct compatible hashes never
+merge), falling back to **normalized `taken_at` plus pixel dimensions**
+(`match=taken_at_dimensions`, guarded by camera make/model when both sides
+declare one) when at least one source lacks a content hash. Filename alone is
 never an identity — two different `IMG_0001.jpg` files must not merge.
+
+Photos participate in sync relationships: write-capable photo libraries (such
+as Immich) can converge missing photos and propagate sync tombstone deletes
+using ephemeral in-memory byte transfer (Aegis still never stores media).
+Google Photos (Picker API) and Bluesky remain read-only sync members; Bluesky
+publishing stays explicit via `POST /me/photos/share`.
 
 ```
 GET /me/photos

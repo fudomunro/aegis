@@ -27,13 +27,19 @@ Placement and existence filters match the way the merge layer does
    different UIDs — so a shared UID folds cards even when their emails
    drifted apart, and a shared email still folds cards that carry different
    UIDs.
-2. **Duration-guarded name** — normalized title + primary artist, and only
-   when the two lengths agree within five seconds (zero means unknown and
-   does not block). A name hit of wildly different length is a different
-   recording and is not placed. Contacts fall back to phone → handle →
-   name, and the name is a weak key: it folds only cards with no email,
-   phone, or handle, so two different "Alex Kim" addresses do not merge
-   because the names match.
+2. **Duration-guarded name / attribute fallback** — normalized title + primary artist,
+   and only when the two lengths agree within five seconds (zero means unknown
+   and does not block). A name hit of wildly different length is a different
+   recording and is not placed. Contacts fall back to phone → handle → name,
+   and the name is a weak key: it folds only cards with no email, phone, or
+   handle, so two different "Alex Kim" addresses do not merge because the
+   names match. Photos fall back to normalized `taken_at` (UTC second
+   precision) + pixel dimensions (guarded by camera make/model when both
+   sides declare one) whenever at least one side lacks a comparable content
+   hash; filename alone never matches. The photo identity ladder
+   (`PhotoMatchLadder` in `internal/kinds`) is rule-extensible so future
+   identification methods (such as perceptual hashes or provider duplicate
+   cluster IDs) can plug in for sync and hygiene/cleanup alike.
 3. Every placed item records **which identity matched** (`matched_by` on
    `PlaceRecord`), so matches and skips are explainable.
 
@@ -57,7 +63,7 @@ enrichment supplies recording MBIDs where the provider has none.
 | tracks | ISRC / recording MBID | duration-guarded name | yes | — (YouTube Music copies match on the title key) |
 | albums | UPC / MBID | title + primary artist | yes | — (YouTube Music exposes no saved-albums library — album placement runs on providers that can save albums) |
 | artists | MBID | name | yes | — (YouTube Music follows are channel subscriptions matched on the channel title key) |
-| photos | — | — | no sync yet | no cross-service photo identity, no write surface; photo ownership is unsettled |
+| photos | content hash | taken_at + dimensions | yes | — (Immich provides upload, paging, metadata, and tombstone-delete surfaces via ephemeral byte transfer; Google Photos stays read-only via Picker API and Bluesky stays share-only) |
 | messages | RFC Message-ID | subject + from + sent_at | no sync yet | read-only ingest by design — messages are never written back |
 | transactions | provider id | amount + posted day + merchant | no sync yet | local import store only — read-only by design |
 | places | provider id | days + rounded place key | no sync yet | local import store only — read-only by design |
@@ -70,5 +76,4 @@ answer is on file if that ever changes.
 
 ## Gaps worth closing
 
-- Photo identity and write surface (photo ownership is being settled
-  separately) — [#376](https://github.com/fudomunro/aegis/issues/376).
+None currently open across built-in kinds.

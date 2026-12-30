@@ -299,12 +299,13 @@ func (s *deleteStubConn) UnfollowArtists(_ context.Context, artists []Artist) (U
 	return res, nil
 }
 
-func TestConvergeDeleteSemantics_AllSixKindsDeclared(t *testing.T) {
+func TestConvergeDeleteSemantics_AllParticipatingKindsDeclared(t *testing.T) {
 	sem := ConvergeDeleteSemantics()
 	wantModes := map[string]string{
 		"contacts":  shared.TombstoneDeleteModeEntity,
 		"events":    shared.TombstoneDeleteModeEntity,
 		"playlists": shared.TombstoneDeleteModeEntity,
+		"photos":    shared.TombstoneDeleteModeEntity,
 		"tracks":    shared.TombstoneDeleteModeUnsave,
 		"albums":    shared.TombstoneDeleteModeUnsave,
 		"artists":   shared.TombstoneDeleteModeUnsave,
@@ -321,8 +322,11 @@ func TestConvergeDeleteSemantics_AllSixKindsDeclared(t *testing.T) {
 	if !sem["tracks"].ItemLevelOnly || !sem["albums"].ItemLevelOnly || !sem["artists"].ItemLevelOnly {
 		t.Fatal("save-list kinds must declare ItemLevelOnly=true")
 	}
-	if !sem["contacts"].DivergenceGuard || !sem["events"].DivergenceGuard || !sem["playlists"].DivergenceGuard {
-		t.Fatal("entity/playlist kinds must declare DivergenceGuard=true")
+	if !sem["contacts"].DivergenceGuard || !sem["events"].DivergenceGuard || !sem["playlists"].DivergenceGuard || !sem["photos"].DivergenceGuard {
+		t.Fatal("entity/playlist/photo kinds must declare DivergenceGuard=true")
+	}
+	if sem["photos"].ItemLevelOnly {
+		t.Fatal("photos should declare ItemLevelOnly=false (entity-level photo deletion)")
 	}
 }
 

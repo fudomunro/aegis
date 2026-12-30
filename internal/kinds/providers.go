@@ -129,6 +129,81 @@ type PhotoShareTarget interface {
 	SharePhoto(ctx context.Context, req PhotoShareRequest) (PhotoShareResult, error)
 }
 
+// PhotoWriteRequest describes one photo to place onto a target photo library
+// service (issue #376). Bytes are ephemeral — supplied in memory for this call
+// only and never stored or cached by Aegis.
+type PhotoWriteRequest struct {
+	// Photo is the neutral photo metadata (taken_at, dimensions, mime_type,
+	// filename, caption, people, entity_id, extra).
+	Photo Photo `json:"photo"`
+	// SourceService and SourceID identify where the ephemeral bytes came from.
+	SourceService string `json:"source_service,omitempty"`
+	SourceID      string `json:"source_id,omitempty"`
+	// Bytes holds the ephemeral original image bytes for this call only
+	// (never serialized to JSON or stored on disk).
+	Bytes []byte `json:"-"`
+	// MimeType is the image media type (e.g. "image/jpeg").
+	MimeType string `json:"mime_type,omitempty"`
+	// ContentSHA256 is the lowercase hex SHA-256 digest of Bytes when computed.
+	ContentSHA256 string `json:"content_sha256,omitempty"`
+}
+
+// PlacePhotosResult reports a photo placement batch (issue #376).
+type PlacePhotosResult struct {
+	Copied int `json:"copied"`
+	// Placed carries per-item watermarks (target service-local id, checksum/etag,
+	// matched_by, entity_name) for copy-ledger stamping.
+	Placed []PlaceRecord `json:"placed,omitempty"`
+	// Skips are items that could not be placed (no bytes available, unsupported
+	// mime/size, provider error per item).
+	Skips []PlaceSkip `json:"skips,omitempty"`
+}
+
+// PhotoWriteProvider is implemented by photo-library connectors that can upload
+// photos to the user's library (issue #376). Bytes are transferred ephemerally
+// in memory and never stored in Aegis. Placement is idempotent: connectors
+// should detect already-held photos via service-local ref, exact content hash,
+// or capture metadata before uploading duplicates.
+type PhotoWriteProvider interface {
+	PlacePhotos(ctx context.Context, reqs []PhotoWriteRequest) (PlacePhotosResult, error)
+}
+
+// PhotoDeleteProvider is implemented by photo-library connectors that can
+// delete photos on the user's library (issue #376). Deletion is guarded by
+// checksum/etag divergence checks when known so a diverged copy raises a manual
+// conflict instead of destroying user edits. Upstream 404 reports AlreadyGone.
+type PhotoDeleteProvider interface {
+	DeletePhotos(ctx context.Context, refs []DeleteEntityRef) (DeleteEntitiesResult, error)
+}
+
+// PhotoTrashRestoreProvider is an optional connector capability for photo
+// libraries with native trash/soft-delete recovery (such as Immich). It lets
+// sync tombstone recovery restore a soft-deleted photo on the canonical home
+// without Aegis ever storing image bytes.
+type PhotoTrashRestoreProvider interface {
+	RestoreDeletedPhotos(ctx context.Context, ids []string) (restored int, err error)
+}
+
+// PhotoPage is one cursor-paged batch of neutral photos (issue #376).
+type PhotoPage struct {
+	Photos []Photo `json:"photos,omitempty"`
+	Total  int     `json:"total,omitempty"`
+	Next   string  `json:"next,omitempty"`
+}
+
+// PhotoPageProvider is an optional cursor-paged form of PhotoProvider so
+// chained converge jobs and freshness checks can step one page at a time.
+type PhotoPageProvider interface {
+	ListUserPhotosPage(ctx context.Context, cursor string, limit int) (PhotoPage, error)
+}
+
+// PhotoMetaProvider is an optional cheap metadata lookup for one photo asset
+// on a service — used by copy freshness checks (issue #376) without fetching
+// binary bytes.
+type PhotoMetaProvider interface {
+	GetPhotoMeta(ctx context.Context, id string) (photo Photo, ok bool, err error)
+}
+
 // CalendarEventProvider is implemented by connectors that can return the
 // user's calendar entries in Aegis's neutral format. The aggregate library
 // endpoint uses this so agents can ask for "my calendar" once and receive

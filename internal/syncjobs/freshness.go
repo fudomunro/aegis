@@ -46,14 +46,39 @@ func NewCheckerRegistry() *CheckerRegistry {
 	return &CheckerRegistry{byService: make(map[string]CopyChecker)}
 }
 
-// Register adds a checker for each service it covers.
+// Register adds a checker for each service it covers. If a service already has
+// a checker, both are chained so multi-kind connectors (such as Bluesky with
+// contacts and photos) can check every kind they provide.
 func (r *CheckerRegistry) Register(c CopyChecker) {
 	if r == nil || c == nil {
 		return
 	}
 	for _, svc := range c.Services() {
-		r.byService[strings.TrimSpace(svc)] = c
+		key := strings.TrimSpace(svc)
+		if prev, ok := r.byService[key]; ok && prev != nil && prev != c {
+			r.byService[key] = &chainedChecker{service: key, first: prev, second: c}
+		} else {
+			r.byService[key] = c
+		}
 	}
+}
+
+// chainedChecker delegates to first and falls back to second when first reports
+// the copy row is outside its shape (ok=false, err=nil).
+type chainedChecker struct {
+	service string
+	first   CopyChecker
+	second  CopyChecker
+}
+
+func (c *chainedChecker) Services() []string { return []string{c.service} }
+
+func (c *chainedChecker) Check(ctx context.Context, rec copies.Record) (copies.Version, bool, bool, error) {
+	cur, exists, ok, err := c.first.Check(ctx, rec)
+	if ok || err != nil {
+		return cur, exists, ok, err
+	}
+	return c.second.Check(ctx, rec)
 }
 
 // For returns the checker covering a copy-location service.
@@ -485,10 +510,12 @@ func (c *snapshotChecker) Check(_ context.Context, rec copies.Record) (copies.Ve
 }
 
 // entityItem is one live member record the entity list carries: the
-// service-local id and the etag token placement's If-Match matches against.
+// service-local id, the etag token placement's If-Match matches against, and
+// optional content hash for photo freshness checks.
 type entityItem struct {
 	id   string
 	etag string
+	hash string
 }
 
 // entityList is one service's live entity collection for a kind.
@@ -629,28 +656,158 @@ func (c *entityChecker) listFor(ctx context.Context, kind string) (entityList, b
 	return l, true, nil
 }
 
+// photoChecker validates photo copies against a connector's live photo surface
+// (issue #376). When the connector implements kinds.PhotoMetaProvider (e.g.
+// Immich), per-item checks make one cheap metadata lookup without downloading
+// binary bytes; otherwise it falls back to a short-TTL cached photo list.
+// Truncated lists never prove absence or count drift.
+type photoChecker struct {
+	run     *Runners
+	service string
+	maxAge  time.Duration
+
+	mu   sync.Mutex
+	list entityList
+}
+
+// Services implements CopyChecker.
+func (c *photoChecker) Services() []string { return []string{c.service} }
+
+// Check implements CopyChecker.
+func (c *photoChecker) Check(ctx context.Context, rec copies.Record) (copies.Version, bool, bool, error) {
+	if strings.TrimSpace(rec.Kind) != "photos" {
+		return copies.Version{}, false, false, nil
+	}
+	id := strings.TrimSpace(rec.ExternalID)
+	if id != "" {
+		if mp, ok := c.run.Connectors[c.service].(kinds.PhotoMetaProvider); ok {
+			p, found, err := mp.GetPhotoMeta(ctx, id)
+			if err != nil {
+				return copies.Version{}, false, false, err
+			}
+			if !found {
+				return copies.Version{}, false, true, nil
+			}
+			return copies.Version{
+				ExternalID:  id,
+				ETag:        photoFreshnessETag(p, c.service),
+				ContentHash: photoFreshnessHash(p),
+				Name:        p.Filename,
+			}, true, true, nil
+		}
+	}
+	list, ok, err := c.listFor(ctx)
+	if err != nil {
+		return copies.Version{}, false, false, err
+	}
+	if !ok || list.truncated {
+		return copies.Version{}, false, false, nil
+	}
+	if id == "" {
+		return copies.Version{ItemCount: list.count}, true, true, nil
+	}
+	item, found := list.byID[id]
+	if !found {
+		return copies.Version{}, false, true, nil
+	}
+	return copies.Version{
+		ExternalID:  id,
+		ETag:        item.etag,
+		ContentHash: item.hash,
+	}, true, true, nil
+}
+
+func (c *photoChecker) listFor(ctx context.Context) (entityList, bool, error) {
+	c.mu.Lock()
+	if c.list.byID != nil && c.maxAge > 0 && time.Since(c.list.fetchedAt) < c.maxAge {
+		l := c.list
+		c.mu.Unlock()
+		return l, true, nil
+	}
+	c.mu.Unlock()
+
+	p, ok := c.run.Connectors[c.service].(kinds.PhotoProvider)
+	if !ok {
+		return entityList{}, false, nil
+	}
+	photos, truncated, err := p.ListUserPhotos(ctx)
+	if err != nil {
+		return entityList{}, false, err
+	}
+	l := entityList{
+		byID:      make(map[string]entityItem, len(photos)),
+		count:     len(photos),
+		truncated: truncated,
+		fetchedAt: time.Now(),
+	}
+	for _, ph := range photos {
+		for _, src := range ph.Sources {
+			if src.Service == c.service && src.ID != "" {
+				l.byID[src.ID] = entityItem{
+					id:   src.ID,
+					etag: photoFreshnessETag(ph, c.service),
+					hash: photoFreshnessHash(ph),
+				}
+				break
+			}
+		}
+	}
+	c.mu.Lock()
+	c.list = l
+	c.mu.Unlock()
+	return l, true, nil
+}
+
+func photoFreshnessETag(p kinds.Photo, service string) string {
+	for _, src := range p.Sources {
+		if src.Service != service {
+			continue
+		}
+		if et := strings.TrimSpace(kinds.ExtraString(src.Extra, "etag")); et != "" {
+			return et
+		}
+		if et := strings.TrimSpace(kinds.ExtraString(src.Extra, "updated_at")); et != "" {
+			return et
+		}
+		if h := strings.TrimSpace(kinds.ExtraString(src.Extra, "content_hash")); h != "" {
+			return strings.ToLower(h)
+		}
+	}
+	return ""
+}
+
+func photoFreshnessHash(p kinds.Photo) string {
+	h := kinds.ExtractPhotoIdentity(p).ContentHash
+	if h.Digest == "" {
+		return ""
+	}
+	if h.Algorithm != "" {
+		return h.Algorithm + ":" + h.Digest
+	}
+	return h.Digest
+}
+
 // newCheckerRegistry wires the checkers this build supports. Music services
 // register from the connector map: any connector exposing
 // kinds.PlaylistMetaProvider gets the shared mirror checker, and any
 // connector exposing an entity provider (contacts, events) gets the entity
-// checker. Local-snapshot ingest sources (issue #286) register from the
-// ingest registry the same way. A service takes one checker — no service
-// exposes both a playlist/mail surface and an entity one today; services
-// with no checker at all (Bluesky shares) are deliberately absent: their
-// rows stay `unknown` until a checker lands, which is the honest answer.
+// checker. Photo providers (and photo-capable services such as Bluesky) get
+// photoChecker. Local-snapshot ingest sources (issue #286) register from the
+// ingest registry the same way.
 func newCheckerRegistry(run *Runners) *CheckerRegistry {
 	r := NewCheckerRegistry()
 	for id, conn := range run.Connectors {
 		if _, ok := conn.(kinds.PlaylistMetaProvider); ok {
 			r.Register(&musicMirrorChecker{run: run, service: id})
-			continue
 		}
 		if _, ok := conn.(kinds.ContactProvider); ok {
 			r.Register(&entityChecker{run: run, service: id, maxAge: entityListTTL})
-			continue
 		}
 		if _, ok := conn.(kinds.CalendarEventProvider); ok {
 			r.Register(&entityChecker{run: run, service: id, maxAge: entityListTTL})
+		}
+		if _, ok := conn.(kinds.PhotoProvider); ok {
+			r.Register(&photoChecker{run: run, service: id, maxAge: entityListTTL})
 		}
 	}
 	for id, ing := range run.MailIngests {
