@@ -835,10 +835,10 @@ GET /v1/admin/permissions — kind-centric data grants editor model: agent level
 GET /v1/admin/data-grants — agent data-grant map (primary,)
 PUT /v1/admin/data-grants — replace data grants {"data_grants":{"tracks":{"default":"read"}}}
 GET /v1/admin/ownership — per-kind data-ownership status (confirmed state, sources under management, unused routes, copy freshness, agent access level, and live source issues)
-POST /v1/admin/ownership/{kind} — confirm the kind is complete {"note":"…"}; answers with the refreshed status
-DELETE /v1/admin/ownership/{kind} — reopen the kind (clear the confirmation; the note is kept)
-GET /v1/admin/coverage — live data-coverage assessment embedding OwnershipStatus for every kind plus configured/connected services and classified gaps (see docs/data-coverage.md)
-POST /v1/admin/coverage/checkin — submit a coverage check-in {"complete":bool,"response":"…","want_gap_ids":[…],"dismiss_gap_ids":[…],"confirm_kinds":[…]}; confirms kinds in ownership.json, parses missing data locally, and returns capture actions plus scrubbed code opportunities
+POST /v1/admin/ownership/{kind} — confirm the kind is complete {"note":"…"}; answers with the refreshed status and immediately updates the Home coverage strip, check-in drawer, and Overview Map SVG
+DELETE /v1/admin/ownership/{kind} — reopen the kind (clear the confirmation; the note is kept) and immediately reflects in data coverage views
+GET /v1/admin/coverage — live data-coverage assessment embedding OwnershipStatus for every kind plus configured/connected services and classified gaps; backs the Home Data coverage strip, inline coverage check-in drawer, Overview Map SVG cues, and Library tab gap cues (see docs/data-coverage.md)
+POST /v1/admin/coverage/checkin — submit a coverage check-in {"complete":bool,"response":"…","want_gap_ids":[…],"dismiss_gap_ids":[…],"confirm_kinds":[…]}; confirms kinds in ownership.json (updating Library "I have all my …" switches immediately), parses missing data locally, and returns capture actions plus scrubbed code opportunities
 POST /v1/admin/coverage/gaps/{id}/dismiss — mark a coverage gap not relevant to this instance
 POST /v1/admin/coverage/gaps/{id}/reopen — restore a dismissed coverage gap to open
 POST /v1/admin/coverage/gaps/{id}/queue — approve a connector_gap or support_gap as a queued engineering work item (400 for operator-actionable gaps)

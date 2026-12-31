@@ -30,9 +30,8 @@ it rather than creating a parallel kind model or confirmation store:
 | Concept | Question | Process it drives |
 |---------|----------|-------------------|
 | **Data ownership** | How completely does Aegis own the *user's* data of one kind? | Per-kind completeness evidence (`under_management`, `unused_routes`, `freshness`, `agent_access`, `source_issues`) and user confirmation (*"I have all my …"*) in `ownership.json` |
-| **Data coverage** | What data is missing across the instance, and what must Aegis build to capture more? | Instance-wide assessment (embedding `OwnershipStatus` directly and confirming kinds in `ownership.json`) plus engineering work items for unsupported connector kinds/fields and user-reported sources |
+| **Data coverage** | What data is missing across kinds, configured services, and connected connectors, and what work closes the gap? | Live assessment embedding `OwnershipStatus` directly and writing confirmations into `ownership.json`, plus operator **coverage check-ins** and scrubbed engineering work items (see [`data-coverage.md`](data-coverage.md)) |
 | **Connection maturity** (#247) | How completely does one *connector* cover the kinds its service offers in code? | Connector code changes |
-| **Data coverage** | What data is missing across kinds, configured services, and connected connectors, and what work closes the gap? | Live state, connector declarations, and operator **coverage check-ins** (see [`data-coverage.md`](data-coverage.md)) |
 
 Maturity is a coverage statement in code. Ownership is user state joined
 with live evidence.
@@ -108,8 +107,14 @@ user's confirmation marks a kind complete.
 
 Confirm/reopen answer with the refreshed single-kind status so the UI does
 not need a second fetch (the onboarding-runner pattern). Coverage check-ins
-(`POST /v1/admin/coverage/checkin`) confirm kinds directly in this store so
-the Library tab and coverage views share one source of truth.
+(`POST /v1/admin/coverage/checkin`) confirm kinds directly in this store, and
+the admin UI keeps the Library tab's *"I have all my …"* switches and the Home
+Overview Map's **Data coverage** strip and **coverage check-in** drawer
+synchronized over the same `ownership.json` state so toggling either
+immediately updates the other. On the Library tab, the sources box also displays
+kind-level coverage gaps (capture, setup, data grant, and field gaps) and a
+**"Report missing data"** shortcut opening the Home check-in flow pre-focused
+on that kind.
 
 ## 5. Phases
 

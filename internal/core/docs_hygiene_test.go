@@ -834,3 +834,137 @@ func TestAdminHTML_RestatesNoHygieneCopy(t *testing.T) {
 		}
 	}
 }
+
+// TestAdminHTML_RestatesNoCoverageCopy enforces the declare-don't-render rule
+// for the data coverage admin UI: the Home coverage strip, inline check-in
+// drawer, SVG coverage cues, and Library ownership/coverage gaps must render
+// generically from /v1/admin/coverage and /v1/admin/ownership declarations
+// without hardcoded provider names or built-in library kind branches.
+func TestAdminHTML_RestatesNoCoverageCopy(t *testing.T) {
+	root := repoRoot(t)
+	b, err := os.ReadFile(filepath.Join(root, "internal/admin/web/admin.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := string(b)
+	adminLower := strings.ToLower(admin)
+
+	// 1. Locate the coverage UI markup, JS block, and Library ownership helper.
+	htmlStart := strings.Index(admin, `id="home-coverage-strip"`)
+	htmlEnd := strings.Index(admin, `id="map-svg-wrap"`)
+	if htmlStart < 0 || htmlEnd <= htmlStart {
+		t.Fatalf("failed to locate home coverage markup in web/admin.html (start=%d end=%d)", htmlStart, htmlEnd)
+	}
+	jsStart := strings.Index(admin, "// --- Data coverage admin UI")
+	jsEndRel := strings.Index(admin[jsStart:], "// --- End Data coverage admin UI ---")
+	if jsStart < 0 || jsEndRel <= 0 {
+		t.Fatalf("failed to locate Data coverage admin UI JS block in web/admin.html (start=%d relEnd=%d)", jsStart, jsEndRel)
+	}
+	jsEnd := jsStart + jsEndRel
+	ownStart := strings.Index(admin, "function renderOwnershipIntoSources(")
+	ownEnd := strings.Index(admin[ownStart:], "const conflictFieldLabels =")
+	if ownStart < 0 || ownEnd <= 0 {
+		t.Fatalf("failed to locate renderOwnershipIntoSources in web/admin.html (start=%d end=%d)", ownStart, ownEnd)
+	}
+
+	coverageSurface := admin[htmlStart:htmlEnd] + "\n" + admin[jsStart:jsEnd] + "\n" + admin[ownStart:ownStart+ownEnd]
+	coverageLower := strings.ToLower(coverageSurface)
+
+	// 2. No hardcoded provider names in the coverage UI surface.
+	for _, badProvider := range []string{
+		"ynab", "immich", "spotify", "youtube-music", "amazon-music", "apple-music",
+		"gmail", "google-contacts", "google contacts", "google-photos", "google photos",
+		"google-calendar", "google calendar", "google-drive",
+		"microsoft-contacts", "microsoft contacts", "microsoft-calendar", "microsoft calendar", "microsoft-mail",
+		"carddav", "caldav", "quicken", "signal", "timeline", "linkedin",
+		"owntracks", "paperless", "bluesky", "takeout",
+	} {
+		if strings.Contains(coverageLower, badProvider) {
+			t.Errorf("web/admin.html coverage UI mentions provider %q — render generically from /v1/admin/coverage", badProvider)
+		}
+	}
+
+	// 3. No built-in library kind branches or words in the coverage UI surface.
+	for _, kind := range []string{
+		"playlists", "tracks", "albums", "artists", "contacts", "photos",
+		"events", "messages", "transactions", "documents", "places",
+	} {
+		if regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(kind) + `\b`).MatchString(coverageSurface) {
+			t.Errorf("web/admin.html coverage UI mentions built-in kind %q — keep coverage UI kind-agnostic", kind)
+		}
+	}
+
+	// 4. Never restate connector-declared OwnershipAction labels in the coverage UI.
+	seenLabels := map[string]bool{}
+	for _, m := range connectors.ConnectionMaturityCatalog() {
+		lbl := strings.TrimSpace(m.Start.Label)
+		if len(lbl) < 6 || seenLabels[lbl] {
+			continue
+		}
+		seenLabels[lbl] = true
+		if strings.Contains(coverageSurface, lbl) {
+			t.Errorf("web/admin.html coverage UI restates declared action label %q — render it from /v1/admin/coverage or /v1/admin/ownership", lbl)
+		}
+	}
+	for _, forbiddenAction := range []string{
+		"Import Signal chats",
+		"Import Quicken exports",
+		"Import Timeline exports",
+		"Import a mail export",
+		"Set up Immich",
+		"Set up YNAB",
+		"Connect Spotify",
+	} {
+		if strings.Contains(admin, forbiddenAction) {
+			t.Errorf("web/admin.html restates connector action label %q — render it from declared OwnershipAction", forbiddenAction)
+		}
+	}
+
+	// 5. Required Phase 2 coverage UI controls and admin-only API routes exist.
+	for _, want := range []string{
+		`id="home-coverage-strip"`,
+		`id="home-coverage-checkin"`,
+		`id="home-coverage-cta"`,
+		"Did Aegis capture all your data today?",
+		"Yes, Aegis captured all my data",
+		"No, some data is missing",
+		"Ready to capture now",
+		"Needs Aegis support (code work)",
+		"Approve &amp; queue work",
+		"Copy issue brief",
+		"Capture coverage bundle",
+		"Report missing data",
+		`data-report-missing-kind=`,
+		`data-coverage-gap-want=`,
+		`data-coverage-gap-dismiss=`,
+		`data-flow-coverage-kind=`,
+		`data-flow-coverage-service=`,
+		"/v1/admin/coverage",
+		"/v1/admin/coverage/checkin",
+		"/v1/admin/maintenance/coverage",
+		`const LIBRARY_DATA_TYPES = ["playlists", "tracks", "albums", "artists", "contacts", "photos", "events", "messages", "transactions", "documents", "places"]`,
+	} {
+		if !strings.Contains(admin, want) {
+			t.Errorf("web/admin.html missing coverage UI marker %q", want)
+		}
+	}
+	if strings.Contains(adminLower, "/me/coverage") {
+		t.Fatal("web/admin.html must not reference agent-facing /me/coverage")
+	}
+
+	// 6. docs/data-coverage.md must carry canonical terms without issue refs.
+	docRaw, err := os.ReadFile(filepath.Join(root, "docs", "data-coverage.md"))
+	if err != nil {
+		t.Fatalf("read docs/data-coverage.md: %v", err)
+	}
+	doc := string(docRaw)
+	if issueRefRe.MatchString(doc) {
+		t.Fatalf("docs/data-coverage.md must not cite issues in prose")
+	}
+	docLower := strings.ToLower(doc)
+	for _, term := range []string{"data coverage", "coverage gap", "coverage check-in"} {
+		if !strings.Contains(docLower, term) {
+			t.Errorf("docs/data-coverage.md missing canonical term %q", term)
+		}
+	}
+}
