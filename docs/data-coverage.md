@@ -125,6 +125,46 @@ privacy:
 
 ---
 
+## Admin UI (Overview Map and Library tab)
+
+The admin UI renders data coverage generically from `/v1/admin/coverage` and
+`/v1/admin/ownership` declarations — never from hardcoded provider names or
+built-in kind branches:
+
+- **Home (`/`) posture strip & call to action.** Alongside the sync summary
+  strip on Home, the **Data coverage** strip summarizes capturing, empty, and
+  confirmed library kinds, open setup actions, code work gaps, and the last
+  **coverage check-in** date. The **"Did Aegis capture all your data today?"**
+  button displays a subtle reminder badge whenever unconfirmed kinds,
+  unaddressed coverage gaps, or overdue check-ins exist.
+- **Interactive coverage check-in drawer on Home.** Opens inline on Home (and
+  can be pre-focused on a specific library kind or service). Displays detected
+  **coverage gaps** with *"I want this"* and *"Not relevant to me"* toggles,
+  a one-click **"Yes, Aegis captured all my data"** affirmation (confirming
+  library kinds directly in `ownership.json`), and a free-text **"No, some data
+  is missing"** input submitting to `POST /v1/admin/coverage/checkin`. Parsed
+  results render immediately in two groups:
+  - **Ready to capture now** — direct action controls wired generically from
+    declared `OwnershipAction` values (`connect`, `setup`, `import`, `sync`,
+    `grants`, `confirm`, and `review`).
+  - **Needs Aegis support (code work)** — scrubbed, generalized **coverage work
+    items** with **Approve & queue work**, **Copy issue brief**, and **Dismiss**
+    controls, plus a **"Capture coverage bundle"** action calling
+    `POST /v1/admin/maintenance/coverage`.
+- **Overview Map SVG cues.** Library kind rows on the Home flow map reflect
+  capturing, empty, grant-off, and confirmed states, and service nodes display
+  compact gap badges (auth, missing scopes, empty capture, and unsupported
+  counts) derived purely from `/v1/admin/coverage`.
+- **Library tab cues & live confirmation sync.** The Library tab's sources box
+  displays kind-level capture, setup, grant, and field gaps alongside a
+  **"Report missing data"** shortcut that opens the Home check-in drawer
+  pre-focused on that kind. Per-kind *"I have all my …"* switches on the
+  Library tab and kind confirmations inside the Home **coverage check-in** are
+  backed by the exact same `ownership.json` state, so toggling either
+  immediately updates the other.
+
+---
+
 ## Admin API routes
 
 All routes require admin authentication on the in-tailnet admin listener and
