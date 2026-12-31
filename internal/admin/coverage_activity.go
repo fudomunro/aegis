@@ -530,10 +530,17 @@ func activityGroupFromMailSearch(def kinds.LibraryKind, msgs []kinds.Message, si
 			if rawTS == "" {
 				continue
 			}
-			// If the kind already has live items, enrich item labels/sources without
-			// inflating counts for mirrored copies of the same item.
+			// If the kind already has live items, avoid appending archive file names
+			// (e.g. .mbox/.zip) or mirrored copy names onto a cleaner live item list.
 			if existing, ok := groupsByKind[kindID]; ok && existing.TotalCount > 0 {
+				if len(existing.Items) > 0 {
+					continue
+				}
 				if name := strings.TrimSpace(rec.Version.Name); name != "" {
+					lower := strings.ToLower(name)
+					if strings.HasSuffix(lower, ".mbox") || strings.HasSuffix(lower, ".zip") {
+						continue
+					}
 					srcName := ""
 					if rec.Service != "" {
 						if catName, ok := connectors.ServiceName(rec.Service); ok {

@@ -533,7 +533,11 @@ func (k *messagesKind) RecentActivity(ctx context.Context, since, until time.Tim
 		case res.Group.AuthoredCount > 0 && res.Group.ReceivedCount > 0:
 			res.Group.Summary = fmt.Sprintf("%d sent, %d received", res.Group.AuthoredCount, res.Group.ReceivedCount)
 		case res.Group.AuthoredCount > 0 && socialAuthored == res.Group.AuthoredCount:
-			res.Group.Summary = fmt.Sprintf("%d post%s or repl%s sent", res.Group.AuthoredCount, pluralS(res.Group.AuthoredCount), pluralS(res.Group.AuthoredCount))
+			replyWord := "replies"
+			if res.Group.AuthoredCount == 1 {
+				replyWord = "reply"
+			}
+			res.Group.Summary = fmt.Sprintf("%d post%s or %s sent", res.Group.AuthoredCount, pluralS(res.Group.AuthoredCount), replyWord)
 		case res.Group.AuthoredCount > 0:
 			res.Group.Summary = fmt.Sprintf("%d message%s sent", res.Group.AuthoredCount, pluralS(res.Group.AuthoredCount))
 		default:
