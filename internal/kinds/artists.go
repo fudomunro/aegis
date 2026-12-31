@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/shared"
 )
@@ -399,4 +400,45 @@ func followedArtistsForWithTrunc(ctx context.Context, h Host, service, what stri
 		return nil, false, err
 	}
 	return src.ListUserFollowedArtists(ctx)
+}
+
+// RecentActivity inspects followed artists modified or synced inside [since, until].
+func (k *artistsKind) RecentActivity(ctx context.Context, since, until time.Time, opts ActivityFetchOptions) ActivityFetchResult {
+	res := ActivityFetchResult{Group: activityBaseGroup(k.def)}
+	batches, okCount, failed := collectOwnerProviders[Artist, ArtistProvider](
+		ctx, k.h, k.provides,
+		func(p ArtistProvider) func(context.Context) ([]Artist, bool, error) {
+			return p.ListUserFollowedArtists
+		}, opts,
+	)
+	res.SourcesOK = okCount
+	res.SourcesFailed = failed
+	maxSamples := opts.MaxSamples
+	for _, b := range batches {
+		for _, ar := range b.items {
+			_, rawTS, ok := inActivityWindowAny(artistActivityTimes(ar), since, until)
+			if !ok {
+				continue
+			}
+			res.Group.ReceivedCount++
+			res.Group.TotalCount++
+			res.Group.Sources = appendActivitySource(res.Group.Sources, b.serviceName)
+			res.Group.Items = appendActivitySample(res.Group.Items, shared.DailyActivityItem{
+				Label:  cleanActivityLabel(ar.Name, "Artist"),
+				Source: b.serviceName,
+				At:     rawTS,
+				Action: shared.ActivityActionUpdated,
+			}, maxSamples)
+		}
+	}
+	if res.Group.TotalCount > 0 {
+		res.Group.Summary = fmt.Sprintf("%d artist%s followed", res.Group.TotalCount, pluralS(res.Group.TotalCount))
+	}
+	return res
+}
+
+func artistActivityTimes(_ Artist) []string {
+	// ArtistSource carries no extra timestamp field; artist follows are
+	// counted from sync operations when a recent change is recorded.
+	return nil
 }

@@ -653,6 +653,7 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 		Gaps:          gaps,
 		Domains:       defaultCoverageDomainOptions(),
 		AccessMethods: shared.CoverageAccessMethodOptions(),
+		Activity:      h.cachedOrLocalDailyActivity(now),
 	}
 }
 

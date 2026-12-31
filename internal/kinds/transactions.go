@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/fudomunro/aegis/internal/shared"
 )
 
 // transactionsKind owns the financial-transactions aggregate (issue #141):
@@ -276,4 +279,67 @@ func forEachTransactionSource(item *Transaction, f func(SourceMut)) {
 			SetCopy:       func(info *CopyInfo) { src.Copy = info },
 		})
 	}
+}
+
+// RecentActivity inspects financial transactions posted or authorized inside [since, until].
+func (k *transactionsKind) RecentActivity(ctx context.Context, since, until time.Time, opts ActivityFetchOptions) ActivityFetchResult {
+	res := ActivityFetchResult{Group: activityBaseGroup(k.def)}
+	batches, okCount, failed := collectOwnerProviders[Transaction, TransactionProvider](
+		ctx, k.h, k.provides,
+		func(p TransactionProvider) func(context.Context) ([]Transaction, bool, error) {
+			return p.ListUserTransactions
+		}, opts,
+	)
+	res.SourcesOK = okCount
+	res.SourcesFailed = failed
+	maxSamples := opts.MaxSamples
+	for _, b := range batches {
+		for _, tx := range b.items {
+			_, rawTS, ok := inActivityWindowAny(transactionActivityTimes(tx), since, until)
+			if !ok {
+				continue
+			}
+			res.Group.ReceivedCount++
+			res.Group.TotalCount++
+			res.Group.Sources = appendActivitySource(res.Group.Sources, b.serviceName)
+			label := strings.TrimSpace(tx.Merchant)
+			if label == "" {
+				label = strings.TrimSpace(tx.Description)
+			}
+			if label == "" && len(tx.Category) > 0 {
+				label = strings.TrimSpace(tx.Category[0])
+			}
+			res.Group.Items = appendActivitySample(res.Group.Items, shared.DailyActivityItem{
+				Label:  cleanActivityLabel(label, "Transaction"),
+				Source: b.serviceName,
+				At:     rawTS,
+				Action: shared.ActivityActionUpdated,
+			}, maxSamples)
+		}
+	}
+	if res.Group.TotalCount > 0 {
+		res.Group.Summary = fmt.Sprintf("%d transaction%s recorded", res.Group.TotalCount, pluralS(res.Group.TotalCount))
+	}
+	return res
+}
+
+func transactionActivityTimes(tx Transaction) []string {
+	var out []string
+	if strings.TrimSpace(tx.PostedAt) != "" {
+		out = append(out, tx.PostedAt)
+	}
+	if strings.TrimSpace(tx.AuthorizedAt) != "" {
+		out = append(out, tx.AuthorizedAt)
+	}
+	for _, s := range tx.Sources {
+		if s.Copy != nil {
+			if s.Copy.AsOf != "" {
+				out = append(out, s.Copy.AsOf)
+			}
+			if s.Copy.CheckedAt != "" {
+				out = append(out, s.Copy.CheckedAt)
+			}
+		}
+	}
+	return out
 }

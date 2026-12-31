@@ -81,10 +81,39 @@ Following Aegis's **declare, don't render** rule:
 
 ---
 
-## Coverage check-in and local parsing
+## Daily activity summary and coverage check-in
 
-A **coverage check-in** captures the operator's response to *"Did Aegis
-capture all your data today?"* (`POST /v1/admin/coverage/checkin`):
+Before asking the operator whether anything was missed, Aegis builds a concise
+**daily activity summary** (`DailyActivitySummary`, also available at
+`GET /v1/admin/coverage/activity?window=24h`) from recently modified data
+across registered library kinds, local import stores, the local mail archive,
+the copy ledger, sync operations, and sync tombstones:
+
+- **Active creation prioritized ahead of passive activity.** Each library kind
+  declares its `ActivityClass` (`active_creation`, `correspondence`, or
+  `passive`) and `ActivityLabel` beside its model in `internal/kinds` (and
+  optional `activity_class` on user-defined kind schemas). Newly added or
+  updated creations (such as new photos, documents, calendar entries, playlists,
+  contacts, or sent messages/posts) are listed first and prominently, while
+  passively generated streams (such as locations visited, tracks played or
+  saved, transactions, or received-only correspondence) are grouped into a
+  compact, expandable secondary section.
+- **Concise and expandable.** The summary leads with a plain-English headline,
+  followed by concise active-creation rows with expandable recent item hints
+  and a collapsible passive activity section.
+- **Known gaps.** The summary highlights sources that may be missing changes
+  (expired logins, sources that timed out or could not be checked, empty import
+  stores, captured kinds whose agent data grant is off, and kinds with no source
+  capturing data yet) with direct action controls.
+- **Summary check-in vs. library completeness.** Confirming that nothing was
+  missed in today's summary (`summary_accurate: true`) records the daily
+  check-in without falsely confirming empty library kinds in `ownership.json`.
+  Confirming overall library completeness (`complete: true` or `confirm_kinds`)
+  continues to update `ownership.json` directly so the Library tab's *"I have
+  all my …"* switches stay in sync.
+
+A **coverage check-in** captures the operator's response to whether the daily
+summary or library missed anything (`POST /v1/admin/coverage/checkin`):
 
 - **Shared confirmation with data ownership.** Passing `complete: true` (or an
   affirmative response such as *"Yes, Aegis captured all my data"*) confirms
@@ -146,12 +175,17 @@ built-in kind branches:
   a kind/service node on the Overview Map) opens a focused modal wizard
   (`#coverage-wizard`) with a fixed header, fixed step rail, scrollable body,
   and fixed action footer:
-  1. **Your data** — plain-language summary of capturing and confirmed library
-     kinds, per-kind *"I have all my …"* switches backed directly by
-     `ownership.json`, and setup/import/agent-access items ready to act on now
-     (each with its declared `OwnershipAction` control and a *"Not relevant"*
-     toggle). The footer offers one-click **"Yes, Aegis captured all my data"**
-     or **"No, some data is missing →"**.
+  1. **Today's summary** — displays the concise **daily activity summary**
+     (prioritizing active creation ahead of passive streams, with expandable
+     recent item details and a window selector for 24h / 48h / 7d) plus **known
+     gaps** with direct action buttons, then asks *"Did this summary miss anything
+     you did or created?"*. The fixed footer offers **"No, nothing was missed"**
+     (records a `summary_accurate: true` daily check-in without altering library
+     completeness) or **"Yes, something is missing →"** to advance to Step 2. An
+     expandable **Library completeness & setup** section below retains per-kind
+     *"I have all my …"* switches backed directly by `ownership.json`,
+     **"Yes, Aegis captured all my data"**, and setup/import/agent-access items
+     ready to act on now.
   2. **What is missing** — structured requirements gathering that works
      deterministically without requiring an LLM to parse free-form text. Each
      missing data entry asks for: **what kind of data is missing** (selected
@@ -197,8 +231,9 @@ CSRF-guarded):
 
 | Route | Method | Purpose |
 |-------|--------|---------|
-| `/v1/admin/coverage` | `GET` | Live `CoverageAssessment` embedding `[]OwnershipStatus` for every kind plus services and classified gaps |
-| `/v1/admin/coverage/checkin` | `POST` | Submit a coverage check-in (confirming kinds in `ownership.json`), parse missing data locally, and return capture actions plus scrubbed code opportunities |
+| `/v1/admin/coverage` | `GET` | Live `CoverageAssessment` embedding `[]OwnershipStatus` for every kind, services, classified gaps, declared domains, access-method options, and the cached/local `activity` daily summary |
+| `/v1/admin/coverage/activity` | `GET` | Compute (or return cached) `DailyActivitySummary` for `?window=12h\|24h\|48h\|72h\|7d` (optional `&refresh=1` forces live refresh; `&live=0` skips upstream calls) |
+| `/v1/admin/coverage/checkin` | `POST` | Submit a coverage check-in (`complete`, `summary_accurate`, `missing_items`, `want_gap_ids`, `dismiss_gap_ids`, `confirm_kinds`), resolve structured missing items and/or parse free text locally, and return capture actions plus scrubbed code opportunities |
 | `/v1/admin/coverage/gaps/{id}/dismiss` | `POST` | Mark a gap not relevant to this instance |
 | `/v1/admin/coverage/gaps/{id}/reopen` | `POST` | Restore a dismissed gap to `open` |
 | `/v1/admin/coverage/gaps/{id}/queue` | `POST` | Approve a code gap (`connector_gap` / `support_gap`) as a queued work item |

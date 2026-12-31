@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/fudomunro/aegis/internal/shared"
 
 	_ "modernc.org/sqlite"
 )
@@ -135,6 +138,27 @@ type ImportOperationReport struct {
 // types to expose bounded counts for the durable sync operation log.
 type ImportOperationReporter interface {
 	OperationReports() []ImportOperationReport
+}
+
+// RecentActivityResult summarizes one kind's items found in a local import store
+// within [since, until].
+type RecentActivityResult struct {
+	Kind          string
+	KindLabel     string
+	ActivityClass string
+	AuthoredCount int
+	ReceivedCount int
+	TotalCount    int
+	Summary       string
+	Source        string
+	Items         []shared.DailyActivityItem
+}
+
+// RecentActivityProvider is optionally implemented by local import stores to
+// contribute recently modified rows to daily activity summaries without
+// network calls.
+type RecentActivityProvider interface {
+	RecentActivity(since, until time.Time) []RecentActivityResult
 }
 
 // ImportPanel is the admin.html copy for one local import store (issue

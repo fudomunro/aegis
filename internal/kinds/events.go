@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/shared"
 )
@@ -758,4 +759,117 @@ func eventRefETag(e CalendarEvent, service string) string {
 		}
 	}
 	return ""
+}
+
+// RecentActivity inspects calendar events created, updated, or occurring inside [since, until].
+func (k *eventsKind) RecentActivity(ctx context.Context, since, until time.Time, opts ActivityFetchOptions) ActivityFetchResult {
+	res := ActivityFetchResult{Group: activityBaseGroup(k.def)}
+	batches, okCount, failed := collectOwnerProviders[CalendarEvent, CalendarEventProvider](
+		ctx, k.h, k.provides,
+		func(p CalendarEventProvider) func(context.Context) ([]CalendarEvent, bool, error) {
+			return p.ListCalendarEvents
+		}, opts,
+	)
+	res.SourcesOK = okCount
+	res.SourcesFailed = failed
+	maxSamples := opts.MaxSamples
+	var changedCount, scheduledCount int
+	for _, b := range batches {
+		for _, ev := range b.items {
+			if !calendarEventIsBusy(ev) {
+				continue
+			}
+			action := shared.ActivityActionUpdated
+			authored := false
+			var rawTS string
+			if _, ts, ok := inActivityWindowAny(eventCreatedTimes(ev), since, until); ok {
+				action = shared.ActivityActionCreated
+				authored = true
+				rawTS = ts
+				changedCount++
+			} else if _, ts, ok := inActivityWindowAny(eventUpdatedTimes(ev), since, until); ok {
+				action = shared.ActivityActionUpdated
+				authored = true
+				rawTS = ts
+				changedCount++
+			} else if t, ok := inActivityWindow(ev.StartAt, since, until); ok {
+				action = shared.ActivityActionUpdated
+				rawTS = strings.TrimSpace(ev.StartAt)
+				_ = t
+				scheduledCount++
+			} else {
+				continue
+			}
+			res.Group.TotalCount++
+			if authored {
+				res.Group.AuthoredCount++
+			} else {
+				res.Group.UpdatedCount++
+			}
+			res.Group.Sources = appendActivitySource(res.Group.Sources, b.serviceName)
+			res.Group.Items = appendActivitySample(res.Group.Items, shared.DailyActivityItem{
+				Label:    cleanActivityLabel(ev.Title, "Calendar event"),
+				Source:   b.serviceName,
+				At:       rawTS,
+				Authored: authored,
+				Action:   action,
+			}, maxSamples)
+		}
+	}
+	if res.Group.TotalCount > 0 {
+		if changedCount > 0 && scheduledCount > 0 {
+			res.Group.Summary = fmt.Sprintf("%d calendar event%s added/updated and scheduled", res.Group.TotalCount, pluralS(res.Group.TotalCount))
+		} else if changedCount > 0 {
+			res.Group.Summary = fmt.Sprintf("%d calendar event%s added or updated", changedCount, pluralS(changedCount))
+		} else {
+			res.Group.Summary = fmt.Sprintf("%d calendar event%s today", scheduledCount, pluralS(scheduledCount))
+		}
+	}
+	return res
+}
+
+func eventCreatedTimes(ev CalendarEvent) []string {
+	var out []string
+	if ts := ExtraString(ev.Extra, "created"); ts != "" {
+		out = append(out, ts)
+	}
+	if ts := ExtraString(ev.Extra, "created_at"); ts != "" {
+		out = append(out, ts)
+	}
+	for _, s := range ev.Sources {
+		if ts := ExtraString(s.Extra, "created"); ts != "" {
+			out = append(out, ts)
+		}
+		if ts := ExtraString(s.Extra, "created_at"); ts != "" {
+			out = append(out, ts)
+		}
+	}
+	return out
+}
+
+func eventUpdatedTimes(ev CalendarEvent) []string {
+	var out []string
+	if ts := ExtraString(ev.Extra, "updated"); ts != "" {
+		out = append(out, ts)
+	}
+	if ts := ExtraString(ev.Extra, "updated_at"); ts != "" {
+		out = append(out, ts)
+	}
+	for _, s := range ev.Sources {
+		if ts := ExtraString(s.Extra, "updated"); ts != "" {
+			out = append(out, ts)
+		}
+		if ts := ExtraString(s.Extra, "updated_at"); ts != "" {
+			out = append(out, ts)
+		}
+		if s.Copy != nil {
+			if s.Copy.AsOf != "" {
+				out = append(out, s.Copy.AsOf)
+			}
+			if s.Copy.CheckedAt != "" {
+				out = append(out, s.Copy.CheckedAt)
+			}
+		}
+	}
+	return out
 }

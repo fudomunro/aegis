@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/shared"
 )
@@ -402,4 +403,49 @@ func savedAlbumsForWithTrunc(ctx context.Context, h Host, service, what string) 
 		return nil, false, err
 	}
 	return src.ListUserSavedAlbums(ctx)
+}
+
+// RecentActivity inspects saved albums modified or synced inside [since, until].
+func (k *albumsKind) RecentActivity(ctx context.Context, since, until time.Time, opts ActivityFetchOptions) ActivityFetchResult {
+	res := ActivityFetchResult{Group: activityBaseGroup(k.def)}
+	batches, okCount, failed := collectOwnerProviders[Album, AlbumProvider](
+		ctx, k.h, k.provides,
+		func(p AlbumProvider) func(context.Context) ([]Album, bool, error) {
+			return p.ListUserSavedAlbums
+		}, opts,
+	)
+	res.SourcesOK = okCount
+	res.SourcesFailed = failed
+	maxSamples := opts.MaxSamples
+	for _, b := range batches {
+		for _, al := range b.items {
+			ts, rawTS, ok := inActivityWindowAny([]string{albumActivityTime(al)}, since, until)
+			if !ok {
+				continue
+			}
+			_ = ts
+			res.Group.ReceivedCount++
+			res.Group.TotalCount++
+			res.Group.Sources = appendActivitySource(res.Group.Sources, b.serviceName)
+			res.Group.Items = appendActivitySample(res.Group.Items, shared.DailyActivityItem{
+				Label:  cleanActivityLabel(al.Name, "Album"),
+				Source: b.serviceName,
+				At:     rawTS,
+				Action: shared.ActivityActionUpdated,
+			}, maxSamples)
+		}
+	}
+	if res.Group.TotalCount > 0 {
+		res.Group.Summary = fmt.Sprintf("%d album%s saved", res.Group.TotalCount, pluralS(res.Group.TotalCount))
+	}
+	return res
+}
+
+func albumActivityTime(a Album) string {
+	for _, s := range a.Sources {
+		if ts := ExtraString(s.Extra, "added_at"); ts != "" {
+			return ts
+		}
+	}
+	return ""
 }

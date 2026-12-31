@@ -2,7 +2,11 @@ package kinds
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/shared"
 )
@@ -10,6 +14,13 @@ import (
 // MailArchiveSourceID is the collection source id for the messages kind's
 // local mail archive (Gmail sync + Google Takeout) (issue #139).
 const MailArchiveSourceID = "mail-archive"
+
+// MailArchiveLibraryKind returns the LibraryKind descriptor owned by the local
+// mail archive so admin summaries can label archive activity without naming a
+// built-in kind literal outside internal/kinds.
+func MailArchiveLibraryKind() *LibraryKind {
+	return BuiltinKindByID("messages")
+}
 
 // libraryArchiveMessageCap bounds archive rows feeding the collection
 // overview on GET /me/messages. Filtered queries walk the full
@@ -394,4 +405,160 @@ func forEachMessageSource(item *Message, f func(SourceMut)) {
 			SetCopy:       func(info *CopyInfo) { src.Copy = info },
 		})
 	}
+}
+
+// RecentActivity inspects messages sent or received inside [since, until]
+// across live message providers and the local mail archive.
+func (k *messagesKind) RecentActivity(ctx context.Context, since, until time.Time, opts ActivityFetchOptions) ActivityFetchResult {
+	res := ActivityFetchResult{Group: activityBaseGroup(k.def)}
+	batches, okCount, failed := collectOwnerProviders[Message, MessageProvider](
+		ctx, k.h, k.provides,
+		func(p MessageProvider) func(context.Context) ([]Message, bool, error) {
+			return p.ListMessages
+		}, opts,
+	)
+	res.SourcesOK = okCount
+	res.SourcesFailed = failed
+
+	type msgEntry struct {
+		msg        Message
+		sourceName string
+	}
+	var entries []msgEntry
+	seen := map[string]bool{}
+	addMsgs := func(msgs []Message, fallbackSource string) {
+		for _, m := range msgs {
+			key := MessageIdentityKey(m)
+			if key == "" {
+				key = strings.TrimSpace(m.Subject) + "|" + strings.TrimSpace(m.SentAt) + "|" + strings.TrimSpace(m.ReceivedAt)
+			}
+			if key != "" && seen[key] {
+				continue
+			}
+			if key != "" {
+				seen[key] = true
+			}
+			srcName := MessageServiceName(m)
+			if srcName == "" {
+				srcName = fallbackSource
+			}
+			entries = append(entries, msgEntry{msg: m, sourceName: srcName})
+		}
+	}
+
+	for _, b := range batches {
+		addMsgs(b.items, b.serviceName)
+	}
+
+	if k.mail != nil && k.mail.Available() {
+		mailArch := k.mail
+		mailCtx, cancel := context.WithTimeout(ctx, activityPerSourceTimeout)
+		msgs, _, err := func() (msgs []Message, truncated bool, err error) {
+			defer func() {
+				if rec := recover(); rec != nil {
+					err = errors.New("mail archive panic")
+				}
+			}()
+			return mailArch.List(mailCtx, MailQuery{
+				Filters: MessageFilters{
+					After:  since.UTC().Format(time.RFC3339),
+					Before: until.UTC().Format(time.RFC3339),
+				},
+				Cap: 200,
+			})
+		}()
+		cancel()
+		if err == nil {
+			res.SourcesOK++
+			addMsgs(msgs, "Mail archive")
+		} else {
+			res.SourcesFailed = append(res.SourcesFailed, ActivitySourceFailure{
+				ServiceID:   MailArchiveSourceID,
+				ServiceName: "Mail archive",
+				Status:      "error",
+			})
+		}
+	}
+
+	maxSamples := opts.MaxSamples
+	var socialAuthored int
+	for _, ent := range entries {
+		_, rawTS, ok := inActivityWindowAny([]string{ent.msg.SentAt, ent.msg.ReceivedAt}, since, until)
+		if !ok {
+			continue
+		}
+		res.Group.TotalCount++
+		res.Group.Sources = appendActivitySource(res.Group.Sources, ent.sourceName)
+		outbound := isOutboundActivityMessage(ent.msg)
+		subject := strings.TrimSpace(ent.msg.Subject)
+		snippet := strings.TrimSpace(ent.msg.Snippet)
+		if outbound {
+			res.Group.AuthoredCount++
+			if strings.EqualFold(ent.msg.Channel, MessageChannelSocial) {
+				socialAuthored++
+			}
+			label := subject
+			if label == "" && snippet != "" {
+				label = snippet
+			}
+			fallback := "Sent message"
+			if strings.EqualFold(ent.msg.Channel, MessageChannelSocial) {
+				fallback = "Published post"
+			}
+			res.Group.Items = appendActivitySample(res.Group.Items, shared.DailyActivityItem{
+				Label:    cleanActivityLabel(label, fallback),
+				Source:   ent.sourceName,
+				At:       rawTS,
+				Authored: true,
+				Action:   shared.ActivityActionSent,
+			}, maxSamples)
+		} else {
+			res.Group.ReceivedCount++
+			label := subject
+			if label == "" && ent.msg.From != nil {
+				label = ent.msg.From.Name
+			}
+			res.Group.Items = appendActivitySample(res.Group.Items, shared.DailyActivityItem{
+				Label:    cleanActivityLabel(label, "Received message"),
+				Source:   ent.sourceName,
+				At:       rawTS,
+				Authored: false,
+				Action:   shared.ActivityActionReceived,
+			}, maxSamples)
+		}
+	}
+
+	if res.Group.TotalCount > 0 {
+		switch {
+		case res.Group.AuthoredCount > 0 && res.Group.ReceivedCount > 0:
+			res.Group.Summary = fmt.Sprintf("%d sent, %d received", res.Group.AuthoredCount, res.Group.ReceivedCount)
+		case res.Group.AuthoredCount > 0 && socialAuthored == res.Group.AuthoredCount:
+			res.Group.Summary = fmt.Sprintf("%d post%s or repl%s sent", res.Group.AuthoredCount, pluralS(res.Group.AuthoredCount), pluralS(res.Group.AuthoredCount))
+		case res.Group.AuthoredCount > 0:
+			res.Group.Summary = fmt.Sprintf("%d message%s sent", res.Group.AuthoredCount, pluralS(res.Group.AuthoredCount))
+		default:
+			res.Group.Summary = fmt.Sprintf("%d message%s received", res.Group.ReceivedCount, pluralS(res.Group.ReceivedCount))
+		}
+	}
+	return res
+}
+
+func isOutboundActivityMessage(m Message) bool {
+	if strings.EqualFold(strings.TrimSpace(m.Direction), "outbound") {
+		return true
+	}
+	if strings.TrimSpace(m.Direction) == "" {
+		for _, l := range m.Labels {
+			ll := strings.ToLower(strings.TrimSpace(l))
+			if ll == "sent" || ll == "authored" {
+				return true
+			}
+		}
+		for _, s := range m.Sources {
+			if strings.EqualFold(strings.TrimSpace(s.Mailbox), "sent") {
+				return true
+			}
+		}
+	}
+	return false
 }

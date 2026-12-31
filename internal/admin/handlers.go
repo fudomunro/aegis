@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"sort"
+	"sync"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/admin/apps"
 	"github.com/fudomunro/aegis/internal/admin/scopes"
@@ -147,6 +149,15 @@ type Handlers struct {
 	BaseURL string
 	// DataDir is the resolved local state directory (issue #74).
 	DataDir string
+
+	activityMu    sync.Mutex
+	activityCache map[string]cachedDailyActivityEntry
+}
+
+type cachedDailyActivityEntry struct {
+	summary   *shared.DailyActivitySummary
+	allowLive bool
+	expiresAt time.Time
 }
 
 // listHandlerFor resolves a kind's list-route handler (its Def().Path route)

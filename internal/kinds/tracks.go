@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/shared"
 )
@@ -458,4 +459,61 @@ func likedTracksForWithTrunc(ctx context.Context, h Host, service, what string) 
 		truncated = true
 	}
 	return out, truncated, nil
+}
+
+// RecentActivity inspects tracks modified or synced inside [since, until].
+func (k *tracksKind) RecentActivity(ctx context.Context, since, until time.Time, opts ActivityFetchOptions) ActivityFetchResult {
+	res := ActivityFetchResult{Group: activityBaseGroup(k.def)}
+	batches, okCount, failed := collectOwnerProviders[Track, LikedTrackProvider](
+		ctx, k.h, k.provides,
+		func(p LikedTrackProvider) func(context.Context) ([]Track, bool, error) {
+			return p.ListUserLikedTracks
+		}, opts,
+	)
+	res.SourcesOK = okCount
+	res.SourcesFailed = failed
+	maxSamples := opts.MaxSamples
+	for _, b := range batches {
+		for _, tr := range b.items {
+			ts, rawTS, ok := inActivityWindowAny([]string{trackActivityTime(tr)}, since, until)
+			if !ok {
+				continue
+			}
+			_ = ts
+			res.Group.ReceivedCount++
+			res.Group.TotalCount++
+			res.Group.Sources = appendActivitySource(res.Group.Sources, b.serviceName)
+			label := tr.Name
+			if len(tr.Artists) > 0 && strings.TrimSpace(tr.Artists[0].Name) != "" && strings.TrimSpace(tr.Name) != "" {
+				label = tr.Name + " — " + tr.Artists[0].Name
+			}
+			res.Group.Items = appendActivitySample(res.Group.Items, shared.DailyActivityItem{
+				Label:  cleanActivityLabel(label, "Track"),
+				Source: b.serviceName,
+				At:     rawTS,
+				Action: shared.ActivityActionUpdated,
+			}, maxSamples)
+		}
+	}
+	if res.Group.TotalCount > 0 {
+		res.Group.Summary = fmt.Sprintf("%d track%s played or saved", res.Group.TotalCount, pluralS(res.Group.TotalCount))
+	}
+	return res
+}
+
+func trackActivityTime(t Track) string {
+	if ts := ExtraString(t.Extra, "played_at"); ts != "" {
+		return ts
+	}
+	for _, s := range t.Sources {
+		if s.Copy != nil {
+			if s.Copy.AsOf != "" {
+				return s.Copy.AsOf
+			}
+			if s.Copy.CheckedAt != "" {
+				return s.Copy.CheckedAt
+			}
+		}
+	}
+	return ExtraString(t.Extra, "added_at")
 }

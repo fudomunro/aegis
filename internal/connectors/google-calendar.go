@@ -526,6 +526,8 @@ type googleCalendarEvent struct {
 	Summary     string                  `json:"summary"`
 	Description string                  `json:"description"`
 	Location    string                  `json:"location"`
+	Created     string                  `json:"created"`
+	Updated     string                  `json:"updated"`
 	Start       GoogleCalendarEventTime `json:"start"`
 	End         GoogleCalendarEventTime `json:"end"`
 	Organizer   *struct {
@@ -672,6 +674,16 @@ func MapGoogleCalendarEvent(raw googleCalendarEvent, calendarID, calendarName st
 		CalendarName: calendarName,
 		EntityID:     raw.ICalUID,
 		Sources:      []kinds.CalendarEventSource{src},
+	}
+	if created := strings.TrimSpace(raw.Created); created != "" || strings.TrimSpace(raw.Updated) != "" {
+		evExtra := map[string]any{}
+		if created != "" {
+			evExtra["created"] = created
+		}
+		if updated := strings.TrimSpace(raw.Updated); updated != "" {
+			evExtra["updated"] = updated
+		}
+		ev.Extra = evExtra
 	}
 
 	if raw.Organizer != nil {

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/fudomunro/aegis/internal/shared"
 )
 
 // UserDefinedKindSchema is the JSON description of a bring-your-own library
@@ -45,7 +47,13 @@ type UserDefinedKindSchema struct {
 	Keywords []string `json:"keywords,omitempty"`
 	// DiscoveryAliases are optional domain phrases identifying this UDK in
 	// operator coverage check-ins. Defaults to label and id when omitted.
+	// DiscoveryAliases are optional domain phrases identifying this UDK in
+	// operator coverage check-ins. Defaults to label and id when omitted.
 	DiscoveryAliases []string `json:"discovery_aliases,omitempty"`
+	// ActivityClass optionally classifies how changes in this UDK appear in
+	// daily activity summaries ("active_creation" default, "correspondence",
+	// or "passive").
+	ActivityClass string `json:"activity_class,omitempty"`
 	// EmptyMsg / DenyMsg / FailMsg override the default API error strings.
 	EmptyMsg string `json:"empty_msg,omitempty"`
 	DenyMsg  string `json:"deny_msg,omitempty"`
@@ -410,6 +418,16 @@ func (s UserDefinedKindSchema) LibraryKind() LibraryKind {
 		if strings.TrimSpace(s.ID) != "" && s.ID != s.Label {
 			k.DiscoveryAliases = append(k.DiscoveryAliases, strings.TrimSpace(s.ID))
 		}
+	}
+	if cls := shared.NormalizeActivityClass(s.ActivityClass); cls != "" {
+		k.ActivityClass = cls
+	} else {
+		k.ActivityClass = shared.ActivityClassCreation
+	}
+	if strings.TrimSpace(s.Label) != "" {
+		k.ActivityLabel = strings.TrimSpace(s.Label)
+	} else {
+		k.ActivityLabel = s.ID
 	}
 	if s.Search != nil {
 		title := s.Search.TitleField

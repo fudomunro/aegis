@@ -920,8 +920,8 @@ func TestAdminHTML_RestatesNoCoverageCopy(t *testing.T) {
 		}
 	}
 
-	// 5. Required modal wizard, structured missing-data inputs, Advanced maintenance
-	// section, and admin-only API routes exist.
+	// 5. Required modal wizard, daily activity summary, structured missing-data
+	// inputs, Advanced maintenance section, and admin-only API routes exist.
 	for _, want := range []string{
 		`id="home-coverage-strip"`,
 		`id="home-coverage-cta"`,
@@ -929,10 +929,18 @@ func TestAdminHTML_RestatesNoCoverageCopy(t *testing.T) {
 		`id="coverage-step-rail"`,
 		`id="coverage-wizard-body"`,
 		`id="coverage-wizard-footer"`,
+		`id="coverage-daily-summary"`,
+		`id="coverage-activity-headline"`,
+		`id="coverage-activity-passive-details"`,
+		`id="coverage-activity-gaps"`,
+		`id="coverage-daily-question"`,
 		`id="section-coverage"`,
 		"Did Aegis capture all your data today?",
+		"What you did recently",
+		"Did this summary miss anything you did or created?",
+		"No, nothing was missed",
+		"Yes, something is missing",
 		"Yes, Aegis captured all my data",
-		"No, some data is missing",
 		"What kind of data is missing?",
 		"Where is this data found?",
 		"How can this data be accessed or exported?",
@@ -948,6 +956,7 @@ func TestAdminHTML_RestatesNoCoverageCopy(t *testing.T) {
 		`data-flow-coverage-kind=`,
 		`data-flow-coverage-service=`,
 		"/v1/admin/coverage",
+		"/v1/admin/coverage/activity",
 		"/v1/admin/coverage/checkin",
 		"/v1/admin/maintenance/coverage",
 		`const LIBRARY_DATA_TYPES = ["playlists", "tracks", "albums", "artists", "contacts", "photos", "events", "messages", "transactions", "documents", "places"]`,

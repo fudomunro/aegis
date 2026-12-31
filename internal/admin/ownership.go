@@ -46,9 +46,14 @@ func (h *Handlers) OwnershipStatuses() []shared.OwnershipStatus {
 			unused = []shared.OwnershipRoute{}
 		}
 		agentAccess := h.ownerGrantLevel(permKey)
+		actClass := shared.NormalizeActivityClass(kind.ActivityClass)
+		if actClass == "" {
+			actClass = shared.ActivityClassPassive
+		}
 		st := shared.OwnershipStatus{
 			Kind:            kind.ID,
 			Label:           kind.Label,
+			ActivityClass:   actClass,
 			UnderManagement: underMgmt,
 			UnusedRoutes:    unused,
 			Freshness:       freshness[kind.ID],

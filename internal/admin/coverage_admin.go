@@ -18,6 +18,7 @@ import (
 // excluded from the published API listener allowlist in internal/core/listener.go.
 //
 //	GET  /v1/admin/coverage
+//	GET  /v1/admin/coverage/activity
 //	POST /v1/admin/coverage/checkin
 //	POST /v1/admin/coverage/gaps/{id}/dismiss
 //	POST /v1/admin/coverage/gaps/{id}/reopen
@@ -53,6 +54,13 @@ func (h *Handlers) HandleAdminCoverage(w http.ResponseWriter, r *http.Request) {
 
 	parts := strings.Split(rel, "/")
 	switch {
+	case len(parts) == 1 && parts[0] == "activity":
+		if r.Method != http.MethodGet {
+			shared.WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		h.handleCoverageActivity(w, r)
+
 	case len(parts) == 1 && parts[0] == "checkin":
 		if r.Method != http.MethodPost {
 			shared.WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -117,6 +125,22 @@ func (h *Handlers) HandleAdminMaintenanceCoverage(w http.ResponseWriter, r *http
 	default:
 		shared.WriteJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 	}
+}
+
+func (h *Handlers) handleCoverageActivity(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	windowRaw := strings.TrimSpace(q.Get("window"))
+	refresh := q.Get("refresh") == "1" || strings.EqualFold(q.Get("refresh"), "true")
+	allowLive := true
+	if v := strings.TrimSpace(strings.ToLower(q.Get("live"))); v == "0" || v == "false" || v == "no" {
+		allowLive = false
+	}
+	summary, err := h.DailyActivity(r.Context(), windowRaw, allowLive, refresh)
+	if err != nil {
+		shared.WriteJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	shared.WriteJSON(w, summary)
 }
 
 func (h *Handlers) handleCoverageCheckIn(w http.ResponseWriter, r *http.Request) {
@@ -282,13 +306,14 @@ func (h *Handlers) handleCoverageCheckIn(w http.ResponseWriter, r *http.Request)
 	// Record check-in locally (raw response and structured items stay in 0600
 	// coverage.json only and never enter exported maintenance bundles).
 	rec, err := h.Coverage.AppendCheckIn(shared.CoverageCheckInRecord{
-		At:             time.Now().UTC(),
-		Complete:       req.Complete || parseOut.AffirmativeComplete,
-		Response:       req.Response,
-		MissingItems:   req.MissingItems,
-		ParsedGapIDs:   parsedGapIDs,
-		Parser:         parserName,
-		ConfirmedKinds: confirmedKinds,
+		At:              time.Now().UTC(),
+		Complete:        req.Complete || parseOut.AffirmativeComplete,
+		SummaryAccurate: req.SummaryAccurate,
+		Response:        req.Response,
+		MissingItems:    req.MissingItems,
+		ParsedGapIDs:    parsedGapIDs,
+		Parser:          parserName,
+		ConfirmedKinds:  confirmedKinds,
 	})
 	if err != nil {
 		shared.WriteJSONError(w, http.StatusInternalServerError, "failed to persist coverage check-in")
