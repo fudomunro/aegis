@@ -93,4 +93,41 @@ func TestValidateCoverageCheckInRequest(t *testing.T) {
 	if _, err := ValidateCoverageCheckInRequest(CoverageCheckInRequest{WantGapIDs: tooMany}); err == nil {
 		t.Fatal("expected error for too many gap IDs")
 	}
+
+	// Structured missing items validation & normalization.
+	reqWithItems, err := ValidateCoverageCheckInRequest(CoverageCheckInRequest{
+		MissingItems: []CoverageMissingItem{
+			{DataKind: " notes ", SourceName: " Apple Notes ", AccessMethod: "export_file", LocationHint: " Markdown folder "},
+			{DataKind: "", DataLabel: "Voice memos", SourceName: "Phone app", AccessMethod: "unknown_mode"},
+			{}, // blank row ignored
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected missing items err: %v", err)
+	}
+	if len(reqWithItems.MissingItems) != 2 {
+		t.Fatalf("expected 2 normalized missing items, got %+v", reqWithItems.MissingItems)
+	}
+	if reqWithItems.MissingItems[0].SourceName != "Apple Notes" || reqWithItems.MissingItems[0].AccessMethod != CoverageAccessExportFile {
+		t.Fatalf("unexpected first item: %+v", reqWithItems.MissingItems[0])
+	}
+	if reqWithItems.MissingItems[1].DataKind != "other" || reqWithItems.MissingItems[1].AccessMethod != CoverageAccessOther {
+		t.Fatalf("unexpected second item: %+v", reqWithItems.MissingItems[1])
+	}
+	if _, err := ValidateCoverageCheckInRequest(CoverageCheckInRequest{
+		MissingItems: []CoverageMissingItem{{DataKind: "other"}},
+	}); err == nil {
+		t.Fatal("expected error when missing item has data_kind=other and neither source_name nor data_label")
+	}
+	if okKindOnly, err := ValidateCoverageCheckInRequest(CoverageCheckInRequest{
+		MissingItems: []CoverageMissingItem{{DataKind: "contacts"}},
+	}); err != nil || len(okKindOnly.MissingItems) != 1 {
+		t.Fatalf("expected data_kind-only missing item to validate, got %+v err=%v", okKindOnly, err)
+	}
+	if !IsValidCoverageAccessMethod(CoverageAccessOAuthAPI) || IsValidCoverageAccessMethod("bogus") {
+		t.Fatal("IsValidCoverageAccessMethod failed")
+	}
+	if len(CoverageAccessMethodOptions()) != 6 || CoverageAccessMethodLabel(CoverageAccessLocalFiles) == "" {
+		t.Fatalf("unexpected access method options: %+v", CoverageAccessMethodOptions())
+	}
 }

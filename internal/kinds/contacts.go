@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/shared"
 )
@@ -701,4 +702,66 @@ func contactRefETag(c Contact, service string) string {
 		}
 	}
 	return ""
+}
+
+// RecentActivity inspects contacts added or updated inside [since, until].
+func (k *contactsKind) RecentActivity(ctx context.Context, since, until time.Time, opts ActivityFetchOptions) ActivityFetchResult {
+	res := ActivityFetchResult{Group: activityBaseGroup(k.def)}
+	batches, okCount, failed := collectOwnerProviders[Contact, ContactProvider](
+		ctx, k.h, k.provides,
+		func(p ContactProvider) func(context.Context) ([]Contact, bool, error) {
+			return p.ListUserContacts
+		}, opts,
+	)
+	res.SourcesOK = okCount
+	res.SourcesFailed = failed
+	maxSamples := opts.MaxSamples
+	for _, b := range batches {
+		for _, ct := range b.items {
+			_, rawTS, ok := inActivityWindowAny(contactActivityTimes(ct), since, until)
+			if !ok {
+				continue
+			}
+			res.Group.AuthoredCount++
+			res.Group.TotalCount++
+			res.Group.Sources = appendActivitySource(res.Group.Sources, b.serviceName)
+			label := contactDisplayName(ct)
+			res.Group.Items = appendActivitySample(res.Group.Items, shared.DailyActivityItem{
+				Label:    cleanActivityLabel(label, "Contact"),
+				Source:   b.serviceName,
+				At:       rawTS,
+				Authored: true,
+				Action:   shared.ActivityActionUpdated,
+			}, maxSamples)
+		}
+	}
+	if res.Group.TotalCount > 0 {
+		res.Group.Summary = fmt.Sprintf("%d contact%s added or updated", res.Group.TotalCount, pluralS(res.Group.TotalCount))
+	}
+	return res
+}
+
+func contactActivityTimes(c Contact) []string {
+	var out []string
+	for _, key := range []string{"created_at", "created", "updated_at", "updated"} {
+		if ts := ExtraString(c.Extra, key); ts != "" {
+			out = append(out, ts)
+		}
+	}
+	for _, s := range c.Sources {
+		for _, key := range []string{"created_at", "created", "updated_at", "updated"} {
+			if ts := ExtraString(s.Extra, key); ts != "" {
+				out = append(out, ts)
+			}
+		}
+		if s.Copy != nil {
+			if s.Copy.AsOf != "" {
+				out = append(out, s.Copy.AsOf)
+			}
+			if s.Copy.CheckedAt != "" {
+				out = append(out, s.Copy.CheckedAt)
+			}
+		}
+	}
+	return out
 }

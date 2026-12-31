@@ -17,6 +17,7 @@ import (
 	"github.com/fudomunro/aegis/internal/core/ownership"
 	"github.com/fudomunro/aegis/internal/core/policy"
 	"github.com/fudomunro/aegis/internal/core/tokens"
+	"github.com/fudomunro/aegis/internal/kinds"
 	"github.com/fudomunro/aegis/internal/shared"
 )
 
@@ -319,12 +320,23 @@ func TestCoverageUI_EndToEndFlowAndOwnershipSync(t *testing.T) {
 		body := w.Body.String()
 		for _, want := range []string{
 			`id="home-coverage-strip"`,
-			`id="home-coverage-checkin"`,
+			`id="coverage-wizard"`,
+			`id="coverage-wizard-body"`,
+			`id="coverage-wizard-footer"`,
+			`id="coverage-daily-summary"`,
+			`id="coverage-daily-question"`,
+			`id="section-coverage"`,
 			"Did Aegis capture all your data today?",
+			"What you did recently",
+			"Did this summary miss anything you did or created?",
+			"No, nothing was missed",
+			"Yes, something is missing",
 			"Yes, Aegis captured all my data",
-			"No, some data is missing",
+			"What kind of data is missing?",
+			"Where is this data found?",
+			"How can this data be accessed or exported?",
 			"Ready to capture now",
-			"Needs Aegis support (code work)",
+			"Noted for future Aegis support",
 			"Capture coverage bundle",
 			"Report missing data",
 			`const LIBRARY_DATA_TYPES = ["playlists", "tracks", "albums", "artists", "contacts", "photos", "events", "messages", "transactions", "documents", "places"]`,
@@ -385,8 +397,9 @@ func TestCoverageUI_EndToEndFlowAndOwnershipSync(t *testing.T) {
 	}
 
 	// 4. Interactive check-in: toggle a detected gap ("Not relevant to me"),
-	// toggle another ("I want this"), and submit free-text missing data with a
-	// private email that must be scrubbed out of work items.
+	// toggle another ("I want this"), and submit structured missing-data items
+	// (without relying on free-form LLM parsing) including private paths that
+	// must be scrubbed out of work items.
 	var dismissGapID, wantGapID, queueGapID string
 	for _, g := range ass.Gaps {
 		if g.Category == shared.CoverageGapCapture && dismissGapID == "" {
@@ -400,8 +413,12 @@ func TestCoverageUI_EndToEndFlowAndOwnershipSync(t *testing.T) {
 		}
 	}
 	checkinPayload, _ := json.Marshal(shared.CoverageCheckInRequest{
-		Complete:      false,
-		Response:      "Missing my Apple Notes, Spotify podcasts, and Google Drive. Reach me at owner@your-tailnet.ts.net",
+		Complete: false,
+		MissingItems: []shared.CoverageMissingItem{
+			{DataKind: "documents", SourceName: "Google Drive", AccessMethod: shared.CoverageAccessOAuthAPI},
+			{DataKind: "notes", SourceName: "Apple Notes", AccessMethod: shared.CoverageAccessLocalFiles, LocationHint: "Stored at /Users/owner/Notes and owner@your-tailnet.ts.net"},
+			{DataKind: "podcasts", SourceName: "Spotify", AccessMethod: shared.CoverageAccessOAuthAPI},
+		},
 		WantGapIDs:    []string{wantGapID},
 		DismissGapIDs: []string{dismissGapID},
 		ConfirmKinds:  []string{"playlists"},
@@ -415,15 +432,15 @@ func TestCoverageUI_EndToEndFlowAndOwnershipSync(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &checkRes); err != nil {
 		t.Fatal(err)
 	}
-	if len(checkRes.CaptureNow) == 0 || len(checkRes.CodeOpportunities) == 0 {
-		t.Fatalf("expected both CaptureNow and CodeOpportunities: %+v", checkRes)
+	if len(checkRes.CaptureNow) == 0 || len(checkRes.CodeOpportunities) == 0 || len(checkRes.MatchedItems) != 3 {
+		t.Fatalf("expected CaptureNow, CodeOpportunities, and 3 MatchedItems: %+v", checkRes)
 	}
 	if len(checkRes.Dismissed) != 1 || checkRes.Dismissed[0].ID != dismissGapID {
 		t.Fatalf("expected dismissed gap %s, got %+v", dismissGapID, checkRes.Dismissed)
 	}
 	for _, g := range checkRes.CodeOpportunities {
-		if g.WorkItem != nil && (strings.Contains(g.WorkItem.Title, "your-tailnet") || strings.Contains(g.WorkItem.ProposedScope, "your-tailnet")) {
-			t.Fatalf("work item leaked private email: %+v", g.WorkItem)
+		if g.WorkItem != nil && (strings.Contains(g.WorkItem.Title, "your-tailnet") || strings.Contains(g.WorkItem.ProposedScope, "your-tailnet") || strings.Contains(g.Summary, "/Users/owner")) {
+			t.Fatalf("work item leaked private info: gap=%+v wi=%+v", g, g.WorkItem)
 		}
 	}
 
@@ -501,5 +518,166 @@ func TestCoverageUI_EndToEndFlowAndOwnershipSync(t *testing.T) {
 		if !o.Confirmed {
 			t.Fatalf("expected all kinds confirmed in ownership.json after complete check-in, %s was false", o.Kind)
 		}
+	}
+}
+
+func TestCoverageActivityEndToEnd_AuthIsolationPrivacyAndSummaryAccurate(t *testing.T) {
+	dataDir := t.TempDir()
+	now := time.Now().UTC()
+	recent := now.Add(-2 * time.Hour).Format(time.RFC3339)
+	old := now.Add(-96 * time.Hour).Format(time.RFC3339)
+
+	cfg := &Config{
+		Services: []Service{
+			{ID: connectors.SignalServiceID, Name: connectors.SignalServiceName, Action: "inject"},
+			{ID: connectors.QuickenServiceID, Name: connectors.QuickenServiceName, Action: "inject"},
+			{ID: "expired-svc", Name: "Expired Service", Action: "inject", Connection: "expired-svc"},
+		},
+	}
+	srv := testServerWithBase(cfg, "https://aegis.example.com")
+	srv.dataDir = dataDir
+	srv.apiKey = "agent-key"
+	srv.adminAPIKey = "admin-key"
+
+	ownStore, err := ownership.NewStore(filepath.Join(dataDir, "ownership.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.ownership = ownStore
+	covStore, err := coverage.NewStore(filepath.Join(dataDir, "coverage.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.coverage = covStore
+
+	sigStore, err := connectors.OpenSignalStore(filepath.Join(dataDir, "signal.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sigStore.Close() })
+	if err := sigStore.UpsertMessage("export.jsonl", kinds.Message{
+		EntityID:  "sig-1",
+		Subject:   "Private Dinner Plans With Alex",
+		SentAt:    recent,
+		Direction: "outbound",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := sigStore.UpsertMessage("export.jsonl", kinds.Message{
+		EntityID:  "sig-old",
+		Subject:   "Old Archived Note",
+		SentAt:    old,
+		Direction: "inbound",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv.localStores[connectors.SignalServiceID] = sigStore
+	srv.connectors[connectors.SignalServiceID] = connectors.NewSignalConnector(sigStore)
+
+	qStore, err := connectors.OpenQuickenStore(filepath.Join(dataDir, "quicken.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = qStore.Close() })
+	if err := qStore.Upsert("export.qfx", kinds.Transaction{
+		EntityID: "q-1",
+		PostedAt: recent,
+		Amount:   "-18.25",
+		Merchant: "Neighborhood Bookshop",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv.localStores[connectors.QuickenServiceID] = qStore
+	srv.connectors[connectors.QuickenServiceID] = connectors.NewQuickenConnector(qStore)
+
+	if err := srv.tokens.Save("expired-svc", &tokens.OAuthToken{
+		AccessToken: "expired-tok",
+		Expiry:      now.Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	registerRoutes(mux, srv, nil)
+
+	// 1. Unauthenticated & agent key rejected on /v1/admin/coverage/activity.
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/admin/coverage/activity", nil))
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth activity = %d, want 401", w.Code)
+	}
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/v1/admin/coverage/activity", nil)
+	req.Header.Set("Authorization", "Bearer agent-key")
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("agent key activity = %d, want 403", w.Code)
+	}
+
+	// 2. Published API listener allowlist rejects /v1/admin/coverage/activity (404).
+	if apiRouteAllowed(http.MethodGet, "/v1/admin/coverage/activity") {
+		t.Fatal("published API allowlist must not allow /v1/admin/coverage/activity")
+	}
+	w = httptest.NewRecorder()
+	req = withExternalAPI(adminRequest(http.MethodGet, "/v1/admin/coverage/activity", "agent-key", ""))
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("published API listener /v1/admin/coverage/activity = %d, want 404", w.Code)
+	}
+
+	// 3. Admin key GET /v1/admin/coverage/activity?window=24h&live=0 returns active creation (sent Signal message)
+	// ahead of passive (Quicken transaction) plus known gaps (expired-svc).
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, adminRequest(http.MethodGet, "/v1/admin/coverage/activity?window=24h&live=0", "admin-key", ""))
+	if w.Code != http.StatusOK {
+		t.Fatalf("admin GET activity = %d body=%s", w.Code, w.Body.String())
+	}
+	var sum shared.DailyActivitySummary
+	if err := json.Unmarshal(w.Body.Bytes(), &sum); err != nil {
+		t.Fatal(err)
+	}
+	if len(sum.ActiveCreation) != 1 || sum.ActiveCreation[0].Kind != "messages" || sum.ActiveCreation[0].AuthoredCount != 1 {
+		t.Fatalf("expected authored message in ActiveCreation, got %+v", sum.ActiveCreation)
+	}
+	if len(sum.Passive) != 1 || sum.Passive[0].Kind != "transactions" || sum.Passive[0].TotalCount != 1 {
+		t.Fatalf("expected recent Quicken transaction in Passive, got %+v", sum.Passive)
+	}
+	if len(sum.KnownGaps) == 0 || !strings.Contains(sum.KnownGaps[0].Label, "Expired Service") {
+		t.Fatalf("expected Expired Service in KnownGaps, got %+v", sum.KnownGaps)
+	}
+
+	// 4. Captured maintenance coverage bundle MUST NOT leak private item labels from daily activity.
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, adminRequest(http.MethodPost, "/v1/admin/maintenance/coverage", "admin-key", "{}"))
+	if w.Code != http.StatusOK {
+		t.Fatalf("capture bundle = %d body=%s", w.Code, w.Body.String())
+	}
+	var capRes coverage.CoverageCaptureResult
+	if err := json.Unmarshal(w.Body.Bytes(), &capRes); err != nil {
+		t.Fatal(err)
+	}
+	rawBundle, err := os.ReadFile(capRes.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawBundle), "Private Dinner Plans With Alex") || strings.Contains(string(rawBundle), "Neighborhood Bookshop") {
+		t.Fatalf("captured coverage bundle leaked private daily activity item labels:\n%s", string(rawBundle))
+	}
+
+	// 5. Submitting summary_accurate=true records the daily check-in without falsely confirming empty kinds in ownership.json.
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, adminRequest(http.MethodPost, "/v1/admin/coverage/checkin", "admin-key", `{"summary_accurate":true}`))
+	if w.Code != http.StatusOK {
+		t.Fatalf("summary_accurate checkin = %d body=%s", w.Code, w.Body.String())
+	}
+	var checkRes shared.CoverageCheckInResult
+	if err := json.Unmarshal(w.Body.Bytes(), &checkRes); err != nil {
+		t.Fatal(err)
+	}
+	if !checkRes.CheckIn.SummaryAccurate || checkRes.CheckIn.Complete {
+		t.Fatalf("expected SummaryAccurate=true and Complete=false, got %+v", checkRes.CheckIn)
+	}
+	if ownStore.Get("contacts").Confirmed {
+		t.Fatal("summary_accurate check-in must not falsely confirm empty kind contacts in ownership.json")
 	}
 }

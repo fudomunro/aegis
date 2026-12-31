@@ -3,12 +3,14 @@ package kinds
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/shared"
 )
@@ -319,6 +321,114 @@ func mapUserDefinedDocument(schema UserDefinedKindSchema, src UserDefinedSourceS
 	out := make([]UserDefinedItem, 0, len(list))
 	for _, raw := range list {
 		out = append(out, mapUserDefinedItem(schema, src, raw))
+	}
+	return out
+}
+
+// RecentActivity inspects user-defined kind items modified inside [since, until]
+// from local file_json sources (always) and http_json sources (when AllowLive).
+func (k *userDefinedKind) RecentActivity(ctx context.Context, since, until time.Time, opts ActivityFetchOptions) ActivityFetchResult {
+	schema := k.schema
+	if k.deps.Schema != nil {
+		schema = k.deps.Schema(schema.ID)
+	}
+	def := schema.LibraryKind()
+	res := ActivityFetchResult{Group: activityBaseGroup(def)}
+	baseDir := ""
+	if k.deps.BaseDir != nil {
+		baseDir = k.deps.BaseDir(schema.ID)
+	}
+
+	maxSamples := opts.MaxSamples
+	for _, src := range schema.Sources {
+		isLocal := src.Kind == "file_json"
+		if !isLocal && !opts.AllowLive {
+			continue
+		}
+		src := src
+		callCtx, cancel := context.WithTimeout(ctx, activityPerSourceTimeout)
+		items, _, err := func() (items []UserDefinedItem, truncated bool, err error) {
+			defer func() {
+				if rec := recover(); rec != nil {
+					err = errors.New("user-defined source panic")
+				}
+			}()
+			return fetchUserDefinedSource(callCtx, schema, src, baseDir)
+		}()
+		timedOut := callCtx.Err() != nil
+		cancel()
+		srcName := strings.TrimSpace(src.Name)
+		if srcName == "" {
+			srcName = src.ID
+		}
+		if err != nil {
+			status := "error"
+			if timedOut {
+				status = "timeout"
+			}
+			res.SourcesFailed = append(res.SourcesFailed, ActivitySourceFailure{
+				ServiceID:   src.ID,
+				ServiceName: srcName,
+				Status:      status,
+			})
+			continue
+		}
+		res.SourcesOK++
+		for _, item := range items {
+			_, rawTS, ok := inActivityWindowAny(userDefinedItemTimes(schema, item), since, until)
+			if !ok {
+				continue
+			}
+			res.Group.AuthoredCount++
+			res.Group.TotalCount++
+			res.Group.Sources = appendActivitySource(res.Group.Sources, srcName)
+			res.Group.Items = appendActivitySample(res.Group.Items, shared.DailyActivityItem{
+				Label:    cleanActivityLabel(item.Name, def.Label),
+				Source:   srcName,
+				At:       rawTS,
+				Authored: true,
+				Action:   shared.ActivityActionUpdated,
+			}, maxSamples)
+		}
+	}
+	if res.Group.TotalCount > 0 {
+		res.Group.Summary = fmt.Sprintf("%d %s item%s added or updated", res.Group.TotalCount, def.ActivityLabel, pluralS(res.Group.TotalCount))
+	}
+	return res
+}
+
+func userDefinedItemTimes(schema UserDefinedKindSchema, item UserDefinedItem) []string {
+	var out []string
+	for name, f := range schema.Fields {
+		if strings.EqualFold(f.Type, "date") {
+			if v, ok := item.Fields[name]; ok && v != nil {
+				if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+	}
+	for _, key := range []string{"created_at", "updated_at", "added_at", "modified_at", "date", "timestamp", "completed_at", "finished_at", "read_at"} {
+		if v, ok := item.Fields[key]; ok && v != nil {
+			if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	for _, src := range item.Sources {
+		for _, key := range []string{"created_at", "updated_at", "modified_at"} {
+			if ts := ExtraString(src.Extra, key); ts != "" {
+				out = append(out, ts)
+			}
+		}
+		if src.Copy != nil {
+			if src.Copy.AsOf != "" {
+				out = append(out, src.Copy.AsOf)
+			}
+			if src.Copy.CheckedAt != "" {
+				out = append(out, src.Copy.CheckedAt)
+			}
+		}
 	}
 	return out
 }

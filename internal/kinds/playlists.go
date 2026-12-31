@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/shared"
 )
@@ -872,4 +873,55 @@ func orderLabels(tracks []Track) string {
 		return strings.Join(names[:cap], " | ") + fmt.Sprintf(" | … +%d more", len(names)-cap)
 	}
 	return strings.Join(names, " | ")
+}
+
+// RecentActivity inspects playlists modified or synced inside [since, until].
+func (k *playlistsKind) RecentActivity(ctx context.Context, since, until time.Time, opts ActivityFetchOptions) ActivityFetchResult {
+	res := ActivityFetchResult{Group: activityBaseGroup(k.def)}
+	batches, okCount, failed := collectOwnerProviders[Playlist, PlaylistProvider](
+		ctx, k.h, k.provides,
+		func(p PlaylistProvider) func(context.Context) ([]Playlist, bool, error) {
+			return p.ListUserPlaylists
+		}, opts,
+	)
+	res.SourcesOK = okCount
+	res.SourcesFailed = failed
+	maxSamples := opts.MaxSamples
+	for _, b := range batches {
+		for _, pl := range b.items {
+			ts, rawTS, ok := inActivityWindowAny([]string{playlistActivityTime(pl)}, since, until)
+			if !ok {
+				continue
+			}
+			_ = ts
+			res.Group.AuthoredCount++
+			res.Group.TotalCount++
+			res.Group.Sources = appendActivitySource(res.Group.Sources, b.serviceName)
+			res.Group.Items = appendActivitySample(res.Group.Items, shared.DailyActivityItem{
+				Label:    cleanActivityLabel(pl.Name, "Playlist"),
+				Source:   b.serviceName,
+				At:       rawTS,
+				Authored: true,
+				Action:   shared.ActivityActionUpdated,
+			}, maxSamples)
+		}
+	}
+	if res.Group.TotalCount > 0 {
+		res.Group.Summary = fmt.Sprintf("%d playlist%s updated", res.Group.TotalCount, pluralS(res.Group.TotalCount))
+	}
+	return res
+}
+
+func playlistActivityTime(p Playlist) string {
+	for _, s := range p.Sources {
+		if s.Copy != nil {
+			if s.Copy.AsOf != "" {
+				return s.Copy.AsOf
+			}
+			if s.Copy.CheckedAt != "" {
+				return s.Copy.CheckedAt
+			}
+		}
+	}
+	return ExtraString(p.Extra, "modified_at")
 }

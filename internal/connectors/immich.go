@@ -323,6 +323,9 @@ func (c *ImmichConnector) NeutralPhoto(a immichAsset) kinds.Photo {
 		src.Extra["content_hash_algo"] = "sha1"
 		src.Extra["checksum"] = hash
 	}
+	if a.CreatedAt != "" {
+		src.Extra["created_at"] = strings.TrimSpace(a.CreatedAt)
+	}
 	if a.UpdatedAt != "" {
 		etag := strings.TrimSpace(a.UpdatedAt)
 		src.Extra["etag"] = etag
@@ -498,6 +501,7 @@ type immichAsset struct {
 	Type             string `json:"type"`
 	OriginalFileName string `json:"originalFileName"`
 	FileCreatedAt    string `json:"fileCreatedAt"`
+	CreatedAt        string `json:"createdAt"`
 	UpdatedAt        string `json:"updatedAt"`
 	Checksum         string `json:"checksum"`
 	Width            int    `json:"width"`

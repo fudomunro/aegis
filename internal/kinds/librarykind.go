@@ -65,6 +65,14 @@ type LibraryKind struct {
 	// dataset in operator coverage check-ins (issue #453). Owned beside the
 	// kind so core never switches on kind IDs.
 	DiscoveryAliases []string
+	// ActivityClass classifies how changes in this kind are prioritized in
+	// daily activity summaries (shared.ActivityClassCreation,
+	// shared.ActivityClassCorrespondence, or shared.ActivityClassPassive).
+	// Owned beside the kind so core and admin never switch on kind IDs.
+	ActivityClass string
+	// ActivityLabel is a concise human phrase used in daily activity summaries
+	// (e.g. "photos", "documents", "locations visited").
+	ActivityLabel string
 	// EmptyMsg / DenyMsg / FailMsg are API error strings.
 	EmptyMsg string
 	DenyMsg  string

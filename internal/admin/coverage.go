@@ -508,6 +508,13 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 			TicketNumber:  st.TicketNumber,
 			TicketURL:     st.TicketURL,
 		}
+		summaryText := shared.ScrubCoverageText(st.Summary)
+		if summaryText == "" && st.AccessMethod != "" {
+			summaryText = shared.CoverageAccessMethodLabel(st.AccessMethod)
+			if hint := shared.ScrubCoverageText(st.LocationHint); hint != "" {
+				summaryText += " (" + hint + ")"
+			}
+		}
 		gaps = append(gaps, shared.CoverageGap{
 			ID:           id,
 			Signature:    sig,
@@ -515,13 +522,15 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 			Priority:     shared.CoveragePriorityP1,
 			Source:       shared.CoverageSourceUserCheckIn,
 			Title:        wi.Title,
-			Summary:      shared.ScrubCoverageText(st.Summary),
+			Summary:      summaryText,
 			Service:      st.Service,
 			ServiceName:  wi.ServiceName,
 			Kind:         st.Kind,
 			KindLabel:    wi.KindLabel,
 			Field:        st.Field,
 			Status:       shared.CoverageStatusOpen,
+			AccessMethod: st.AccessMethod,
+			LocationHint: shared.ScrubCoverageText(st.LocationHint),
 			WorkItem:     &wi,
 			DetectedAt:   st.UpdatedAt,
 			TicketNumber: st.TicketNumber,
@@ -642,6 +651,9 @@ func (h *Handlers) buildCoverageAssessment(now time.Time) shared.CoverageAssessm
 		Kinds:         kindList,
 		Services:      serviceSummaries,
 		Gaps:          gaps,
+		Domains:       defaultCoverageDomainOptions(),
+		AccessMethods: shared.CoverageAccessMethodOptions(),
+		Activity:      h.cachedOrLocalDailyActivity(now),
 	}
 }
 
@@ -650,7 +662,7 @@ func coverageNeedsCheckIn(now time.Time, last *time.Time, sum shared.CoverageSum
 		return true
 	}
 	if now.Sub(*last) >= coverageCheckInStaleAfter {
-		return sum.KindsUnconfirmed > 0 || sum.OperatorActionableGaps > 0 || sum.CodeWorkGaps > 0
+		return sum.KindsUnconfirmed > 0 || sum.OperatorActionableGaps > 0 || sum.SupportGaps > 0
 	}
 	return false
 }

@@ -325,6 +325,85 @@ func (s *TimelineStore) List(f kinds.PlaceVisitFilters, limit int) ([]kinds.Plac
 	return out, rows.Err()
 }
 
+// RecentActivity returns stored visits/trips overlapping [since, until].
+func (s *TimelineStore) RecentActivity(since, until time.Time) []RecentActivityResult {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	lo := since.UTC().Format(time.RFC3339)
+	rows, err := s.db.Query(`SELECT raw_json FROM timeline_visits WHERE start_at >= ? ORDER BY start_at DESC LIMIT 200`, lo)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	res := RecentActivityResult{
+		Kind:          "places",
+		KindLabel:     "locations visited",
+		ActivityClass: shared.ActivityClassPassive,
+		Source:        "Timeline",
+	}
+	trips := 0
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			continue
+		}
+		var v kinds.PlaceVisit
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			continue
+		}
+		ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(v.StartAt))
+		if err != nil {
+			ts, err = time.Parse(time.RFC3339, strings.TrimSpace(v.StartAt))
+		}
+		if err != nil {
+			continue
+		}
+		ts = ts.UTC()
+		if ts.Before(since) || ts.After(until) {
+			continue
+		}
+		res.ReceivedCount++
+		res.TotalCount++
+		if v.Kind == kinds.PlaceKindTrip {
+			trips++
+		}
+		if len(res.Items) < shared.MaxDailyActivityItemsPerGroup {
+			lbl := strings.TrimSpace(v.Place.Name)
+			if lbl == "" {
+				parts := make([]string, 0, 2)
+				if loc := strings.TrimSpace(v.Place.Locality); loc != "" {
+					parts = append(parts, loc)
+				}
+				if c := strings.TrimSpace(v.Place.Country); c != "" && (len(parts) == 0 || !strings.EqualFold(parts[0], c)) {
+					parts = append(parts, c)
+				}
+				lbl = strings.Join(parts, ", ")
+			}
+			if lbl == "" {
+				lbl = "Location visit"
+			}
+			res.Items = append(res.Items, shared.DailyActivityItem{
+				Label:  shared.ScrubCoverageText(lbl),
+				Source: "Timeline",
+				At:     strings.TrimSpace(v.StartAt),
+				Action: shared.ActivityActionVisited,
+			})
+		}
+	}
+	if res.TotalCount == 0 {
+		return nil
+	}
+	if trips == res.TotalCount && trips > 0 {
+		res.Summary = fmt.Sprintf("%d trip%s recorded", trips, pluralSuffix(trips))
+	} else {
+		res.Summary = fmt.Sprintf("%d location%s visited", res.TotalCount, pluralSuffix(res.TotalCount))
+	}
+	return []RecentActivityResult{res}
+}
+
 func (s *TimelineStore) Count() (int, error) {
 	if s == nil || s.db == nil {
 		return 0, fmt.Errorf("timeline store disabled")

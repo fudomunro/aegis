@@ -3,10 +3,12 @@ package kinds
 import (
 	"context"
 	"errors"
+	"fmt"
 	"mime"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/fudomunro/aegis/internal/shared"
 )
@@ -463,4 +465,142 @@ func forEachDocumentSource(item *Document, f func(SourceMut)) {
 			SetCopy:       func(info *CopyInfo) { src.Copy = info },
 		})
 	}
+}
+
+// RecentActivity inspects documents created or modified inside [since, until]
+// across live document providers and archived mail attachments.
+func (k *documentsKind) RecentActivity(ctx context.Context, since, until time.Time, opts ActivityFetchOptions) ActivityFetchResult {
+	res := ActivityFetchResult{Group: activityBaseGroup(k.def)}
+	batches, okCount, failed := collectOwnerProviders[Document, DocumentProvider](
+		ctx, k.h, k.provides,
+		func(p DocumentProvider) func(context.Context) ([]Document, bool, error) {
+			return p.ListUserDocuments
+		}, opts,
+	)
+	res.SourcesOK = okCount
+	res.SourcesFailed = failed
+
+	type docEntry struct {
+		doc        Document
+		sourceName string
+	}
+	var entries []docEntry
+	seen := map[string]bool{}
+	addDocs := func(docs []Document, sourceName string) {
+		for _, d := range docs {
+			key := DocumentIdentityKey(d)
+			if key == "" {
+				key = strings.TrimSpace(d.Title) + "|" + strings.TrimSpace(d.CreatedAt)
+			}
+			if key != "" && seen[key] {
+				continue
+			}
+			if key != "" {
+				seen[key] = true
+			}
+			entries = append(entries, docEntry{doc: d, sourceName: sourceName})
+		}
+	}
+
+	for _, b := range batches {
+		addDocs(b.items, b.serviceName)
+	}
+
+	if k.mail != nil && k.mail.Available() {
+		mailArch := k.mail
+		mailCtx, cancel := context.WithTimeout(ctx, activityPerSourceTimeout)
+		docs, _, err := func() (docs []Document, truncated bool, err error) {
+			defer func() {
+				if rec := recover(); rec != nil {
+					err = errors.New("mail attachments panic")
+				}
+			}()
+			return mailArch.ListAttachments(mailCtx, MailAttachmentQuery{
+				After:  since.UTC().Format("2006-01-02"),
+				Before: until.UTC().Format("2006-01-02"),
+				Cap:    100,
+			})
+		}()
+		cancel()
+		if err == nil {
+			res.SourcesOK++
+			addDocs(docs, "Mail archive")
+		} else {
+			res.SourcesFailed = append(res.SourcesFailed, ActivitySourceFailure{
+				ServiceID:   MailArchiveSourceID,
+				ServiceName: "Mail archive",
+				Status:      "error",
+			})
+		}
+	}
+
+	maxSamples := opts.MaxSamples
+	var createdCount, updatedCount int
+	for _, ent := range entries {
+		action := shared.ActivityActionUpdated
+		var rawTS string
+		if _, ts, ok := inActivityWindowAny(documentCreatedTimes(ent.doc), since, until); ok {
+			action = shared.ActivityActionCreated
+			rawTS = ts
+			createdCount++
+		} else if _, ts, ok := inActivityWindowAny(documentModifiedTimes(ent.doc), since, until); ok {
+			action = shared.ActivityActionUpdated
+			rawTS = ts
+			updatedCount++
+		} else {
+			continue
+		}
+		res.Group.AuthoredCount++
+		res.Group.TotalCount++
+		res.Group.Sources = appendActivitySource(res.Group.Sources, ent.sourceName)
+		res.Group.Items = appendActivitySample(res.Group.Items, shared.DailyActivityItem{
+			Label:    cleanActivityLabel(ent.doc.Title, "Document"),
+			Source:   ent.sourceName,
+			At:       rawTS,
+			Authored: true,
+			Action:   action,
+		}, maxSamples)
+	}
+	if res.Group.TotalCount > 0 {
+		if updatedCount > 0 && createdCount > 0 {
+			res.Group.Summary = fmt.Sprintf("%d document%s added or updated", res.Group.TotalCount, pluralS(res.Group.TotalCount))
+		} else if updatedCount > 0 {
+			res.Group.Summary = fmt.Sprintf("%d document%s updated", updatedCount, pluralS(updatedCount))
+		} else {
+			res.Group.Summary = fmt.Sprintf("%d document%s added", createdCount, pluralS(createdCount))
+		}
+	}
+	return res
+}
+
+func documentCreatedTimes(d Document) []string {
+	var out []string
+	if strings.TrimSpace(d.CreatedAt) != "" {
+		out = append(out, d.CreatedAt)
+	}
+	if ts := ExtraString(d.Extra, "created_at"); ts != "" {
+		out = append(out, ts)
+	}
+	return out
+}
+
+func documentModifiedTimes(d Document) []string {
+	var out []string
+	if strings.TrimSpace(d.ModifiedAt) != "" {
+		out = append(out, d.ModifiedAt)
+	}
+	if ts := ExtraString(d.Extra, "updated_at"); ts != "" {
+		out = append(out, ts)
+	}
+	for _, s := range d.Sources {
+		if s.Copy != nil {
+			if s.Copy.AsOf != "" {
+				out = append(out, s.Copy.AsOf)
+			}
+			if s.Copy.CheckedAt != "" {
+				out = append(out, s.Copy.CheckedAt)
+			}
+		}
+	}
+	return out
 }

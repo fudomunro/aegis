@@ -461,6 +461,99 @@ LIMIT ?`, limit)
 	return out, rows.Err()
 }
 
+// RecentActivity returns stored Signal messages inside [since, until].
+func (s *SignalStore) RecentActivity(since, until time.Time) []RecentActivityResult {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	lo := since.UTC().Format(time.RFC3339)
+	hi := until.UTC().Format(time.RFC3339)
+	rows, err := s.db.Query(`
+SELECT raw_json FROM signal_messages
+WHERE sent_at >= ? AND sent_at <= ?
+ORDER BY sent_at DESC, source_id ASC
+LIMIT 200`, lo, hi)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	res := RecentActivityResult{
+		Kind:          "messages",
+		KindLabel:     "messages",
+		ActivityClass: shared.ActivityClassCorrespondence,
+		Source:        "Signal",
+	}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			continue
+		}
+		var m kinds.Message
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			continue
+		}
+		ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(m.SentAt))
+		if err != nil {
+			ts, err = time.Parse(time.RFC3339, strings.TrimSpace(m.SentAt))
+		}
+		if err != nil {
+			continue
+		}
+		ts = ts.UTC()
+		if ts.Before(since) || ts.After(until) {
+			continue
+		}
+		res.TotalCount++
+		outbound := strings.EqualFold(strings.TrimSpace(m.Direction), "outbound")
+		if outbound {
+			res.AuthoredCount++
+		} else {
+			res.ReceivedCount++
+		}
+		if len(res.Items) < shared.MaxDailyActivityItemsPerGroup {
+			lbl := strings.TrimSpace(m.Subject)
+			if lbl == "" && m.Snippet != "" {
+				lbl = strings.TrimSpace(m.Snippet)
+			}
+			if lbl == "" {
+				lbl = "Signal message"
+			}
+			act := shared.ActivityActionReceived
+			if outbound {
+				act = shared.ActivityActionSent
+			}
+			res.Items = append(res.Items, shared.DailyActivityItem{
+				Label:    shared.ScrubCoverageText(lbl),
+				Source:   "Signal",
+				At:       strings.TrimSpace(m.SentAt),
+				Authored: outbound,
+				Action:   act,
+			})
+		}
+	}
+	if res.TotalCount == 0 {
+		return nil
+	}
+	switch {
+	case res.AuthoredCount > 0 && res.ReceivedCount > 0:
+		res.Summary = fmt.Sprintf("%d sent, %d received", res.AuthoredCount, res.ReceivedCount)
+	case res.AuthoredCount > 0:
+		res.Summary = fmt.Sprintf("%d message%s sent", res.AuthoredCount, pluralSuffix(res.AuthoredCount))
+	default:
+		res.Summary = fmt.Sprintf("%d message%s received", res.ReceivedCount, pluralSuffix(res.ReceivedCount))
+	}
+	return []RecentActivityResult{res}
+}
+
+func pluralSuffix(n int) string {
+	if n == 1 {
+		return ""
+	}
+	return "s"
+}
+
 // Counts returns stored contact and message totals.
 func (s *SignalStore) Counts() (contacts, messages int, err error) {
 	if s == nil || s.db == nil {

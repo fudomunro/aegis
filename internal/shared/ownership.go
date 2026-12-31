@@ -94,4 +94,7 @@ type OwnershipStatus struct {
 	// SourceIssues lists concise live capture problems on configured sources
 	// feeding this kind (expired token, missing OAuth scopes, empty store).
 	SourceIssues []string `json:"source_issues,omitempty"`
+	// ActivityClass is the kind-declared priority class for daily activity
+	// summaries ("active_creation", "correspondence", or "passive").
+	ActivityClass string `json:"activity_class,omitempty"`
 }

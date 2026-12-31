@@ -30,6 +30,8 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"playlist", "play list", "music library", "my library", "saved playlists",
 		},
 		DiscoveryAliases: []string{"playlist", "playlists", "music playlists"},
+		ActivityClass:    shared.ActivityClassCreation,
+		ActivityLabel:    "playlists",
 		SyncIdentity: SyncIdentity{
 			Primary:  "user-confirmed playlist link",
 			Fallback: "duration-guarded name (items)",
@@ -64,6 +66,8 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"my likes", "my favorites", "my favourites",
 		},
 		DiscoveryAliases: []string{"track", "tracks", "liked songs", "saved songs", "songs"},
+		ActivityClass:    shared.ActivityClassPassive,
+		ActivityLabel:    "tracks played or saved",
 		SyncParticipant: true,
 		SyncIdentity: SyncIdentity{
 			Primary:  "ISRC / recording MBID",
@@ -94,6 +98,8 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"my albums", "album library",
 		},
 		DiscoveryAliases: []string{"album", "albums", "saved albums", "photo albums"},
+		ActivityClass:    shared.ActivityClassPassive,
+		ActivityLabel:    "albums saved",
 		SyncParticipant: true,
 		SyncIdentity: SyncIdentity{
 			Primary:  "UPC / MBID",
@@ -125,6 +131,8 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"top artists", "artists i like",
 		},
 		DiscoveryAliases: []string{"artist", "artists", "followed artists"},
+		ActivityClass:    shared.ActivityClassPassive,
+		ActivityLabel:    "artists followed",
 		SyncParticipant: true,
 		SyncIdentity: SyncIdentity{
 			Primary:  "MBID",
@@ -154,6 +162,8 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"who is in my contacts", "people i know",
 		},
 		DiscoveryAliases: []string{"contact", "contacts", "address book", "phonebook"},
+		ActivityClass:    shared.ActivityClassCreation,
+		ActivityLabel:    "contacts",
 		SyncIdentity: SyncIdentity{
 			Primary:  "vCard UID / email",
 			Fallback: "phone → handle → name",
@@ -189,6 +199,8 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"photo collection", "photos in my", "pictures in my",
 		},
 		DiscoveryAliases: []string{"photo", "photos", "picture", "pictures", "camera roll", "images", "photo library"},
+		ActivityClass:    shared.ActivityClassCreation,
+		ActivityLabel:    "photos added",
 		SyncParticipant: true,
 		SyncIdentity: SyncIdentity{
 			Primary:  "content hash",
@@ -222,6 +234,8 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"google calendar", "what's on my calendar", "whats on my calendar",
 		},
 		DiscoveryAliases: []string{"calendar", "calendars", "events", "meetings", "appointments", "schedule", "agenda"},
+		ActivityClass:    shared.ActivityClassCreation,
+		ActivityLabel:    "calendar events",
 		SyncIdentity: SyncIdentity{
 			Primary:  "iCal UID",
 			Fallback: "title + start",
@@ -256,6 +270,8 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"google mail", "gmail inbox", "correspondence",
 		},
 		DiscoveryAliases: []string{"email", "emails", "mail", "inbox", "messages", "chats", "chat", "sms", "text messages", "dms", "direct messages", "correspondence", "drafts"},
+		ActivityClass:    shared.ActivityClassCorrespondence,
+		ActivityLabel:    "messages",
 		SyncParticipant: false,
 		SyncIdentity: SyncIdentity{
 			Primary:  "RFC Message-ID",
@@ -295,6 +311,8 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"ynab", "quicken", "mint",
 		},
 		DiscoveryAliases: []string{"transaction", "transactions", "spending", "bank", "banking", "budget", "budgets", "expenses", "finances"},
+		ActivityClass:    shared.ActivityClassPassive,
+		ActivityLabel:    "transactions",
 		SyncParticipant: false,
 		SyncIdentity: SyncIdentity{
 			Primary:  "provider id",
@@ -334,6 +352,8 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"which beach was that", "where was that photo taken",
 		},
 		DiscoveryAliases: []string{"location", "locations", "places", "timeline", "visits", "trips", "travel", "gps", "location history"},
+		ActivityClass:    shared.ActivityClassPassive,
+		ActivityLabel:    "locations visited",
 		SyncParticipant: false,
 		SyncIdentity: SyncIdentity{
 			Primary:  "provider id",
@@ -371,6 +391,8 @@ var BuiltinLibraryKinds = []LibraryKind{
 			"paperless",
 		},
 		DiscoveryAliases: []string{"document", "documents", "paperwork", "receipts", "leases", "warranties", "pdfs"},
+		ActivityClass:    shared.ActivityClassCreation,
+		ActivityLabel:    "documents added",
 		SyncParticipant: false,
 		SyncIdentity: SyncIdentity{
 			Primary:  "content checksum",

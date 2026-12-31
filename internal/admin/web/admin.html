@@ -650,12 +650,12 @@
   }
   .map-legend i.coverage-confirmed { background: var(--green); }
   .map-legend i.coverage-missing { background: var(--orange); }
-  /* Data coverage strip, inline check-in drawer, and Library gap cues */
+  /* Data coverage strip, modal check-in wizard, and Library gap cues */
   .home-coverage-strip {
     display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.55rem;
     margin: 0 0 0.75rem; padding: 0.5rem 0.75rem;
     background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
-    font-size: 0.78rem;
+    font-size: 0.8rem;
   }
   .home-coverage-strip.needs-attention { border-color: rgba(210,153,34,0.45); }
   .home-coverage-strip.is-complete { border-color: rgba(63,185,80,0.4); }
@@ -676,128 +676,250 @@
     flex: 0 0 auto; margin-left: auto;
   }
   .home-coverage-strip .coverage-strip-actions .btn {
-    padding: 0.3rem 0.52rem; font-size: 0.76rem; white-space: nowrap;
-  }
-  .home-coverage-strip .coverage-reminder-badge {
-    padding: 0.05rem 0.38rem; font-size: 0.69rem;
+    padding: 0.34rem 0.62rem; font-size: 0.78rem; white-space: nowrap;
   }
   .coverage-reminder-badge {
-    display: inline-flex; align-items: center; margin-left: 0.3rem;
+    display: inline-flex; align-items: center; margin-left: 0.35rem;
     padding: 0.06rem 0.48rem; border-radius: 999px;
     background: rgba(13,17,23,0.22); color: #0d1117;
     font-size: 0.72rem; font-weight: 700; line-height: 1.25;
   }
-  .coverage-drawer {
-    margin: 0 0 0.85rem; padding: 1rem 1.15rem;
-    background: var(--surface); border: 1px solid rgba(88,166,255,0.45); border-radius: 8px;
-    display: flex; flex-direction: column; gap: 0.9rem;
+  /* Coverage check-in modal wizard: fixed header, fixed step bar, scrollable body, fixed footer */
+  .coverage-backdrop {
+    position: fixed; inset: 0; background: rgba(1, 4, 9, 0.78); z-index: 95;
+    display: flex; align-items: center; justify-content: center; padding: 1rem;
   }
-  .coverage-drawer[hidden] { display: none; }
-  .coverage-drawer-header {
+  .coverage-backdrop[hidden] { display: none; }
+  .coverage-modal {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    width: min(740px, 100%); max-height: min(88vh, 780px);
+    display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  }
+  .coverage-modal-header {
     display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem;
+    padding: 0.9rem 1.15rem; border-bottom: 1px solid var(--border);
+    flex-shrink: 0; background: var(--surface);
   }
-  .coverage-drawer-header h3 { font-size: 1.05rem; margin: 0; }
-  .coverage-prompt-grid {
-    display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  .coverage-modal-header h2 { font-size: 1.06rem; margin: 0; }
+  .coverage-modal-header .grow { flex: 1 1 auto; }
+  .coverage-step-rail {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem;
+    padding: 0.6rem 1.15rem; border-bottom: 1px solid var(--border);
+    flex-shrink: 0; background: var(--surface);
   }
-  .coverage-affirm-box, .coverage-missing-box {
-    padding: 0.85rem 0.95rem; border-radius: 8px;
+  .coverage-step-pill {
+    background: var(--surface2); border: 1px solid var(--border); color: var(--dim);
+    border-radius: 999px; padding: 0.26rem 0.68rem;
+    font: inherit; font-size: 0.78rem; font-weight: 600; cursor: pointer;
+  }
+  .coverage-step-pill:hover { color: var(--text); border-color: var(--accent); }
+  .coverage-step-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .coverage-step-pill[aria-current="step"] {
+    border-color: var(--accent); color: var(--text); background: rgba(88,166,255,0.15);
+  }
+  .coverage-step-pill[data-done="true"] {
+    color: var(--green); border-color: rgba(63,185,80,0.38);
+  }
+  .coverage-modal-body {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto;
+    padding: 1rem 1.15rem 1.2rem; display: flex; flex-direction: column; gap: 0.95rem;
+  }
+  .coverage-modal-footer {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 0.45rem;
+    padding: 0.75rem 1rem; border-top: 1px solid var(--border);
+    flex-shrink: 0; background: var(--surface);
+  }
+  .coverage-modal-footer .grow { flex: 1 1 auto; min-width: 0; }
+  .coverage-modal-footer .btn { padding: 0.44rem 0.75rem; font-size: 0.82rem; white-space: nowrap; }
+  .coverage-footer-note { font-size: 0.76rem; color: var(--dim); margin-right: auto; white-space: nowrap; }
+  .coverage-intro { color: var(--dim); font-size: 0.88rem; line-height: 1.5; margin: 0; }
+  .coverage-summary-chips {
+    display: flex; flex-wrap: wrap; gap: 0.45rem;
+  }
+  .coverage-chip {
+    display: inline-flex; align-items: center; gap: 0.3rem;
+    padding: 0.28rem 0.68rem; border-radius: 999px;
     background: var(--surface2); border: 1px solid var(--border);
-    display: flex; flex-direction: column; gap: 0.5rem;
+    font-size: 0.8rem; color: var(--text);
   }
-  .coverage-affirm-box h4, .coverage-missing-box h4 {
-    font-size: 0.92rem; color: var(--text); margin: 0;
+  .coverage-chip.ok { border-color: rgba(63,185,80,0.42); color: var(--green); background: rgba(63,185,80,0.1); }
+  .coverage-chip.warn { border-color: rgba(210,153,34,0.45); color: var(--orange); background: rgba(210,153,34,0.1); }
+  .coverage-section-title {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.4rem;
+    font-size: 0.92rem; font-weight: 650; color: var(--text); margin: 0 0 0.45rem;
   }
-  .coverage-textarea {
-    width: 100%; min-height: 68px; resize: vertical;
+  .coverage-card {
+    padding: 0.75rem 0.9rem; border-radius: 8px;
+    background: var(--surface2); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 0.45rem;
+  }
+  .coverage-card.ok { border-color: rgba(63,185,80,0.42); background: rgba(63,185,80,0.08); }
+  .coverage-card.info { border-color: rgba(88,166,255,0.38); background: rgba(88,166,255,0.08); }
+  .coverage-card.warn { border-color: rgba(210,153,34,0.42); background: rgba(210,153,34,0.08); }
+  .coverage-daily-card {
+    padding: 0.9rem 1rem; border-radius: 8px;
+    background: var(--surface2); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 0.7rem;
+  }
+  .coverage-daily-head {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.6rem;
+  }
+  .coverage-daily-head h3 { font-size: 0.96rem; font-weight: 650; margin: 0; color: var(--text); }
+  .coverage-daily-controls {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 0.4rem;
+  }
+  .coverage-daily-controls select {
     background: var(--bg); border: 1px solid var(--border); color: var(--text);
-    border-radius: 6px; padding: 0.5rem 0.65rem; font: inherit; font-size: 0.86rem; line-height: 1.4;
+    border-radius: 6px; padding: 0.24rem 0.48rem; font: inherit; font-size: 0.78rem;
   }
-  .coverage-textarea:focus-visible {
-    outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent);
+  .coverage-daily-controls .btn { padding: 0.26rem 0.58rem; font-size: 0.78rem; }
+  .coverage-daily-headline {
+    font-size: 0.92rem; line-height: 1.45; color: var(--text); margin: 0;
   }
+  .coverage-daily-sub {
+    font-size: 0.78rem; color: var(--dim); margin: 0;
+  }
+  .coverage-activity-list {
+    display: flex; flex-direction: column; gap: 0.4rem;
+  }
+  .coverage-activity-item {
+    padding: 0.5rem 0.7rem; border-radius: 6px;
+    background: var(--surface); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 0.25rem;
+  }
+  .coverage-activity-item.is-creation {
+    border-color: rgba(88,166,255,0.3);
+  }
+  .coverage-activity-row {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.35rem 0.55rem;
+    font-size: 0.86rem;
+  }
+  .coverage-activity-row strong { color: var(--text); font-weight: 600; }
+  .coverage-activity-items-list {
+    margin: 0.3rem 0 0; padding-left: 1.15rem;
+    display: flex; flex-direction: column; gap: 0.2rem;
+    font-size: 0.8rem; color: var(--dim);
+  }
+  .coverage-activity-items-list strong { color: var(--text); font-weight: 500; }
+  .coverage-activity-expand summary {
+    cursor: pointer; font-size: 0.78rem; color: var(--accent); user-select: none;
+  }
+  .coverage-passive-details {
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 0.45rem 0.7rem; background: rgba(13,17,23,0.28);
+  }
+  .coverage-passive-details > summary {
+    cursor: pointer; font-size: 0.82rem; color: var(--dim); user-select: none;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem;
+  }
+  .coverage-passive-details > summary strong { color: var(--text); font-weight: 600; }
+  .coverage-passive-list {
+    margin-top: 0.5rem; display: flex; flex-direction: column; gap: 0.35rem;
+  }
+  .coverage-passive-row {
+    padding: 0.4rem 0.6rem; border-radius: 5px;
+    background: var(--surface); border: 1px solid var(--border);
+    font-size: 0.82rem; color: var(--dim);
+  }
+  .coverage-gaps-box {
+    padding: 0.6rem 0.75rem; border-radius: 6px;
+    background: rgba(210,153,34,0.08); border: 1px solid rgba(210,153,34,0.34);
+    display: flex; flex-direction: column; gap: 0.4rem;
+  }
+  .coverage-gaps-head {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.35rem;
+    font-size: 0.82rem; font-weight: 650; color: var(--orange);
+  }
+  .coverage-gaps-list {
+    display: flex; flex-direction: column; gap: 0.32rem;
+  }
+  .coverage-gap-mini {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.55rem;
+    font-size: 0.82rem;
+  }
+  .coverage-gap-mini-main { flex: 1 1 200px; min-width: 0; color: var(--text); }
+  .coverage-gap-mini-detail { font-size: 0.76rem; color: var(--dim); }
+  .coverage-gap-mini .btn { padding: 0.22rem 0.54rem; font-size: 0.76rem; }
+  .coverage-daily-question {
+    padding: 0.75rem 0.9rem; border-radius: 8px;
+    background: rgba(88,166,255,0.08); border: 1px solid rgba(88,166,255,0.34);
+    display: flex; flex-direction: column; gap: 0.2rem;
+  }
+  .coverage-daily-question strong { font-size: 0.94rem; color: var(--text); }
+  .coverage-library-details {
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 0.6rem 0.85rem; background: var(--surface2);
+    display: flex; flex-direction: column; gap: 0.65rem;
+  }
+  .coverage-library-details > summary {
+    cursor: pointer; font-size: 0.86rem; font-weight: 600; color: var(--text);
+    user-select: none; display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.55rem;
+  }
+  .coverage-library-details > summary .meta { font-weight: 400; font-size: 0.8rem; }
   .coverage-focus-banner {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.75rem;
-    padding: 0.6rem 0.85rem; border-radius: 6px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.7rem;
+    padding: 0.55rem 0.8rem; border-radius: 6px;
     background: rgba(88,166,255,0.1); border: 1px solid rgba(88,166,255,0.38);
-    font-size: 0.86rem; color: var(--text);
+    font-size: 0.85rem; color: var(--text);
   }
   .coverage-feedback {
-    padding: 0.55rem 0.8rem; border-radius: 6px; font-size: 0.85rem; line-height: 1.45;
+    padding: 0.55rem 0.8rem; border-radius: 6px; font-size: 0.84rem; line-height: 1.45;
     background: rgba(88,166,255,0.1); border: 1px solid rgba(88,166,255,0.38); color: var(--text);
-    display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.7rem;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.65rem;
   }
   .coverage-feedback.ok { background: rgba(63,185,80,0.12); border-color: rgba(63,185,80,0.42); }
   .coverage-feedback.err { background: rgba(248,81,73,0.12); border-color: rgba(248,81,73,0.45); color: #ffb1ad; }
-  .coverage-section-title {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.6rem;
-    font-size: 0.92rem; font-weight: 650; color: var(--text); margin: 0 0 0.45rem;
+  .coverage-kind-list, .coverage-action-list, .coverage-outcome-list {
+    display: flex; flex-direction: column; gap: 0.45rem;
   }
-  .coverage-results-grid {
-    display: grid; gap: 0.8rem; grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .coverage-result-group {
-    padding: 0.85rem 0.95rem; border-radius: 8px;
-    background: var(--bg); border: 1px solid var(--border);
-    display: flex; flex-direction: column; gap: 0.55rem; min-width: 0;
-  }
-  .coverage-result-group h4 {
-    font-size: 0.95rem; color: var(--text); margin: 0;
-    display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem;
-  }
-  .coverage-work-card, .coverage-gap-row {
-    padding: 0.65rem 0.8rem; border-radius: 6px;
-    background: var(--surface2); border: 1px solid var(--border);
-    display: flex; flex-direction: column; gap: 0.35rem; font-size: 0.85rem;
-  }
-  .coverage-gap-row.is-dismissed { opacity: 0.72; }
-  .coverage-work-head, .coverage-gap-head {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.5rem;
-  }
-  .coverage-work-title { font-weight: 650; color: var(--text); }
-  .coverage-work-badges { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; margin-left: auto; }
-  .coverage-work-actions {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.2rem;
-  }
-  .coverage-work-actions .btn { padding: 0.3rem 0.65rem; font-size: 0.8rem; }
-  .coverage-toggle-btn {
-    display: inline-flex; align-items: center; gap: 0.25rem;
-    padding: 0.25rem 0.6rem; border-radius: 999px;
-    border: 1px solid var(--border); background: var(--surface); color: var(--dim);
-    font: inherit; font-size: 0.78rem; font-weight: 600; cursor: pointer;
-  }
-  .coverage-toggle-btn:hover { color: var(--text); border-color: var(--accent); }
-  .coverage-toggle-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  .coverage-toggle-btn[aria-pressed="true"] {
-    background: rgba(88,166,255,0.18); border-color: var(--accent); color: var(--text);
-  }
-  .coverage-toggle-btn.dismiss-toggle[aria-pressed="true"] {
-    background: var(--surface2); border-color: var(--dim); color: var(--text);
-  }
-  .coverage-acceptance {
-    margin: 0.2rem 0 0 1.15rem; padding: 0; font-size: 0.8rem; color: var(--dim); line-height: 1.4;
-  }
-  .coverage-bundle-box {
-    margin-top: 0.45rem; padding: 0.55rem 0.75rem; border-radius: 6px;
-    background: rgba(63,185,80,0.1); border: 1px solid rgba(63,185,80,0.42);
-    font-size: 0.82rem; line-height: 1.45; color: var(--text);
-  }
-  .coverage-kind-list {
-    display: grid; gap: 0.4rem;
-  }
-  .coverage-kind-row {
+  .coverage-kind-row, .coverage-action-row, .coverage-outcome-row {
     display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.65rem;
-    padding: 0.45rem 0.65rem; border-radius: 6px;
+    padding: 0.55rem 0.8rem; border-radius: 6px;
     background: var(--surface2); border: 1px solid var(--border);
-    font-size: 0.84rem;
+    font-size: 0.85rem;
   }
-  .coverage-kind-row.is-focused { border-color: var(--accent); background: rgba(88,166,255,0.08); }
-  .coverage-kind-toggle {
-    margin-left: auto; font-size: 0.78rem; padding: 0.22rem 0.55rem;
-  }
+  .coverage-kind-row.is-focused { border-color: var(--accent); background: rgba(88,166,255,0.1); }
+  .coverage-kind-row.is-confirmed { border-color: rgba(63,185,80,0.38); }
+  .coverage-row-main { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 0.15rem; }
+  .coverage-row-title { font-weight: 600; color: var(--text); }
+  .coverage-row-sub { font-size: 0.79rem; color: var(--dim); line-height: 1.4; }
+  .coverage-row-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+  .coverage-row-actions .btn { padding: 0.3rem 0.65rem; font-size: 0.8rem; }
   .coverage-kind-toggle[aria-checked="true"] {
     background: rgba(63,185,80,0.18); border-color: rgba(63,185,80,0.5); color: var(--green);
   }
+  .coverage-missing-cards { display: flex; flex-direction: column; gap: 0.75rem; }
+  .coverage-missing-card {
+    padding: 0.85rem 0.95rem; border-radius: 8px;
+    background: var(--surface2); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 0.7rem;
+  }
+  .coverage-missing-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 0.5rem;
+  }
+  .coverage-missing-head strong { font-size: 0.88rem; color: var(--text); }
+  .coverage-missing-grid {
+    display: grid; gap: 0.65rem 0.85rem; grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  @media (max-width: 640px) {
+    .coverage-missing-grid { grid-template-columns: 1fr; }
+    .coverage-footer-note { width: 100%; margin-right: 0; }
+  }
+  .coverage-field { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
+  .coverage-field-full { grid-column: 1 / -1; }
+  .coverage-field label { font-size: 0.82rem; font-weight: 600; color: var(--text); }
+  .coverage-field select,
+  .coverage-field input[type="text"] {
+    width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text);
+    border-radius: 6px; padding: 0.46rem 0.65rem; font: inherit; font-size: 0.85rem;
+    text-overflow: ellipsis; overflow: hidden; white-space: nowrap;
+  }
+  .coverage-field select:focus-visible,
+  .coverage-field input[type="text"]:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent);
+  }
+  .coverage-field-help { font-size: 0.76rem; color: var(--dim); line-height: 1.35; }
   .library-coverage-gaps {
     display: flex; flex-direction: column; gap: 0.4rem;
     margin: 0.35rem 0; padding-top: 0.45rem; border-top: 1px solid var(--border);
@@ -915,7 +1037,9 @@
     .sync-summary-grid { grid-template-columns: 1fr; }
     .home-sync-strip .sync-strip-actions { margin-left: 0; }
     .home-coverage-strip .coverage-strip-actions { margin-left: 0; }
-    .coverage-results-grid { grid-template-columns: 1fr; }
+    .coverage-missing-grid { grid-template-columns: 1fr; }
+    .coverage-modal-footer .grow { display: none; }
+    .coverage-modal-footer { justify-content: flex-end; }
   }
 </style>
 </head>
@@ -967,7 +1091,6 @@
       <div id="home-coverage-strip" class="home-coverage-strip" aria-label="Data coverage summary">
         <span class="meta">Loading data coverage…</span>
       </div>
-      <div id="home-coverage-checkin" class="coverage-drawer" hidden aria-label="Coverage check-in"></div>
       <div class="map-wrap" id="map-svg-wrap"><div class="empty">Loading map…</div></div>
       <div class="map-legend" aria-label="Edge legend">
         <span><i class="hook"></i> Hook</span>
@@ -1126,6 +1249,7 @@
         <a href="#section-sync">Data sync</a>
         <a href="/hygiene" id="toc-hygiene" data-nav-tab="hygiene">Data hygiene</a>
         <a href="#section-copies">Copy ledger</a>
+        <a href="#section-coverage">Data coverage</a>
         <a href="#section-cache">Cache</a>
         <a href="#section-runtime">Runtime</a>
       </div>
@@ -1405,6 +1529,20 @@
       </div>
       <div id="copies-pager" class="pager" hidden></div>
 
+      <h2 class="section-heading" id="section-coverage">Data coverage</h2>
+      <div class="help-box">
+        <div class="card-header" style="margin:0 0 0.35rem">
+          <h3 style="margin:0">Coverage work &amp; maintenance</h3>
+          <div class="grow"></div>
+          <button class="btn" id="coverage-open-wizard-advanced" type="button">Open check-in</button>
+          <button class="btn btn-primary" id="coverage-capture-bundle" type="button">Capture coverage bundle</button>
+          <button class="btn" id="reload-coverage-maint" type="button">Refresh</button>
+        </div>
+        <p class="meta" style="margin:0 0 0.5rem">Review noted missing data and connector capability gaps, queue items for automated work, or capture a redacted local bundle. Personal identifiers and raw check-in notes are never included in exported bundles.</p>
+        <div id="coverage-bundle-result" class="coverage-feedback ok" style="margin-bottom:0.65rem" hidden></div>
+        <div id="coverage-maint-body"><div class="empty">Loading data coverage details…</div></div>
+      </div>
+
       <h2 class="section-heading" id="section-cache">Cache</h2>
       <div class="toolbar">
         <span class="meta" id="cache-summary"></span>
@@ -1616,6 +1754,20 @@
         <div class="grow"></div>
         <button class="btn btn-primary wizard-next" id="immich-wizard-next" type="button">Next</button>
       </div>
+    </div>
+  </div>
+
+  <div class="coverage-backdrop" id="coverage-wizard" hidden role="dialog" aria-modal="true" aria-labelledby="coverage-wizard-title">
+    <div class="coverage-modal">
+      <div class="coverage-modal-header">
+        <h2 id="coverage-wizard-title">Data coverage check-in</h2>
+        <span class="meta" id="coverage-wizard-focus-label"></span>
+        <div class="grow"></div>
+        <button class="btn" id="coverage-wizard-close" type="button">Close</button>
+      </div>
+      <div class="coverage-step-rail" id="coverage-step-rail" aria-label="Check-in steps"></div>
+      <div class="coverage-modal-body" id="coverage-wizard-body"></div>
+      <div class="coverage-modal-footer" id="coverage-wizard-footer"></div>
     </div>
   </div>
 
@@ -2617,8 +2769,8 @@
     if (reportBtn) {
       reportBtn.addEventListener("click", () => {
         const kind = reportBtn.getAttribute("data-report-missing-kind");
-        if (typeof openHomeCoverageCheckIn === "function") {
-          openHomeCoverageCheckIn({ focusKind: kind });
+        if (typeof openCoverageWizard === "function") {
+          openCoverageWizard({ focusKind: kind, step: 2 });
         }
       });
     }
@@ -4386,6 +4538,7 @@
         if (key === libraryKind) {
           $("library-meta").textContent = "";
           clearLibraryPager();
+          renderLibrarySourceOverview({});
           $("library-list").innerHTML = '<div class="empty">' +
             escapeHtml(err.message || ("No " + kind.label + " available.")) +
             "</div>";
@@ -4397,6 +4550,7 @@
         if (key === libraryKind) {
           $("library-meta").textContent = "";
           clearLibraryPager();
+          renderLibrarySourceOverview({});
           $("library-list").innerHTML = '<div class="error-box">' + escapeHtml(err.message) + "</div>";
         }
         return;
@@ -5200,6 +5354,9 @@ function selectTab(name, opts) {
       loadSync();
       loadCopies();
       loadApertureSetup();
+      if (typeof loadCoverage === "function") {
+        loadCoverage({ renderMap: false });
+      }
     }
     if (typeof loadHygieneBadge === "function") {
       loadHygieneBadge();
@@ -5307,6 +5464,12 @@ function selectTab(name, opts) {
     });
   });
   $("reload-library").addEventListener("click", () => { loadAllLibraryKinds(); loadOwnership(); loadSyncConflicts(); loadSyncTombstones(); loadHygieneBadge(); if (typeof loadCoverage === "function") loadCoverage({ renderMap: false }); });
+  const reloadCovMaintBtn = $("reload-coverage-maint");
+  if (reloadCovMaintBtn) reloadCovMaintBtn.addEventListener("click", () => { if (typeof loadCoverage === "function") loadCoverage({ renderMap: false }); });
+  const covCaptureBundleBtn = $("coverage-capture-bundle");
+  if (covCaptureBundleBtn) covCaptureBundleBtn.addEventListener("click", () => { if (typeof captureCoverageBundle === "function") captureCoverageBundle(); });
+  const covOpenWizardAdvBtn = $("coverage-open-wizard-advanced");
+  if (covOpenWizardAdvBtn) covOpenWizardAdvBtn.addEventListener("click", () => { if (typeof openCoverageWizard === "function") openCoverageWizard({}); });
   $("reload-cache").addEventListener("click", () => loadCache());
   $("reload-mail-archive").addEventListener("click", () => loadMailArchive());
   $("sync-mail-archive").addEventListener("click", () => runMailArchiveSync({ reset: false }));
@@ -8951,29 +9114,38 @@ function selectTab(name, opts) {
   });
 
   // --- Data coverage admin UI ---
-  // Renders data-coverage posture, interactive Home check-in flow, declared
-  // action controls, and SVG / Library missing-data cues strictly from
-  // /v1/admin/coverage and /v1/admin/ownership declarations. No provider
-  // names or built-in library kind branches live here.
+  // Renders the simplified data-coverage posture strip, full-screen 3-step
+  // check-in modal wizard, SVG / Library cues, and Advanced maintenance view
+  // strictly from /v1/admin/coverage and /v1/admin/ownership declarations.
+  // No provider names or built-in library kind branches live here.
 
   const coverageState = {
     assessment: null,
     loading: false,
     error: "",
-    checkInOpen: false,
+    wizardOpen: false,
+    step: 1,
     focusKind: "",
     focusService: "",
     showAllGaps: false,
-    showDismissed: false,
     gapSelections: {},
     serverGapStatuses: {},
-    draftResponse: "",
+    missingDraftItems: [],
     submitting: false,
-    checkInResult: null,
+    wizardError: "",
     actionFeedback: null,
+    checkInResult: null,
     bundleResult: null,
     bundleBusy: false,
     copiedBriefId: "",
+    prevBodyOverflow: "",
+    activityWindow: "24h",
+    activityLoading: false,
+    activityError: "",
+    passiveOpen: false,
+    libraryDetailsOpen: false,
+    gapsExpanded: false,
+    expandedActivityKinds: {},
   };
 
   function coverageHasRealTime(raw) {
@@ -9011,9 +9183,9 @@ function selectTab(name, opts) {
     const map = {
       setup_gap: "Setup",
       capture_gap: "Capture",
-      grant_gap: "Data grant",
-      connector_gap: "Code gap",
-      support_gap: "Needs support",
+      grant_gap: "Agent access",
+      connector_gap: "Service capability",
+      support_gap: "Noted missing",
     };
     return map[cat] || cat || "Gap";
   }
@@ -9021,7 +9193,7 @@ function selectTab(name, opts) {
   function coverageWorkKindLabel(wk) {
     const map = {
       "connector-kind": "Connector capability",
-      "connector-field": "Neutral model field",
+      "connector-field": "Model field",
       "new-connector": "New connector",
       "local-import": "Local import",
       "new-kind": "New library kind",
@@ -9029,24 +9201,24 @@ function selectTab(name, opts) {
     return map[wk] || wk || "";
   }
 
-  function coverageStatusBadge(status, ticketNumber, ticketUrl) {
-    const s = String(status || "open");
-    let cls = "badge-gray";
-    let label = s;
-    if (s === "wanted") { cls = "badge-blue"; label = "wanted"; }
-    else if (s === "queued") { cls = "badge-green"; label = "queued"; }
-    else if (s === "ticketed") { cls = "badge-green"; label = "ticketed"; }
-    else if (s === "dismissed") { cls = "badge-gray"; label = "dismissed"; }
-    let html = '<span class="badge ' + cls + '">' + escapeHTML(label) + "</span>";
-    if (ticketNumber && Number(ticketNumber) > 0) {
-      const numTxt = "#" + Number(ticketNumber);
-      if (typeof isSafeHttpUrl === "function" && isSafeHttpUrl(ticketUrl)) {
-        html += ' <a class="badge badge-blue" href="' + escapeHTML(ticketUrl) + '" target="_blank" rel="noopener noreferrer">' + escapeHTML(numTxt) + "</a>";
-      } else {
-        html += ' <span class="badge badge-blue">' + escapeHTML(numTxt) + "</span>";
-      }
+  function coverageAccessLabel(methodId) {
+    const methods = (coverageState.assessment && coverageState.assessment.access_methods) || [];
+    for (const m of methods) {
+      if (m && m.id === methodId) return m.label || methodId;
     }
-    return html;
+    return methodId || "";
+  }
+
+  function coverageEmptyMissingItem(defaultKind) {
+    const methods = (coverageState.assessment && coverageState.assessment.access_methods) || [];
+    const defaultAccess = methods.length ? methods[0].id : "other";
+    return {
+      data_kind: defaultKind || "",
+      data_label: "",
+      source_name: "",
+      access_method: defaultAccess,
+      location_hint: "",
+    };
   }
 
   function coverageRecountLocalSummary(ass) {
@@ -9062,9 +9234,10 @@ function selectTab(name, opts) {
     ass.summary.kinds_capturing = capturing;
     ass.summary.kinds_confirmed = confirmed;
     ass.summary.kinds_unconfirmed = Math.max(0, kinds.length - confirmed);
-    const unaddressed = (ass.summary.operator_actionable_gaps || 0) + (ass.summary.code_work_gaps || 0);
+    const actionable = Number(ass.summary.operator_actionable_gaps) || 0;
+    const support = Number(ass.summary.support_gaps) || 0;
     const stale = coverageHasRealTime(ass.last_checkin_at) && (Date.now() - new Date(ass.last_checkin_at).getTime() >= 7 * 24 * 3600 * 1000);
-    ass.needs_checkin = !coverageHasRealTime(ass.last_checkin_at) || (stale && (ass.summary.kinds_unconfirmed > 0 || unaddressed > 0));
+    ass.needs_checkin = !coverageHasRealTime(ass.last_checkin_at) || (stale && (ass.summary.kinds_unconfirmed > 0 || actionable > 0 || support > 0));
   }
 
   function coverageKindCueFor(kindId) {
@@ -9154,7 +9327,7 @@ function selectTab(name, opts) {
       pillFill: pillFill,
       pillText: pillText,
       dashed: dashed,
-      tooltip: tooltip + (activeGaps.length ? " · " + activeGaps.length + (activeGaps.length === 1 ? " gap" : " gaps") : ""),
+      tooltip: tooltip + (activeGaps.length ? " · " + activeGaps.length + (activeGaps.length === 1 ? " item" : " items") : ""),
     };
   }
 
@@ -9246,13 +9419,13 @@ function selectTab(name, opts) {
     mapWrap.querySelectorAll("[data-flow-coverage-kind]").forEach((el) => {
       el.addEventListener("click", () => {
         const kind = el.getAttribute("data-flow-coverage-kind") || "";
-        if (kind) openHomeCoverageCheckIn({ focusKind: kind });
+        if (kind) openCoverageWizard({ focusKind: kind, step: 1 });
       });
     });
     mapWrap.querySelectorAll("[data-flow-coverage-service]").forEach((el) => {
       el.addEventListener("click", () => {
         const svc = el.getAttribute("data-flow-coverage-service") || "";
-        if (svc) openHomeCoverageCheckIn({ focusService: svc });
+        if (svc) openCoverageWizard({ focusService: svc, step: 1 });
       });
     });
   }
@@ -9287,7 +9460,8 @@ function selectTab(name, opts) {
     }
     coverageRecountLocalSummary(ass);
     renderHomeCoverageStrip(ass);
-    if (coverageState.checkInOpen) renderCoverageCheckIn();
+    if (coverageState.wizardOpen) renderCoverageWizard();
+    if (activeTab === "advanced") renderCoverageMaintenance();
     if (lastFlowTopology && $("map-svg-wrap") && $("map-svg-wrap").querySelector("svg")) {
       renderFlowMap(lastFlowTopology);
     }
@@ -9303,7 +9477,8 @@ function selectTab(name, opts) {
     });
     coverageRecountLocalSummary(ass);
     renderHomeCoverageStrip(ass);
-    if (coverageState.checkInOpen) renderCoverageCheckIn();
+    if (coverageState.wizardOpen) renderCoverageWizard();
+    if (activeTab === "advanced") renderCoverageMaintenance();
     if (lastFlowTopology && $("map-svg-wrap") && $("map-svg-wrap").querySelector("svg")) {
       renderFlowMap(lastFlowTopology);
     }
@@ -9344,7 +9519,8 @@ function selectTab(name, opts) {
       syncServerGapStatuses(ass);
       syncOwnershipFromAssessment(ass);
       renderHomeCoverageStrip(ass);
-      if (coverageState.checkInOpen) renderCoverageCheckIn();
+      if (coverageState.wizardOpen) renderCoverageWizard();
+      if (activeTab === "advanced") renderCoverageMaintenance();
       if (renderMap && lastFlowTopology) {
         renderFlowMap(lastFlowTopology);
       }
@@ -9361,6 +9537,7 @@ function selectTab(name, opts) {
     coverageState.loading = false;
   }
 
+  // Simplified, user-focused Home coverage strip (no project-admin counts).
   function renderHomeCoverageStrip(ass) {
     const strip = $("home-coverage-strip");
     if (!strip) return;
@@ -9374,31 +9551,26 @@ function selectTab(name, opts) {
     const sum = ass.summary || {};
     const total = Number(sum.kinds_total) || 0;
     const capturing = Number(sum.kinds_capturing) || 0;
-    const empty = Math.max(0, total - capturing);
     const confirmed = Number(sum.kinds_confirmed) || 0;
     const unconfirmed = Number(sum.kinds_unconfirmed) || 0;
-    const setupCount = (Number(sum.setup_gaps) || 0) + (Number(sum.capture_gaps) || 0) + (Number(sum.grant_gaps) || 0);
-    const setupTitle = (Number(sum.setup_gaps) || 0) + " setup · " + (Number(sum.capture_gaps) || 0) +
-      " capture · " + (Number(sum.grant_gaps) || 0) + " data grant";
-    const codeGaps = Number(sum.code_work_gaps) || 0;
-    const codeTitle = (Number(sum.connector_gaps) || 0) + " connector · " + (Number(sum.support_gaps) || 0) + " support";
+    const setupActions = (Number(sum.setup_gaps) || 0) + (Number(sum.capture_gaps) || 0) + (Number(sum.grant_gaps) || 0);
+    const supportNoted = Number(sum.support_gaps) || 0;
     const lastDate = coverageFormatDate(ass.last_checkin_at);
-    const unaddressed = setupCount + codeGaps;
     const isOverdue = coverageHasRealTime(ass.last_checkin_at) && !!ass.needs_checkin;
-    const needsReminder = !!(ass.needs_checkin || unconfirmed > 0 || unaddressed > 0);
+    const needsReminder = !!(ass.needs_checkin || unconfirmed > 0 || setupActions > 0);
 
     let reminderText = "";
     let reminderTitle = "";
     if (needsReminder) {
       if (isOverdue) {
         reminderText = "Check-in overdue";
-        reminderTitle = "Last check-in was over 7 days ago; review unconfirmed kinds and gaps";
+        reminderTitle = "Last check-in was over 7 days ago";
       } else if (!lastDate) {
         reminderText = "Check in";
-        reminderTitle = unconfirmed + " unconfirmed · " + unaddressed + " open gap" + (unaddressed === 1 ? "" : "s");
-      } else if (unaddressed > 0) {
-        reminderText = unaddressed + (unaddressed === 1 ? " gap" : " gaps");
-        reminderTitle = unaddressed + " unaddressed gap" + (unaddressed === 1 ? "" : "s") + " · " + unconfirmed + " unconfirmed";
+        reminderTitle = "Tell Aegis if any of your data is missing";
+      } else if (setupActions > 0) {
+        reminderText = setupActions + (setupActions === 1 ? " setup item" : " setup items");
+        reminderTitle = setupActions + " item" + (setupActions === 1 ? "" : "s") + " ready to connect or import";
       } else {
         reminderText = unconfirmed + " unconfirmed";
         reminderTitle = unconfirmed + " library kind" + (unconfirmed === 1 ? "" : "s") + " awaiting confirmation";
@@ -9406,25 +9578,24 @@ function selectTab(name, opts) {
     }
 
     strip.className = "home-coverage-strip" + (needsReminder ? " needs-attention" : " is-complete");
-    const expanded = coverageState.checkInOpen ? "true" : "false";
+    const expanded = coverageState.wizardOpen ? "true" : "false";
     strip.innerHTML =
       '<div class="coverage-strip-main">' +
         '<span class="coverage-strip-label"><strong>Data coverage:</strong></span>' +
         '<span class="coverage-strip-stats">' +
           '<span><strong>' + escapeHTML(String(capturing)) + "/" + escapeHTML(String(total)) + "</strong> capturing</span>" +
-          '<span class="' + (empty > 0 ? "badge badge-gray" : "meta") + '">' + escapeHTML(String(empty)) + " empty</span>" +
           '<span class="' + (confirmed > 0 ? "badge badge-green" : "meta") + '">' + escapeHTML(String(confirmed)) + "/" + escapeHTML(String(total)) + " confirmed</span>" +
-          (setupCount > 0
-            ? '<span class="badge badge-orange" title="' + escapeHTML(setupTitle) + '">' + escapeHTML(String(setupCount)) + " setup " + (setupCount === 1 ? "action" : "actions") + "</span>"
-            : '<span class="meta" title="' + escapeHTML(setupTitle) + '">0 setup actions</span>') +
-          (codeGaps > 0
-            ? '<span class="badge badge-blue" title="' + escapeHTML(codeTitle) + '">' + escapeHTML(String(codeGaps)) + " code " + (codeGaps === 1 ? "gap" : "gaps") + "</span>"
-            : '<span class="meta" title="' + escapeHTML(codeTitle) + '">0 code gaps</span>') +
-          '<span class="meta">' + (lastDate ? "Checked in " + escapeHTML(lastDate) : "No check-in yet") + "</span>" +
+          (setupActions > 0
+            ? '<span class="badge badge-orange" title="Services and stores ready to connect or import">' + escapeHTML(String(setupActions)) + " ready to set up</span>"
+            : '<span class="meta">Setup up to date</span>') +
+          (supportNoted > 0
+            ? '<span class="meta">' + escapeHTML(String(supportNoted)) + " noted missing</span>"
+            : "") +
+          '<span class="meta">' + (lastDate ? "Checked in " + escapeHTML(lastDate) : "Not checked in yet") + "</span>" +
         "</span>" +
       "</div>" +
       '<div class="coverage-strip-actions">' +
-        '<button type="button" class="btn btn-primary" id="home-coverage-cta" data-coverage-toggle="1" aria-expanded="' + expanded + '" aria-controls="home-coverage-checkin">' +
+        '<button type="button" class="btn btn-primary" id="home-coverage-cta" data-coverage-open-wizard="1" aria-expanded="' + expanded + '" aria-controls="coverage-wizard">' +
           "Did Aegis capture all your data today?" +
           (needsReminder
             ? '<span class="coverage-reminder-badge" id="home-coverage-reminder" title="' + escapeHTML(reminderTitle) + '">' + escapeHTML(reminderText) + "</span>"
@@ -9434,75 +9605,132 @@ function selectTab(name, opts) {
 
     const cta = $("home-coverage-cta");
     if (cta) {
-      cta.addEventListener("click", () => toggleHomeCoverageCheckIn());
+      cta.addEventListener("click", () => openCoverageWizard({ step: 1 }));
     }
   }
 
-  function toggleHomeCoverageCheckIn() {
-    if (coverageState.checkInOpen) {
-      coverageState.checkInOpen = false;
-      renderHomeCoverageStrip(coverageState.assessment);
-      renderCoverageCheckIn();
-    } else {
-      openHomeCoverageCheckIn({});
+  async function refreshCoverageActivity(windowOverride, forceRefresh) {
+    const win = String(windowOverride || coverageState.activityWindow || "24h").trim() || "24h";
+    coverageState.activityWindow = win;
+    coverageState.activityLoading = true;
+    coverageState.activityError = "";
+    if (coverageState.wizardOpen && coverageState.step === 1) renderCoverageWizard();
+    try {
+      const qs = new URLSearchParams();
+      qs.set("window", win);
+      if (forceRefresh) qs.set("refresh", "1");
+      const act = await api("/v1/admin/coverage/activity?" + qs.toString());
+      coverageState.activityLoading = false;
+      if (act && coverageState.assessment) {
+        coverageState.assessment.activity = act;
+      } else if (act) {
+        coverageState.assessment = { activity: act, kinds: [], services: [], gaps: [], summary: {} };
+      }
+    } catch (err) {
+      coverageState.activityLoading = false;
+      if (err && err.status === 401) {
+        showAuthGate(true);
+        return;
+      }
+      coverageState.activityError = (err && err.message) || "Could not refresh recent activity";
+    }
+    if (coverageState.wizardOpen && coverageState.step === 1) {
+      renderCoverageWizard();
     }
   }
 
-  function openHomeCoverageCheckIn(opts) {
+  function openCoverageWizard(opts) {
     const options = opts || {};
-    coverageState.checkInOpen = true;
+    const modal = $("coverage-wizard");
+    if (!modal) return;
+    if (!coverageState.wizardOpen) {
+      coverageState.prevBodyOverflow = document.body.style.overflow || "";
+      document.body.style.overflow = "hidden";
+    }
+    coverageState.wizardOpen = true;
+    coverageState.wizardError = "";
+    coverageState.actionFeedback = null;
+    coverageState.checkInResult = null;
+    if (coverageState.assessment && coverageState.assessment.activity && coverageState.assessment.activity.window) {
+      coverageState.activityWindow = coverageState.assessment.activity.window;
+    }
+
     if (options.focusKind) {
       coverageState.focusKind = options.focusKind;
       coverageState.focusService = "";
-      coverageState.showAllGaps = false;
+      coverageState.libraryDetailsOpen = true;
+      if (options.step === 2) {
+        const alreadyHasKind = coverageState.missingDraftItems.some((it) => it && it.data_kind === options.focusKind);
+        if (!alreadyHasKind) {
+          if (!coverageState.missingDraftItems.length) {
+            coverageState.missingDraftItems.push(coverageEmptyMissingItem(options.focusKind));
+          } else {
+            coverageState.missingDraftItems[0].data_kind = options.focusKind;
+          }
+        }
+      }
+      coverageState.step = options.step || 1;
     } else if (options.focusService) {
       coverageState.focusService = options.focusService;
       coverageState.focusKind = "";
+      coverageState.libraryDetailsOpen = true;
       coverageState.showAllGaps = false;
+      coverageState.step = options.step || 1;
+    } else {
+      if (options.step) coverageState.step = options.step;
+      if (coverageState.step === 2 && !coverageState.missingDraftItems.length) {
+        coverageState.missingDraftItems.push(coverageEmptyMissingItem(""));
+      }
     }
-    if (typeof activeTab !== "undefined" && activeTab !== "home" && typeof selectTab === "function") {
-      selectTab("home");
-    }
+
+    modal.hidden = false;
     renderHomeCoverageStrip(coverageState.assessment);
-    renderCoverageCheckIn();
+    renderCoverageWizard();
     if (!coverageState.assessment) {
       loadCoverage({ renderMap: true }).then(() => {
-        if (options.focusKind) focusCoverageInput();
+        if (coverageState.wizardOpen && coverageState.step === 1 && !coverageState.activityLoading) {
+          refreshCoverageActivity(coverageState.activityWindow || "24h", false);
+        }
       });
-    } else if (options.focusKind) {
-      focusCoverageInput();
+    } else if (coverageState.step === 1 && !options.skipLiveActivity) {
+      refreshCoverageActivity(coverageState.activityWindow || "24h", false);
     }
-    const drawer = $("home-coverage-checkin");
-    if (drawer && typeof drawer.scrollIntoView === "function") {
-      drawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const closeBtn = $("coverage-wizard-close");
+    if (coverageState.step === 2) {
+      const srcInp = $("cov-mi-source-0");
+      if (srcInp && typeof srcInp.focus === "function") srcInp.focus();
+      else if (closeBtn && typeof closeBtn.focus === "function") closeBtn.focus();
+    } else if (closeBtn && typeof closeBtn.focus === "function") {
+      closeBtn.focus();
     }
   }
 
-  function focusCoverageInput() {
-    const inp = $("coverage-missing-input");
-    if (inp && typeof inp.focus === "function") inp.focus();
+  function closeCoverageWizard() {
+    const modal = $("coverage-wizard");
+    coverageState.wizardOpen = false;
+    coverageState.wizardError = "";
+    if (modal) modal.hidden = true;
+    document.body.style.overflow = coverageState.prevBodyOverflow || "";
+    renderHomeCoverageStrip(coverageState.assessment);
+    if (lastFlowTopology && $("map-svg-wrap") && $("map-svg-wrap").querySelector("svg")) {
+      renderFlowMap(lastFlowTopology);
+    }
+    const libSources = $("library-sources");
+    if (libSources && !libSources.hidden && typeof renderLibrarySourceOverview === "function") {
+      renderLibrarySourceOverview((libraryDataByKind[libraryKind] || {}).by_service);
+    }
   }
 
-  function renderCoverageActionControl(action, gap, opts) {
-    if (!action || !action.kind) return "";
-    const o = opts || {};
-    const cls = "btn" + (o.primary ? " btn-primary" : "");
-    const label = escapeHTML(action.label || "Take action");
-    const target = String(action.target || gap.service || gap.kind || "");
-    const gapId = String(gap.id || "");
-    const gapKind = String(gap.kind || "");
-    const gapSvc = String(gap.service || "");
-    const gapSvcName = String(gap.service_name || "");
-    if (action.kind === "connect") {
-      const href = "/v1/auth/" + encodeURIComponent(target) + "/login";
-      return '<a class="' + cls + '" href="' + escapeHTML(href) + '" data-coverage-action="connect" data-action-target="' + escapeHTML(target) + '">' + label + "</a>";
+  function setCoverageWizardStep(stepNum) {
+    const s = Math.max(1, Math.min(3, Number(stepNum) || 1));
+    coverageState.step = s;
+    coverageState.wizardError = "";
+    if (s === 2 && !coverageState.missingDraftItems.length) {
+      coverageState.missingDraftItems.push(coverageEmptyMissingItem(coverageState.focusKind || ""));
     }
-    return '<button type="button" class="' + cls + '" data-coverage-action="' + escapeHTML(action.kind) + '"' +
-      ' data-action-target="' + escapeHTML(target) + '"' +
-      ' data-gap-id="' + escapeHTML(gapId) + '"' +
-      ' data-gap-kind="' + escapeHTML(gapKind) + '"' +
-      ' data-gap-service="' + escapeHTML(gapSvc) + '"' +
-      ' data-gap-service-name="' + escapeHTML(gapSvcName) + '">' + label + "</button>";
+    renderCoverageWizard();
+    const body = $("coverage-wizard-body");
+    if (body) body.scrollTop = 0;
   }
 
   function coverageGapById(gapId) {
@@ -9521,10 +9749,40 @@ function selectTab(name, opts) {
     return null;
   }
 
+  function renderCoverageActionControl(action, gap, opts) {
+    if (!action || !action.kind) return "";
+    const o = opts || {};
+    const cls = "btn" + (o.primary ? " btn-primary" : "");
+    const label = escapeHTML(action.label || "Open");
+    const target = String(action.target || (gap && (gap.service || gap.kind)) || "");
+    const gapId = String((gap && gap.id) || "");
+    const gapKind = String((gap && gap.kind) || "");
+    const gapSvc = String((gap && gap.service) || "");
+    const gapSvcName = String((gap && gap.service_name) || "");
+    if (action.kind === "connect") {
+      const href = "/v1/auth/" + encodeURIComponent(target) + "/login";
+      return '<a class="' + cls + '" href="' + escapeHTML(href) + '" data-coverage-action="connect" data-action-target="' + escapeHTML(target) + '">' + label + "</a>";
+    }
+    return '<button type="button" class="' + cls + '" data-coverage-action="' + escapeHTML(action.kind) + '"' +
+      ' data-action-target="' + escapeHTML(target) + '"' +
+      ' data-gap-id="' + escapeHTML(gapId) + '"' +
+      ' data-gap-kind="' + escapeHTML(gapKind) + '"' +
+      ' data-gap-service="' + escapeHTML(gapSvc) + '"' +
+      ' data-gap-service-name="' + escapeHTML(gapSvcName) + '">' + label + "</button>";
+  }
+
   function runCoverageAction(action, gap) {
     if (!action || !action.kind) return;
     const g = gap || {};
     const target = String(action.target || g.service || g.kind || "").trim();
+    if (action.kind === "confirm") {
+      const kindId = target || g.kind;
+      if (kindId) {
+        submitCoverageCheckIn({ complete: false, confirm_kinds: [kindId] }, "Confirmed completeness for " + (g.kind_label || kindId) + ".", coverageState.step);
+      }
+      return;
+    }
+    closeCoverageWizard();
     switch (action.kind) {
       case "connect":
         if (target) window.location.assign("/v1/auth/" + encodeURIComponent(target) + "/login");
@@ -9592,11 +9850,6 @@ function selectTab(name, opts) {
         }, 40);
         return;
       }
-      case "confirm": {
-        const kindId = target || g.kind;
-        if (kindId) submitCoverageCheckIn({ complete: false, confirm_kinds: [kindId] }, "Confirmed completeness for " + (g.kind_label || kindId) + ".");
-        return;
-      }
       default: {
         if (g.kind && typeof LIBRARY_KINDS === "object" && LIBRARY_KINDS[g.kind]) {
           if (typeof selectTab === "function") selectTab("library");
@@ -9614,6 +9867,167 @@ function selectTab(name, opts) {
     if (!el || !el.classList) return;
     el.classList.add("coverage-flash");
     setTimeout(() => { el.classList.remove("coverage-flash"); }, 1600);
+  }
+
+  function collectGapSelectionArrays() {
+    const want = [];
+    const dismiss = [];
+    const dirtyIds = new Set();
+    Object.keys(coverageState.gapSelections).forEach((gid) => {
+      const v = coverageState.gapSelections[gid] || "";
+      const persisted = coverageState.serverGapStatuses[gid] || "";
+      if (v === "want" && persisted !== "want") { want.push(gid); dirtyIds.add(gid); }
+      else if (v === "dismiss" && persisted !== "dismiss") { dismiss.push(gid); dirtyIds.add(gid); }
+    });
+    return { want_gap_ids: want, dismiss_gap_ids: dismiss, total: dirtyIds.size };
+  }
+
+  function syncMissingDraftsFromDom() {
+    const container = $("coverage-missing-items");
+    if (!container) return;
+    const cards = container.querySelectorAll("[data-missing-item-idx]");
+    if (!cards.length) return;
+    const next = [];
+    cards.forEach((card, idx) => {
+      const base = coverageState.missingDraftItems[idx] || coverageEmptyMissingItem("");
+      const read = (field) => {
+        const el = card.querySelector('[data-mi-field="' + field + '"]');
+        return el ? el.value : "";
+      };
+      next.push({
+        data_kind: read("data_kind") || base.data_kind || "",
+        data_label: read("data_label"),
+        source_name: read("source_name"),
+        access_method: read("access_method") || base.access_method || "other",
+        location_hint: read("location_hint"),
+      });
+    });
+    coverageState.missingDraftItems = next;
+  }
+
+  async function submitCoverageCheckIn(payload, successMsg, nextStep) {
+    if (coverageState.submitting) return;
+    coverageState.submitting = true;
+    coverageState.wizardError = "";
+    renderCoverageWizard();
+    try {
+      const res = await api("/v1/admin/coverage/checkin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload || {}),
+      });
+      coverageState.checkInResult = res;
+      if (payload && Array.isArray(payload.missing_items) && payload.missing_items.length) {
+        coverageState.missingDraftItems = [];
+      }
+      coverageState.gapSelections = {};
+      coverageState.serverGapStatuses = {};
+      if (res && res.assessment) {
+        coverageState.assessment = res.assessment;
+        if (res.assessment.activity && res.assessment.activity.window) {
+          coverageState.activityWindow = res.assessment.activity.window;
+        }
+        syncServerGapStatuses(res.assessment);
+        syncOwnershipFromAssessment(res.assessment);
+      }
+      renderHomeCoverageStrip(coverageState.assessment);
+      if (activeTab === "advanced") renderCoverageMaintenance();
+      if (lastFlowTopology && $("map-svg-wrap") && $("map-svg-wrap").querySelector("svg")) {
+        renderFlowMap(lastFlowTopology);
+      }
+      coverageState.actionFeedback = successMsg || "Check-in saved.";
+      if (nextStep) {
+        coverageState.step = nextStep;
+      }
+      const body = $("coverage-wizard-body");
+      if (body) body.scrollTop = 0;
+    } catch (err) {
+      if (err && err.status === 401) {
+        showAuthGate(true);
+        return;
+      }
+      coverageState.wizardError = (err && err.message) || "Failed to save check-in";
+    } finally {
+      coverageState.submitting = false;
+      renderCoverageWizard();
+    }
+  }
+
+  async function toggleKindOwnershipFromCoverage(kindId, currentlyConfirmed) {
+    try {
+      const opts = currentlyConfirmed
+        ? { method: "DELETE" }
+        : { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } };
+      const updated = await api("/v1/admin/ownership/" + encodeURIComponent(kindId), opts);
+      if (updated && updated.kind) {
+        ownershipByKind[updated.kind] = updated;
+        syncCoverageFromOwnership(updated.kind, updated);
+      }
+      const libSources = $("library-sources");
+      if (libSources && !libSources.hidden && typeof renderLibrarySourceOverview === "function") {
+        renderLibrarySourceOverview((libraryDataByKind[libraryKind] || {}).by_service);
+      }
+      loadCoverage({ renderMap: true });
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      coverageState.wizardError = (err && err.message) || "Failed to update confirmation";
+      renderCoverageWizard();
+    }
+  }
+
+  async function queueCoverageGap(gapId) {
+    try {
+      await api("/v1/admin/coverage/gaps/" + encodeURIComponent(gapId) + "/queue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      coverageState.actionFeedback = "Queued for automated review.";
+      await loadCoverage({ renderMap: false });
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      coverageState.wizardError = (err && err.message) || "Failed to queue item";
+      if (activeTab === "advanced") renderCoverageMaintenance();
+    }
+  }
+
+  async function dismissCoverageGap(gapId) {
+    try {
+      await api("/v1/admin/coverage/gaps/" + encodeURIComponent(gapId) + "/dismiss", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      coverageState.gapSelections[gapId] = "dismiss";
+      coverageState.serverGapStatuses[gapId] = "dismiss";
+      if (coverageState.checkInResult) {
+        if (Array.isArray(coverageState.checkInResult.code_opportunities)) {
+          coverageState.checkInResult.code_opportunities = coverageState.checkInResult.code_opportunities.filter((g) => g && g.id !== gapId);
+        }
+      }
+      await loadCoverage({ renderMap: true });
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      coverageState.wizardError = (err && err.message) || "Failed to dismiss item";
+      renderCoverageWizard();
+    }
+  }
+
+  async function reopenCoverageGap(gapId) {
+    try {
+      await api("/v1/admin/coverage/gaps/" + encodeURIComponent(gapId) + "/reopen", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      delete coverageState.gapSelections[gapId];
+      delete coverageState.serverGapStatuses[gapId];
+      await loadCoverage({ renderMap: true });
+    } catch (err) {
+      if (err && err.status === 401) { showAuthGate(true); return; }
+      coverageState.wizardError = (err && err.message) || "Failed to reopen item";
+      renderCoverageWizard();
+    }
   }
 
   function formatCoverageIssueBrief(gap) {
@@ -9671,155 +10085,20 @@ function selectTab(name, opts) {
     }
     if (ok) {
       coverageState.copiedBriefId = gapId;
-      setCoverageFeedback("Copied scrubbed issue brief to clipboard.", "ok");
-      renderCoverageCheckIn();
+      renderCoverageMaintenance();
       setTimeout(() => {
         if (coverageState.copiedBriefId === gapId) {
           coverageState.copiedBriefId = "";
-          renderCoverageCheckIn();
+          if (activeTab === "advanced") renderCoverageMaintenance();
         }
       }, 1400);
-    } else {
-      setCoverageFeedback("Could not copy to clipboard automatically.", "err");
-      renderCoverageCheckIn();
-    }
-  }
-
-  function setCoverageFeedback(text, kind) {
-    coverageState.actionFeedback = text ? { text: text, kind: kind || "info" } : null;
-  }
-
-  function collectGapSelectionArrays() {
-    const want = [];
-    const dismiss = [];
-    const dirtyIds = new Set();
-    Object.keys(coverageState.gapSelections).forEach((gid) => {
-      const v = coverageState.gapSelections[gid] || "";
-      const persisted = coverageState.serverGapStatuses[gid] || "";
-      if (v === "want" && persisted !== "want") { want.push(gid); dirtyIds.add(gid); }
-      else if (v === "dismiss" && persisted !== "dismiss") { dismiss.push(gid); dirtyIds.add(gid); }
-    });
-    return { want_gap_ids: want, dismiss_gap_ids: dismiss, total: dirtyIds.size };
-  }
-
-  async function submitCoverageCheckIn(payload, successMsg) {
-    if (coverageState.submitting) return;
-    coverageState.submitting = true;
-    setCoverageFeedback("", "info");
-    renderCoverageCheckIn();
-    try {
-      const res = await api("/v1/admin/coverage/checkin", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload || {}),
-      });
-      coverageState.checkInResult = res;
-      coverageState.draftResponse = "";
-      coverageState.gapSelections = {};
-      coverageState.serverGapStatuses = {};
-      if (res && res.assessment) {
-        coverageState.assessment = res.assessment;
-        syncServerGapStatuses(res.assessment);
-        syncOwnershipFromAssessment(res.assessment);
-      }
-      renderHomeCoverageStrip(coverageState.assessment);
-      if (lastFlowTopology && $("map-svg-wrap") && $("map-svg-wrap").querySelector("svg")) {
-        renderFlowMap(lastFlowTopology);
-      }
-      const msg = successMsg || (res && res.checkin && res.checkin.complete
-        ? "Confirmed that Aegis captured all your data."
-        : "Coverage check-in recorded and parsed.");
-      setCoverageFeedback(msg, "ok");
-    } catch (err) {
-      if (err && err.status === 401) {
-        showAuthGate(true);
-        return;
-      }
-      setCoverageFeedback((err && err.message) || "Failed to submit coverage check-in", "err");
-    } finally {
-      coverageState.submitting = false;
-      renderCoverageCheckIn();
-    }
-  }
-
-  async function queueCoverageGap(gapId) {
-    try {
-      const updated = await api("/v1/admin/coverage/gaps/" + encodeURIComponent(gapId) + "/queue", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      if (coverageState.checkInResult && Array.isArray(coverageState.checkInResult.code_opportunities)) {
-        coverageState.checkInResult.code_opportunities = coverageState.checkInResult.code_opportunities.map((g) =>
-          g && g.id === gapId ? Object.assign({}, g, updated) : g
-        );
-      }
-      setCoverageFeedback("Approved and queued work item: " + ((updated && updated.title) || gapId), "ok");
-      await loadCoverage({ renderMap: true });
-    } catch (err) {
-      if (err && err.status === 401) { showAuthGate(true); return; }
-      setCoverageFeedback((err && err.message) || "Failed to queue work item", "err");
-      renderCoverageCheckIn();
-    }
-  }
-
-  async function dismissCoverageGap(gapId) {
-    try {
-      const updated = await api("/v1/admin/coverage/gaps/" + encodeURIComponent(gapId) + "/dismiss", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      coverageState.gapSelections[gapId] = "dismiss";
-      coverageState.serverGapStatuses[gapId] = "dismiss";
-      if (coverageState.checkInResult) {
-        if (Array.isArray(coverageState.checkInResult.capture_now)) {
-          coverageState.checkInResult.capture_now = coverageState.checkInResult.capture_now.filter((g) => g && g.id !== gapId);
-        }
-        if (Array.isArray(coverageState.checkInResult.code_opportunities)) {
-          coverageState.checkInResult.code_opportunities = coverageState.checkInResult.code_opportunities.filter((g) => g && g.id !== gapId);
-        }
-        if (updated) {
-          if (!Array.isArray(coverageState.checkInResult.dismissed)) coverageState.checkInResult.dismissed = [];
-          if (!coverageState.checkInResult.dismissed.some((g) => g && g.id === gapId)) {
-            coverageState.checkInResult.dismissed.push(updated);
-          }
-        }
-      }
-      setCoverageFeedback("Dismissed gap: " + ((updated && updated.title) || gapId) + ".", "ok");
-      await loadCoverage({ renderMap: true });
-    } catch (err) {
-      if (err && err.status === 401) { showAuthGate(true); return; }
-      setCoverageFeedback((err && err.message) || "Failed to dismiss gap", "err");
-      renderCoverageCheckIn();
-    }
-  }
-
-  async function reopenCoverageGap(gapId) {
-    try {
-      const updated = await api("/v1/admin/coverage/gaps/" + encodeURIComponent(gapId) + "/reopen", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      delete coverageState.gapSelections[gapId];
-      delete coverageState.serverGapStatuses[gapId];
-      if (coverageState.checkInResult && Array.isArray(coverageState.checkInResult.dismissed)) {
-        coverageState.checkInResult.dismissed = coverageState.checkInResult.dismissed.filter((g) => g && g.id !== gapId);
-      }
-      setCoverageFeedback("Reopened gap: " + ((updated && updated.title) || gapId) + ".", "ok");
-      await loadCoverage({ renderMap: true });
-    } catch (err) {
-      if (err && err.status === 401) { showAuthGate(true); return; }
-      setCoverageFeedback((err && err.message) || "Failed to reopen gap", "err");
-      renderCoverageCheckIn();
     }
   }
 
   async function captureCoverageBundle() {
     if (coverageState.bundleBusy) return;
     coverageState.bundleBusy = true;
-    renderCoverageCheckIn();
+    renderCoverageMaintenance();
     try {
       const res = await api("/v1/admin/maintenance/coverage", {
         method: "POST",
@@ -9827,44 +10106,16 @@ function selectTab(name, opts) {
         body: "{}",
       });
       coverageState.bundleResult = res;
-      setCoverageFeedback("Captured redacted coverage bundle.", "ok");
     } catch (err) {
       if (err && err.status === 401) { showAuthGate(true); return; }
-      setCoverageFeedback((err && err.message) || "Failed to capture coverage bundle", "err");
+      coverageState.wizardError = (err && err.message) || "Failed to capture coverage bundle";
     } finally {
       coverageState.bundleBusy = false;
-      renderCoverageCheckIn();
+      renderCoverageMaintenance();
     }
   }
 
-  async function toggleKindOwnershipFromCoverage(kindId, currentlyConfirmed) {
-    try {
-      const opts = currentlyConfirmed
-        ? { method: "DELETE" }
-        : { method: "POST", body: "{}", headers: { "Content-Type": "application/json" } };
-      const updated = await api("/v1/admin/ownership/" + encodeURIComponent(kindId), opts);
-      if (updated && updated.kind) {
-        ownershipByKind[updated.kind] = updated;
-        syncCoverageFromOwnership(updated.kind, updated);
-      }
-      setCoverageFeedback(
-        currentlyConfirmed
-          ? "Reopened ownership for " + ((updated && updated.label) || kindId) + "."
-          : "Confirmed I have all my " + ((updated && updated.label) || kindId) + ".",
-        "ok"
-      );
-      const libSources = $("library-sources");
-      if (libSources && !libSources.hidden && typeof renderLibrarySourceOverview === "function") {
-        renderLibrarySourceOverview((libraryDataByKind[libraryKind] || {}).by_service);
-      }
-      loadCoverage({ renderMap: true });
-    } catch (err) {
-      if (err && err.status === 401) { showAuthGate(true); return; }
-      setCoverageFeedback((err && err.message) || "Failed to update kind confirmation", "err");
-      renderCoverageCheckIn();
-    }
-  }
-
+  // Plain-English kind-level coverage gaps displayed inside the Library sources box.
   function libraryCoverageGapsHTML(st) {
     if (!st || !st.kind) return "";
     const gaps = coverageGapsForKind(st.kind);
@@ -9874,8 +10125,7 @@ function selectTab(name, opts) {
     gaps.forEach((g) => {
       if (!g || !g.id || seenIds[g.id]) return;
       seenIds[g.id] = true;
-      const badgeCls = g.category === "setup_gap" || g.category === "capture_gap" || g.category === "grant_gap"
-        ? "badge-orange" : "badge-blue";
+      const badgeCls = coverageIsOperatorGap(g) ? "badge-orange" : "badge-blue";
       const catLabel = g.field ? "Field gap" : coverageCategoryLabel(g.category);
       const actBtn = g.action ? renderCoverageActionControl(g.action, g, { primary: false }) : "";
       rows.push(
@@ -9884,7 +10134,7 @@ function selectTab(name, opts) {
         '<span style="flex:1 1 180px"><strong>' + escapeHTML(g.title) + "</strong>" +
         (g.summary ? ' <span class="meta">— ' + escapeHTML(g.summary) + "</span>" : "") +
         "</span>" +
-        (actBtn ? '<div class="coverage-work-actions" style="margin:0">' + actBtn + "</div>" : "") +
+        (actBtn ? '<div class="coverage-row-actions">' + actBtn + "</div>" : "") +
         "</div>"
       );
     });
@@ -9903,8 +10153,8 @@ function selectTab(name, opts) {
     if (!rows.length && st.grant_disabled) {
       rows.push(
         '<div class="library-coverage-gap-row">' +
-        '<span class="badge badge-orange">Data grant</span>' +
-        '<span class="meta">Captured, but agent data grant is off.</span>' +
+        '<span class="badge badge-orange">Agent access off</span>' +
+        '<span class="meta">Captured, but agent data access is turned off for this kind.</span>' +
         "</div>"
       );
     }
@@ -9914,167 +10164,281 @@ function selectTab(name, opts) {
       rows.join("") + "</div>";
   }
 
-  function renderCoverageWorkCard(gap) {
-    const wi = gap.work_item || {};
-    const status = gap.status || (wi.status === "queued" ? "queued" : "proposed");
-    const isQueued = status === "queued" || status === "ticketed";
-    const isDismissed = status === "dismissed";
-    const wkLabel = coverageWorkKindLabel(wi.work_kind);
-    const copied = coverageState.copiedBriefId === gap.id;
-    const acceptanceHtml = Array.isArray(wi.acceptance) && wi.acceptance.length
-      ? '<ul class="coverage-acceptance">' + wi.acceptance.map((a) => "<li>" + escapeHTML(a) + "</li>").join("") + "</ul>"
-      : "";
-    const scopeHtml = wi.proposed_scope
-      ? '<div class="meta">' + escapeHTML(wi.proposed_scope) + "</div>"
-      : (gap.summary ? '<div class="meta">' + escapeHTML(gap.summary) + "</div>" : "");
-    const sigHtml = wi.signature
-      ? '<div class="meta">Signature: <code>' + escapeHTML(wi.signature) + "</code></div>"
-      : "";
-    return (
-      '<div class="coverage-work-card" data-coverage-work-card="' + escapeHTML(gap.id) + '">' +
-        '<div class="coverage-work-head">' +
-          '<span class="coverage-work-title">' + escapeHTML(wi.title || gap.title) + "</span>" +
-          '<div class="coverage-work-badges">' +
-            (gap.priority ? '<span class="badge badge-gray">' + escapeHTML(gap.priority) + "</span>" : "") +
-            (wkLabel ? '<span class="badge badge-blue">' + escapeHTML(wkLabel) + "</span>" : "") +
-            coverageStatusBadge(status, gap.ticket_number || wi.ticket_number, gap.ticket_url || wi.ticket_url) +
-          "</div>" +
-        "</div>" +
-        scopeHtml +
-        sigHtml +
-        acceptanceHtml +
-        '<div class="coverage-work-actions">' +
-          '<button type="button" class="btn' + (isQueued ? "" : " btn-primary") + '" data-coverage-queue="' + escapeHTML(gap.id) + '"' + (isQueued ? " disabled" : "") + ">" +
-            (status === "ticketed" ? "Ticketed" : status === "queued" ? "Queued" : "Approve &amp; queue work") +
-          "</button>" +
-          '<button type="button" class="btn" data-coverage-copy-brief="' + escapeHTML(gap.id) + '">' +
-            (copied ? "Copied" : "Copy issue brief") +
-          "</button>" +
-          (isDismissed
-            ? '<button type="button" class="btn" data-coverage-reopen="' + escapeHTML(gap.id) + '">Reopen</button>'
-            : '<button type="button" class="btn" data-coverage-dismiss="' + escapeHTML(gap.id) + '">Dismiss</button>') +
-        "</div>" +
-      "</div>"
-    );
-  }
+  // --- Modal Check-in Wizard Rendering ---
 
-  function renderCoverageBundleBox() {
-    const res = coverageState.bundleResult;
-    if (!res || !res.bundle) return "";
-    const b = res.bundle;
-    const s = b.summary || {};
-    const qCount = (b.queued_work_items || []).length;
-    const cCount = (b.candidate_gaps || []).length;
-    const dCount = (b.dismissed_signatures || []).length;
-    return (
-      '<div class="coverage-bundle-box" id="coverage-bundle-result">' +
-        "<strong>Redacted coverage bundle saved:</strong> <code>" + escapeHTML(res.path || "") + "</code>" +
-        '<div class="meta" style="margin-top:0.25rem">' +
-          escapeHTML(qCount + " queued work " + (qCount === 1 ? "item" : "items") +
-            " · " + cCount + " candidate code " + (cCount === 1 ? "gap" : "gaps") +
-            " · " + dCount + " dismissed") +
-        "</div>" +
-        '<div class="meta">Raw check-in prose and personal identifiers are excluded.</div>' +
-      "</div>"
-    );
-  }
-
-  function renderCoverageCheckIn() {
-    const drawer = $("home-coverage-checkin");
-    if (!drawer) return;
-    drawer.hidden = !coverageState.checkInOpen;
-    if (!coverageState.checkInOpen) {
-      drawer.innerHTML = "";
-      return;
-    }
+  function renderCoverageWizard() {
+    const modal = $("coverage-wizard");
+    if (!modal || !coverageState.wizardOpen) return;
     const ass = coverageState.assessment;
+    const rail = $("coverage-step-rail");
+    const body = $("coverage-wizard-body");
+    const footer = $("coverage-wizard-footer");
+    const focusLabelEl = $("coverage-wizard-focus-label");
+
     if (!ass) {
-      drawer.innerHTML =
-        '<div class="coverage-drawer-header">' +
-          '<h3>Coverage check-in</h3>' +
-          '<div class="grow"></div>' +
-          '<button type="button" class="btn" data-coverage-close="1">Close</button>' +
-        "</div>" +
-        '<div class="meta">Loading data coverage…</div>';
-      bindCoverageDrawerEvents(drawer);
+      if (focusLabelEl) focusLabelEl.textContent = "";
+      if (rail) rail.innerHTML = "";
+      if (body) body.innerHTML = '<div class="meta">Loading data coverage…</div>';
+      if (footer) footer.innerHTML = '<div class="grow"></div><button type="button" class="btn" data-coverage-close-wiz="1">Close</button>';
+      bindCoverageWizardEvents();
       return;
     }
 
-    const sum = ass.summary || {};
     const kinds = ass.kinds || [];
-    const gaps = ass.gaps || [];
-    const kindById = {};
-    kinds.forEach((k) => { kindById[k.kind] = k; });
     const svcById = {};
     (ass.services || []).forEach((s) => { svcById[s.id] = s; });
-    const focusKindObj = coverageState.focusKind ? kindById[coverageState.focusKind] : null;
+    const kindById = {};
+    kinds.forEach((k) => { kindById[k.kind] = k; });
     const focusSvcObj = coverageState.focusService ? svcById[coverageState.focusService] : null;
-    const focusLabel = focusKindObj ? (focusKindObj.label || focusKindObj.kind)
-      : (focusSvcObj ? (focusSvcObj.name || focusSvcObj.id) : "");
+    const focusKindObj = coverageState.focusKind ? kindById[coverageState.focusKind] : null;
 
-    const sel = collectGapSelectionArrays();
-    const feedbackHtml = coverageState.actionFeedback
-      ? '<div class="coverage-feedback ' + escapeHTML(coverageState.actionFeedback.kind || "") + '" role="status">' +
-          "<span>" + escapeHTML(coverageState.actionFeedback.text) + "</span>" +
-        "</div>"
+    if (focusLabelEl) {
+      if (focusKindObj) focusLabelEl.textContent = "For " + (focusKindObj.label || focusKindObj.kind);
+      else if (focusSvcObj) focusLabelEl.textContent = "For " + (focusSvcObj.name || focusSvcObj.id);
+      else focusLabelEl.textContent = "";
+    }
+
+    // Fixed step bar
+    if (rail) {
+      const steps = [
+        { num: 1, label: "Today's summary" },
+        { num: 2, label: "What is missing" },
+        { num: 3, label: "Summary" },
+      ];
+      const isSummaryOnly = !!(coverageState.checkInResult && coverageState.checkInResult.checkin && coverageState.checkInResult.checkin.summary_accurate && !coverageState.checkInResult.checkin.complete);
+      rail.innerHTML = steps.map((st) => {
+        const cur = coverageState.step === st.num;
+        const done = coverageState.step > st.num && !(st.num === 2 && isSummaryOnly);
+        return '<button type="button" class="coverage-step-pill" data-coverage-step="' + st.num + '"' +
+          (cur ? ' aria-current="step"' : "") +
+          (done ? ' data-done="true"' : "") + ">" +
+          st.num + " · " + escapeHTML(st.label) + "</button>";
+      }).join("");
+    }
+
+    if (body) {
+      if (coverageState.step === 1) body.innerHTML = renderWizardStep1(ass, kinds, focusSvcObj, focusKindObj);
+      else if (coverageState.step === 2) body.innerHTML = renderWizardStep2(ass);
+      else body.innerHTML = renderWizardStep3(ass);
+    }
+
+    if (footer) {
+      footer.innerHTML = renderWizardFooter(ass);
+    }
+
+    bindCoverageWizardEvents();
+  }
+
+  function coverageFormatActivityTime(raw) {
+    if (!coverageHasRealTime(raw)) return "";
+    try {
+      const d = new Date(raw);
+      const diffMs = Date.now() - d.getTime();
+      if (diffMs >= 0 && diffMs < 60 * 1000) return "just now";
+      if (diffMs >= 0 && diffMs < 3600 * 1000) {
+        const mins = Math.max(1, Math.floor(diffMs / 60000));
+        return mins + "m ago";
+      }
+      if (diffMs >= 0 && diffMs < 24 * 3600 * 1000) {
+        const hrs = Math.max(1, Math.floor(diffMs / 3600000));
+        return hrs + "h ago";
+      }
+      return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function renderActivityGroupCard(group, isCreation) {
+    if (!group) return "";
+    const key = String(group.kind || group.kind_label || "");
+    const summaryText = group.summary || (String(group.total_count || 0) + " " + (group.kind_label || key));
+    const sources = Array.isArray(group.sources) ? group.sources.filter(Boolean) : [];
+    const items = Array.isArray(group.items) ? group.items.filter((it) => it && it.label) : [];
+    const hasDetails = items.length > 0 || sources.length > 1;
+    const isOpen = !!(coverageState.expandedActivityKinds && coverageState.expandedActivityKinds[key]);
+
+    let detailsHtml = "";
+    if (hasDetails) {
+      const detailBits = [];
+      if (items.length) {
+        detailBits.push(
+          '<ul class="coverage-activity-items-list">' +
+          items.map((it) => {
+            const metaBits = [];
+            if (it.source && sources.length !== 1) metaBits.push(it.source);
+            if (it.action === "deleted") metaBits.push("removed");
+            const timeTxt = coverageFormatActivityTime(it.at);
+            if (timeTxt) metaBits.push(timeTxt);
+            return '<li><strong>' + escapeHTML(it.label) + '</strong>' +
+              (metaBits.length ? ' <span class="meta">· ' + escapeHTML(metaBits.join(" · ")) + "</span>" : "") +
+              "</li>";
+          }).join("") +
+          "</ul>"
+        );
+      }
+      if (sources.length > 1) {
+        detailBits.push('<div class="coverage-daily-sub" style="margin-top:0.2rem">Sources: ' + escapeHTML(sources.join(", ")) + "</div>");
+      }
+      const expandLabel = items.length
+        ? "Show recent items (" + items.length + ")"
+        : "Show sources";
+      detailsHtml =
+        '<details class="coverage-activity-expand" data-activity-expand-key="' + escapeHTML(key) + '"' + (isOpen ? " open" : "") + ">" +
+          "<summary>" + escapeHTML(expandLabel) + "</summary>" +
+          detailBits.join("") +
+        "</details>";
+    }
+
+    return (
+      '<div class="coverage-activity-item' + (isCreation ? " is-creation" : "") + '" data-activity-kind="' + escapeHTML(key) + '">' +
+        '<div class="coverage-activity-row">' +
+          "<strong>" + escapeHTML(summaryText) + "</strong>" +
+          (sources.length === 1 ? '<span class="meta">· ' + escapeHTML(sources[0]) + "</span>" : "") +
+        "</div>" +
+        detailsHtml +
+      "</div>"
+    );
+  }
+
+  function renderDailyActivitySummaryHTML(ass) {
+    const act = ass.activity || null;
+    const win = String(coverageState.activityWindow || (act && act.window) || "24h");
+    const winOptions = [
+      { id: "24h", label: "Last 24 hours" },
+      { id: "48h", label: "Last 48 hours" },
+      { id: "7d", label: "Last 7 days" },
+    ].map((o) => '<option value="' + o.id + '"' + (win === o.id ? " selected" : "") + ">" + escapeHTML(o.label) + "</option>").join("");
+
+    const activeList = (act && Array.isArray(act.active_creation)) ? act.active_creation : [];
+    const passiveList = (act && Array.isArray(act.passive)) ? act.passive : [];
+    const knownGaps = (act && Array.isArray(act.known_gaps)) ? act.known_gaps : [];
+
+    const headline = (act && act.headline)
+      ? act.headline
+      : (coverageState.activityLoading ? "Checking recently modified data…" : "No recent activity summary available yet.");
+
+    let activeHtml = "";
+    if (activeList.length) {
+      activeHtml =
+        '<div class="coverage-activity-list" id="coverage-activity-active">' +
+          activeList.map((g) => renderActivityGroupCard(g, true)).join("") +
+        "</div>";
+    } else {
+      activeHtml = '<p class="coverage-daily-sub" id="coverage-activity-active">No new creations detected in this window.</p>';
+    }
+
+    let passiveHtml = "";
+    if (passiveList.length) {
+      const passivePreview = passiveList.map((g) => g.summary || g.kind_label || g.kind).join(" · ");
+      const passiveTotal = passiveList.reduce((acc, g) => acc + (Number(g.total_count) || 0), 0);
+      passiveHtml =
+        '<details class="coverage-passive-details" id="coverage-activity-passive-details"' + (coverageState.passiveOpen ? " open" : "") + ">" +
+          "<summary>" +
+            "<strong>Also observed passively (" + escapeHTML(String(passiveList.length)) + ")</strong>" +
+            '<span class="meta">— ' + escapeHTML(passivePreview || (String(passiveTotal) + " recorded")) + "</span>" +
+          "</summary>" +
+          '<div class="coverage-passive-list" id="coverage-activity-passive">' +
+            passiveList.map((g) => renderActivityGroupCard(g, false)).join("") +
+          "</div>" +
+        "</details>";
+    }
+
+    let gapsHtml = "";
+    if (knownGaps.length) {
+      const renderGapRow = (g) => {
+        const fakeGap = {
+          id: g.id || "",
+          service: g.service || "",
+          kind: g.kind || "",
+        };
+        const actBtn = g.action ? renderCoverageActionControl(g.action, fakeGap, { primary: false }) : "";
+        return (
+          '<div class="coverage-gap-mini" data-activity-gap-id="' + escapeHTML(g.id || "") + '">' +
+            '<div class="coverage-gap-mini-main">' +
+              "<span>" + escapeHTML(g.label || "") + "</span>" +
+              (g.detail ? ' <span class="coverage-gap-mini-detail">— ' + escapeHTML(g.detail) + "</span>" : "") +
+            "</div>" +
+            (actBtn ? '<div class="coverage-row-actions">' + actBtn + "</div>" : "") +
+          "</div>"
+        );
+      };
+      const initialGaps = knownGaps.slice(0, 4);
+      const moreGaps = knownGaps.slice(4);
+      gapsHtml =
+        '<div class="coverage-gaps-box" id="coverage-activity-gaps">' +
+          '<div class="coverage-gaps-head">' +
+            "<span>Known gaps (" + escapeHTML(String(knownGaps.length)) + ")</span>" +
+            '<span class="meta" style="font-weight:400;font-size:0.76rem">Sources that may be missing from this summary</span>' +
+          "</div>" +
+          '<div class="coverage-gaps-list">' + initialGaps.map(renderGapRow).join("") + "</div>" +
+          (moreGaps.length
+            ? '<details id="coverage-activity-gaps-more"' + (coverageState.gapsExpanded ? " open" : "") + ">" +
+                '<summary class="meta" style="cursor:pointer">Show ' + escapeHTML(String(moreGaps.length)) + " more known gap" + (moreGaps.length === 1 ? "" : "s") + "</summary>" +
+                '<div class="coverage-gaps-list" style="margin-top:0.35rem">' + moreGaps.map(renderGapRow).join("") + "</div>" +
+              "</details>"
+            : "") +
+        "</div>";
+    }
+
+    const loadingNote = coverageState.activityLoading
+      ? '<span class="meta" id="coverage-activity-loading" aria-live="polite">Checking connected sources…</span>'
+      : (act && coverageHasRealTime(act.generated_at)
+          ? '<span class="meta">Updated ' + escapeHTML(coverageFormatActivityTime(act.generated_at) || "just now") + "</span>"
+          : "");
+
+    const errNote = coverageState.activityError
+      ? '<div class="coverage-feedback err" role="alert">' + escapeHTML(coverageState.activityError) + "</div>"
+      : "";
+
+    return (
+      '<section class="coverage-daily-card" id="coverage-daily-summary" aria-label="Daily activity summary">' +
+        '<div class="coverage-daily-head">' +
+          "<h3>What you did recently</h3>" +
+          loadingNote +
+          '<div class="coverage-daily-controls">' +
+            '<label for="coverage-activity-window" class="sr-only" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Time window</label>' +
+            '<select id="coverage-activity-window" data-coverage-activity-window="1">' + winOptions + "</select>" +
+            '<button type="button" class="btn" id="coverage-activity-refresh" data-coverage-activity-refresh="1"' + (coverageState.activityLoading ? " disabled" : "") + ">" +
+              (coverageState.activityLoading ? "Refreshing…" : "Refresh") +
+            "</button>" +
+          "</div>" +
+        "</div>" +
+        '<p class="coverage-daily-headline" id="coverage-activity-headline">' + escapeHTML(headline) + "</p>" +
+        errNote +
+        activeHtml +
+        passiveHtml +
+        gapsHtml +
+      "</section>"
+    );
+  }
+
+  function renderWizardStep1(ass, kinds, focusSvcObj, focusKindObj) {
+    const sum = ass.summary || {};
+    const setupActions = (Number(sum.setup_gaps) || 0) + (Number(sum.capture_gaps) || 0) + (Number(sum.grant_gaps) || 0);
+    const errorHtml = coverageState.wizardError
+      ? '<div class="coverage-feedback err" role="alert">' + escapeHTML(coverageState.wizardError) + "</div>"
       : "";
 
     let focusBannerHtml = "";
-    if (focusKindObj) {
-      const capturing = (focusKindObj.under_management || []).length;
-      const cue = coverageKindCueFor(focusKindObj.kind);
-      const unusedBtns = (focusKindObj.unused_routes || []).map((r) =>
-        renderCoverageActionControl(r.action, { kind: focusKindObj.kind, service: r.service_id, service_name: r.name }, { primary: false })
-      ).join(" ");
+    if (focusSvcObj) {
       focusBannerHtml =
-        '<div class="coverage-focus-banner" id="coverage-focus-banner">' +
-          "<span>Reporting missing data for <strong>" + escapeHTML(focusLabel) + "</strong></span>" +
-          '<span class="meta">' + escapeHTML(capturing + (capturing === 1 ? " source" : " sources") + " · " + cue.statusText) + "</span>" +
-          '<button type="button" class="btn' + (focusKindObj.confirmed ? "" : " btn-primary") + '" data-coverage-kind-toggle="' + escapeHTML(focusKindObj.kind) + '">' +
-            (focusKindObj.confirmed ? "Reopen completeness" : "I have all my " + escapeHTML(focusLabel)) +
-          "</button>" +
-          (unusedBtns ? '<span class="ownership-routes" style="margin:0">' + unusedBtns + "</span>" : "") +
+        '<div class="coverage-focus-banner">' +
+          "<span>Showing status for <strong>" + escapeHTML(focusSvcObj.name || focusSvcObj.id) + "</strong></span>" +
+          '<span class="meta">' + escapeHTML((focusSvcObj.connected ? "Connected" : focusSvcObj.status || "Configured") + (focusSvcObj.gap_count ? " · " + focusSvcObj.gap_count + " item" + (focusSvcObj.gap_count === 1 ? "" : "s") + " to review" : "")) + "</span>" +
           '<div class="grow"></div>' +
           '<button type="button" class="btn" data-coverage-clear-focus="1">Show all</button>' +
         "</div>";
-    } else if (focusSvcObj) {
+    } else if (focusKindObj) {
       focusBannerHtml =
-        '<div class="coverage-focus-banner" id="coverage-focus-banner">' +
-          "<span>Coverage gaps for <strong>" + escapeHTML(focusLabel) + "</strong></span>" +
-          '<span class="meta">' + escapeHTML(String(focusSvcObj.gap_count || 0) + " active gap" + ((focusSvcObj.gap_count || 0) === 1 ? "" : "s")) + "</span>" +
+        '<div class="coverage-focus-banner">' +
+          "<span>Focused on <strong>" + escapeHTML(focusKindObj.label || focusKindObj.kind) + "</strong></span>" +
           '<div class="grow"></div>' +
           '<button type="button" class="btn" data-coverage-clear-focus="1">Show all</button>' +
         "</div>";
     }
 
-    const inputPlaceholder = focusLabel
-      ? "What source or field is missing for " + focusLabel + "?"
-      : "Describe what data or service is missing…";
-
-    const promptHtml =
-      '<div class="coverage-prompt-grid">' +
-        '<div class="coverage-affirm-box">' +
-          "<h4>Everything captured?</h4>" +
-          '<div class="meta">Confirm all library kinds in data ownership at once.</div>' +
-          '<div><button type="button" class="btn btn-primary" id="coverage-confirm-all" data-coverage-confirm-all="1"' + (coverageState.submitting ? " disabled" : "") + ">" +
-            "Yes, Aegis captured all my data" +
-          "</button></div>" +
-        "</div>" +
-        '<div class="coverage-missing-box">' +
-          '<label for="coverage-missing-input"><strong>No, some data is missing</strong></label>' +
-          '<textarea id="coverage-missing-input" class="coverage-textarea" maxlength="4000" placeholder="' + escapeHTML(inputPlaceholder) + '">' + escapeHTML(coverageState.draftResponse) + "</textarea>" +
-          '<div class="coverage-work-actions">' +
-            '<button type="button" class="btn btn-primary" id="coverage-submit-missing" data-coverage-submit-missing="1"' + (coverageState.submitting ? " disabled" : "") + ">" +
-              (coverageState.submitting ? "Checking in…" : "Submit check-in") +
-            "</button>" +
-            (sel.total > 0
-              ? '<button type="button" class="btn" id="coverage-save-choices" data-coverage-save-choices="1"' + (coverageState.submitting ? " disabled" : "") + ">Save gap choices (" + sel.total + ")</button>"
-              : "") +
-          "</div>" +
-        "</div>" +
-      "</div>";
-
-    // Kinds completeness list backed directly by ownership.json.
+    // Library kinds list (focused kind first)
     const orderedKinds = kinds.slice().sort((a, b) => {
       if (coverageState.focusKind) {
         if (a.kind === coverageState.focusKind) return -1;
@@ -10083,364 +10447,516 @@ function selectTab(name, opts) {
       if (a.confirmed !== b.confirmed) return a.confirmed ? 1 : -1;
       return String(a.label || a.kind).localeCompare(String(b.label || b.kind));
     });
+
     const kindRowsHtml = orderedKinds.map((k) => {
       const cue = coverageKindCueFor(k.kind);
       const srcCount = (k.under_management || []).length;
-      const statusBits = [
-        srcCount > 0 ? srcCount + (srcCount === 1 ? " source" : " sources") : "no source capturing",
-        k.grant_disabled ? "grant off" : "",
-      ].filter(Boolean).join(" · ");
+      const statusDesc = srcCount > 0
+        ? srcCount + (srcCount === 1 ? " source capturing" : " sources capturing") + (k.grant_disabled ? " · agent access off" : "")
+        : "No sources capturing yet";
       return (
-        '<div class="coverage-kind-row' + (coverageState.focusKind === k.kind ? " is-focused" : "") + '" data-coverage-kind-row="' + escapeHTML(k.kind) + '">' +
-          "<strong>" + escapeHTML(k.label || k.kind) + "</strong>" +
-          '<span class="badge ' + (cue.confirmed ? "badge-green" : (srcCount > 0 ? "badge-blue" : "badge-gray")) + '">' +
+        '<div class="coverage-kind-row' + (coverageState.focusKind === k.kind ? " is-focused" : "") + (k.confirmed ? " is-confirmed" : "") + '" data-coverage-kind-row="' + escapeHTML(k.kind) + '">' +
+          '<div class="coverage-row-main">' +
+            '<span class="coverage-row-title">' + escapeHTML(k.label || k.kind) + "</span>" +
+            '<span class="coverage-row-sub">' + escapeHTML(statusDesc) + "</span>" +
+          "</div>" +
+          '<span class="badge ' + (k.confirmed ? "badge-green" : (srcCount > 0 ? "badge-blue" : "badge-gray")) + '">' +
             escapeHTML(cue.statusText) +
           "</span>" +
-          '<span class="meta">' + escapeHTML(statusBits) + "</span>" +
           '<button type="button" role="switch" aria-checked="' + (k.confirmed ? "true" : "false") + '" class="btn coverage-kind-toggle" data-coverage-kind-toggle="' + escapeHTML(k.kind) + '">' +
-            (k.confirmed ? "I have all my " + escapeHTML(k.label || k.kind) : "I have all my " + escapeHTML(k.label || k.kind)) +
+            "I have all my " + escapeHTML(k.label || k.kind) +
           "</button>" +
         "</div>"
       );
     }).join("");
 
-    // Check-in results: Ready to capture now + Needs Aegis support (code work).
-    let resultsHtml = "";
-    const res = coverageState.checkInResult;
-    const activeCodeGaps = gaps.filter((g) => coverageIsCodeWorkGap(g) && g.status !== "dismissed" && g.status !== "resolved");
-    const activeWantedOpGaps = gaps.filter((g) => coverageIsOperatorGap(g) && g.status === "wanted");
-    const activeOpenOpGaps = gaps.filter((g) => coverageIsOperatorGap(g) && g.status !== "dismissed" && g.status !== "resolved");
+    // Setup / capture / agent-access items Aegis can act on right now
+    const actionableGaps = (ass.gaps || []).filter((g) => coverageIsOperatorGap(g) && g.status !== "dismissed" && g.status !== "resolved");
+    const dismissedOpGaps = (ass.gaps || []).filter((g) => coverageIsOperatorGap(g) && g.status === "dismissed");
+    let shownActionable = actionableGaps;
+    if (focusSvcObj && !coverageState.showAllGaps) {
+      const matching = actionableGaps.filter((g) => g.service === focusSvcObj.id);
+      if (matching.length) shownActionable = matching;
+    }
 
-    if (res) {
-      const isComplete = !!(res.checkin && res.checkin.complete);
-      if (isComplete) {
-        const confCount = (res.checkin.confirmed_kinds || []).length;
-        const when = coverageFormatDate(res.checkin.at);
-        const disCount = (res.dismissed || []).length;
-        resultsHtml =
-          '<div id="coverage-checkin-results" class="coverage-feedback ok">' +
-            "<span><strong>All data confirmed.</strong> " +
-              escapeHTML((confCount ? confCount + " library kind" + (confCount === 1 ? "" : "s") + " confirmed in data ownership" : "Coverage check-in recorded") +
-                (when ? " on " + when : "") +
-                (disCount ? " · " + disCount + " gap" + (disCount === 1 ? "" : "s") + " marked not relevant" : "")) +
-            ".</span>" +
-          "</div>";
-      } else {
-        const captureNow = [];
-        const seenCap = {};
-        (res.capture_now || []).forEach((g) => {
-          if (g && g.id && !seenCap[g.id]) { seenCap[g.id] = true; captureNow.push(g); }
-        });
-        activeWantedOpGaps.forEach((g) => {
-          if (g && g.id && !seenCap[g.id]) { seenCap[g.id] = true; captureNow.push(g); }
-        });
+    let setupSectionHtml = "";
+    if (shownActionable.length || dismissedOpGaps.length) {
+      setupSectionHtml =
+        "<section>" +
+          (shownActionable.length
+            ? '<div class="coverage-section-title"><span>Ready to connect or import (' + shownActionable.length + ")</span></div>" +
+              '<div class="coverage-action-list" id="coverage-setup-actions">' +
+                shownActionable.map((g) => {
+                  const sel = effectiveGapSelection(g);
+                  const dismissedPick = sel === "dismiss";
+                  const actBtn = g.action ? renderCoverageActionControl(g.action, g, { primary: false }) : "";
+                  return (
+                    '<div class="coverage-action-row" data-coverage-gap-row="' + escapeHTML(g.id) + '">' +
+                      '<div class="coverage-row-main">' +
+                        '<span class="coverage-row-title">' + escapeHTML(g.title) + "</span>" +
+                        (g.summary ? '<span class="coverage-row-sub">' + escapeHTML(g.summary) + "</span>" : "") +
+                      "</div>" +
+                      '<div class="coverage-row-actions">' +
+                        actBtn +
+                        '<button type="button" class="btn" data-coverage-gap-dismiss="' + escapeHTML(g.id) + '" aria-pressed="' + (dismissedPick ? "true" : "false") + '">' +
+                          (dismissedPick ? "Undo not relevant" : "Not relevant") +
+                        "</button>" +
+                      "</div>" +
+                    "</div>"
+                  );
+                }).join("") +
+              "</div>"
+            : "") +
+          (dismissedOpGaps.length
+            ? '<details style="margin-top:0.45rem">' +
+                '<summary class="meta" style="cursor:pointer">Marked not relevant (' + dismissedOpGaps.length + ")</summary>" +
+                '<div class="coverage-action-list" style="margin-top:0.4rem">' +
+                  dismissedOpGaps.map((g) =>
+                    '<div class="coverage-action-row">' +
+                      '<div class="coverage-row-main"><span class="coverage-row-title">' + escapeHTML(g.title) + "</span></div>" +
+                      '<button type="button" class="btn" data-coverage-reopen-gap="' + escapeHTML(g.id) + '">Restore</button>' +
+                    "</div>"
+                  ).join("") +
+                "</div>" +
+              "</details>"
+            : "") +
+        "</section>";
+    }
 
-        const codeOpps = [];
-        const seenCode = {};
-        (res.code_opportunities || []).forEach((g) => {
-          if (g && g.id && !seenCode[g.id]) { seenCode[g.id] = true; codeOpps.push(g); }
-        });
-        activeCodeGaps.forEach((g) => {
-          if (g && g.id && !seenCode[g.id]) { seenCode[g.id] = true; codeOpps.push(g); }
-        });
+    const libOpen = !!(coverageState.libraryDetailsOpen || focusKindObj || focusSvcObj);
+    const dailySummaryHtml = renderDailyActivitySummaryHTML(ass);
 
-        const captureCardsHtml = captureNow.length
-          ? captureNow.map((g) => {
-              const actionBtn = g.action
-                ? renderCoverageActionControl(g.action, g, { primary: true })
-                : (g.kind ? renderCoverageActionControl({ kind: "confirm", target: g.kind, label: "I have all my " + (g.kind_label || g.kind) }, g, { primary: true }) : "");
+    return (
+      errorHtml +
+      focusBannerHtml +
+      dailySummaryHtml +
+      '<div class="coverage-daily-question" id="coverage-daily-question">' +
+        "<strong>Did this summary miss anything you did or created?</strong>" +
+        '<span class="coverage-row-sub">If something you did today is missing above — or a source could not be checked — tell Aegis what was missed.</span>' +
+      "</div>" +
+      '<details class="coverage-library-details" id="coverage-library-details"' + (libOpen ? " open" : "") + ">" +
+        "<summary>" +
+          "<span>Library completeness &amp; setup</span>" +
+          '<span class="meta">' +
+            escapeHTML((sum.kinds_capturing || 0) + "/" + (sum.kinds_total || 0) + " capturing · " + (sum.kinds_confirmed || 0) + "/" + (sum.kinds_total || 0) + " confirmed") +
+            (setupActions > 0 ? " · " + escapeHTML(String(setupActions)) + " ready to set up" : "") +
+          "</span>" +
+        "</summary>" +
+        '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.5rem;padding-top:0.25rem">' +
+          '<span class="coverage-row-sub">Mark any library kind you already have completely, or confirm everything at once.</span>' +
+          '<button type="button" class="btn" id="coverage-confirm-all" data-coverage-confirm-all="1"' + (coverageState.submitting ? " disabled" : "") + ">" +
+            (coverageState.submitting ? "Saving…" : "Yes, Aegis captured all my data") +
+          "</button>" +
+        "</div>" +
+        setupSectionHtml +
+        "<section>" +
+          '<div class="coverage-section-title"><span>Your library kinds</span><span class="meta" style="font-weight:400">Synced with Library tab</span></div>' +
+          '<div class="coverage-kind-list" id="coverage-kinds-list">' + kindRowsHtml + "</div>" +
+        "</section>" +
+      "</details>"
+    );
+  }
+
+  function renderMissingItemCard(item, idx, ass) {
+    const kinds = ass.kinds || [];
+    const domains = ass.domains || [];
+    const methods = ass.access_methods || [];
+    const kindOptions = [
+      '<option value="">Choose a kind of data…</option>',
+      '<optgroup label="Your library kinds">' +
+        kinds.map((k) => '<option value="' + escapeHTML(k.kind) + '"' + (item.data_kind === k.kind ? " selected" : "") + ">" + escapeHTML(k.label || k.kind) + "</option>").join("") +
+      "</optgroup>",
+      domains.length
+        ? '<optgroup label="Other kinds of data">' +
+            domains.map((d) => '<option value="' + escapeHTML(d.id) + '"' + (item.data_kind === d.id ? " selected" : "") + ">" + escapeHTML(d.label || d.id) + "</option>").join("") +
+          "</optgroup>"
+        : "",
+      '<option value="other"' + (item.data_kind === "other" ? " selected" : "") + ">Something else…</option>",
+    ].join("");
+
+    const accessOptions = methods.length
+      ? methods.map((m) => '<option value="' + escapeHTML(m.id) + '"' + (item.access_method === m.id ? " selected" : "") + ">" + escapeHTML(m.label || m.id) + "</option>").join("")
+      : '<option value="other">Other / not sure</option>';
+
+    const methodObj = methods.find((m) => m && m.id === item.access_method);
+    const methodHelp = methodObj && methodObj.description
+      ? '<span class="coverage-field-help">' + escapeHTML(methodObj.description) + "</span>"
+      : "";
+
+    const isOtherKind = item.data_kind === "other";
+    const removeBtn = coverageState.missingDraftItems.length > 1
+      ? '<button type="button" class="btn" data-coverage-remove-item="' + idx + '">Remove</button>'
+      : "";
+
+    return (
+      '<div class="coverage-missing-card" data-missing-item-idx="' + idx + '">' +
+        '<div class="coverage-missing-head">' +
+          "<strong>Missing data #" + (idx + 1) + "</strong>" +
+          removeBtn +
+        "</div>" +
+        '<div class="coverage-missing-grid">' +
+          '<div class="coverage-field">' +
+            '<label for="cov-mi-kind-' + idx + '">What kind of data is missing?</label>' +
+            '<select id="cov-mi-kind-' + idx + '" data-mi-field="data_kind" data-mi-idx="' + idx + '">' + kindOptions + "</select>" +
+          "</div>" +
+          '<div class="coverage-field">' +
+            '<label for="cov-mi-access-' + idx + '">How can this data be accessed or exported?</label>' +
+            '<select id="cov-mi-access-' + idx + '" data-mi-field="access_method" data-mi-idx="' + idx + '">' + accessOptions + "</select>" +
+            methodHelp +
+          "</div>" +
+          (isOtherKind
+            ? '<div class="coverage-field coverage-field-full">' +
+                '<label for="cov-mi-label-' + idx + '">Name of the missing data</label>' +
+                '<input type="text" id="cov-mi-label-' + idx + '" data-mi-field="data_label" data-mi-idx="' + idx + '" maxlength="120" placeholder="e.g. voice memos, recipes, medical records" value="' + escapeHTML(item.data_label || "") + '">' +
+              "</div>"
+            : "") +
+          '<div class="coverage-field coverage-field-full">' +
+            '<label for="cov-mi-source-' + idx + '">Where is this data found?</label>' +
+            '<input type="text" id="cov-mi-source-' + idx + '" data-mi-field="source_name" data-mi-idx="' + idx + '" maxlength="160" placeholder="App, service, website, device, or folder (e.g. Apple Notes, Todoist, Obsidian vault, old CSV backup)" value="' + escapeHTML(item.source_name || "") + '">' +
+          "</div>" +
+          '<div class="coverage-field coverage-field-full">' +
+            '<label for="cov-mi-hint-' + idx + '">Helpful details (optional)</label>' +
+            '<input type="text" id="cov-mi-hint-' + idx + '" data-mi-field="location_hint" data-mi-idx="' + idx + '" maxlength="500" placeholder="e.g. Export format (JSON, CSV, ZIP), account URL, or what is missing" value="' + escapeHTML(item.location_hint || "") + '">' +
+          "</div>" +
+        "</div>" +
+      "</div>"
+    );
+  }
+
+  function renderWizardStep2(ass) {
+    const errorHtml = coverageState.wizardError
+      ? '<div class="coverage-feedback err" role="alert">' + escapeHTML(coverageState.wizardError) + "</div>"
+      : "";
+    const itemsHtml = coverageState.missingDraftItems.map((it, idx) => renderMissingItemCard(it, idx, ass)).join("");
+    const actionableGaps = (ass.gaps || []).filter((g) => coverageIsOperatorGap(g) && g.status !== "dismissed" && g.status !== "resolved");
+    const extraGapsHtml = actionableGaps.length
+      ? '<details id="coverage-step2-setup-details"' + (actionableGaps.some((g) => effectiveGapSelection(g) === "want") ? " open" : "") + ">" +
+          '<summary class="meta" style="cursor:pointer">Also mark existing setup items you want included (' + actionableGaps.length + ")</summary>" +
+          '<div class="coverage-action-list" style="margin-top:0.5rem">' +
+            actionableGaps.map((g) => {
+              const sel = effectiveGapSelection(g);
               return (
-                '<div class="coverage-work-card" data-coverage-capture-card="' + escapeHTML(g.id) + '">' +
-                  '<div class="coverage-work-head">' +
-                    '<span class="coverage-work-title">' + escapeHTML(g.title) + "</span>" +
-                    '<div class="coverage-work-badges">' +
-                      (g.priority ? '<span class="badge badge-gray">' + escapeHTML(g.priority) + "</span>" : "") +
-                      '<span class="badge badge-orange">' + escapeHTML(coverageCategoryLabel(g.category)) + "</span>" +
-                    "</div>" +
+                '<div class="coverage-action-row">' +
+                  '<div class="coverage-row-main">' +
+                    '<span class="coverage-row-title">' + escapeHTML(g.title) + "</span>" +
+                    (g.summary ? '<span class="coverage-row-sub">' + escapeHTML(g.summary) + "</span>" : "") +
                   "</div>" +
-                  (g.summary ? '<div class="meta">' + escapeHTML(g.summary) + "</div>" : "") +
-                  '<div class="coverage-work-actions">' +
-                    actionBtn +
-                    (g.kind && (!g.action || g.action.kind !== "confirm")
-                      ? '<button type="button" class="btn" data-coverage-confirm-kind="' + escapeHTML(g.kind) + '">Confirm complete</button>'
-                      : "") +
-                    '<button type="button" class="btn" data-coverage-dismiss="' + escapeHTML(g.id) + '">Dismiss</button>' +
+                  '<div class="coverage-row-actions">' +
+                    '<button type="button" class="btn" data-coverage-gap-want="' + escapeHTML(g.id) + '" aria-pressed="' + (sel === "want" ? "true" : "false") + '">I want this</button>' +
+                    '<button type="button" class="btn" data-coverage-gap-dismiss="' + escapeHTML(g.id) + '" aria-pressed="' + (sel === "dismiss" ? "true" : "false") + '">Not relevant</button>' +
                   "</div>" +
                 "</div>"
               );
-            }).join("")
-          : '<div class="meta">No immediate setup or import actions parsed from this check-in.</div>';
-
-        const codeCardsHtml = codeOpps.length
-          ? codeOpps.map(renderCoverageWorkCard).join("")
-          : '<div class="meta">No missing support opportunities parsed from this check-in.</div>';
-
-        const unmatchedHtml = (res.unmatched_mentions && res.unmatched_mentions.length)
-          ? '<div class="meta" style="grid-column:1/-1">Also noted: ' + escapeHTML(res.unmatched_mentions.join(", ")) + "</div>"
-          : "";
-
-        resultsHtml =
-          '<div id="coverage-checkin-results">' +
-            '<div class="coverage-results-grid">' +
-              '<div class="coverage-result-group" id="coverage-result-capture-now">' +
-                "<h4>Ready to capture now <span class=\"badge badge-orange\">" + escapeHTML(String(captureNow.length)) + "</span></h4>" +
-                captureCardsHtml +
-              "</div>" +
-              '<div class="coverage-result-group" id="coverage-result-code-work">' +
-                "<h4>Needs Aegis support (code work) <span class=\"badge badge-blue\">" + escapeHTML(String(codeOpps.length)) + "</span></h4>" +
-                '<div class="meta">Scrubbed, generalized work proposals without personal identifiers or raw prose.</div>' +
-                codeCardsHtml +
-                unmatchedHtml +
-                '<div class="coverage-work-actions" style="margin-top:auto; padding-top:0.35rem; border-top:1px solid var(--border)">' +
-                  '<button type="button" class="btn" id="coverage-capture-bundle" data-coverage-capture-bundle="1"' + (coverageState.bundleBusy ? " disabled" : "") + ">" +
-                    (coverageState.bundleBusy ? "Capturing bundle…" : "Capture coverage bundle") +
-                  "</button>" +
-                "</div>" +
-                renderCoverageBundleBox() +
-              "</div>" +
-            "</div>" +
-          "</div>";
-      }
-    } else if (activeCodeGaps.length > 0 || activeOpenOpGaps.length > 0) {
-      // Even before submitting free-text, surface actionable capture items and
-      // code-work proposals (with queue / copy brief / dismiss / capture bundle).
-      const capList = activeWantedOpGaps.length ? activeWantedOpGaps : activeOpenOpGaps.slice(0, 6);
-      const codeList = activeCodeGaps;
-      resultsHtml =
-        '<div id="coverage-checkin-results">' +
-          '<div class="coverage-results-grid">' +
-            '<div class="coverage-result-group" id="coverage-result-capture-now">' +
-              "<h4>Ready to capture now <span class=\"badge badge-orange\">" + escapeHTML(String(capList.length)) + "</span></h4>" +
-              (capList.length
-                ? capList.map((g) => {
-                    const actBtn = g.action ? renderCoverageActionControl(g.action, g, { primary: false }) : "";
-                    return (
-                      '<div class="coverage-work-card">' +
-                        '<div class="coverage-work-head">' +
-                          '<span class="coverage-work-title">' + escapeHTML(g.title) + "</span>" +
-                          '<span class="badge badge-orange" style="margin-left:auto">' + escapeHTML(coverageCategoryLabel(g.category)) + "</span>" +
-                        "</div>" +
-                        (g.summary ? '<div class="meta">' + escapeHTML(g.summary) + "</div>" : "") +
-                        (actBtn ? '<div class="coverage-work-actions">' + actBtn + "</div>" : "") +
-                      "</div>"
-                    );
-                  }).join("")
-                : '<div class="meta">No setup actions needed right now.</div>') +
-            "</div>" +
-            '<div class="coverage-result-group" id="coverage-result-code-work">' +
-              "<h4>Needs Aegis support (code work) <span class=\"badge badge-blue\">" + escapeHTML(String(codeList.length)) + "</span></h4>" +
-              '<div class="meta">Scrubbed, generalized work proposals ready for approval and ticketing.</div>' +
-              (codeList.length
-                ? codeList.map(renderCoverageWorkCard).join("")
-                : '<div class="meta">No code gaps detected on connected sources yet.</div>') +
-              '<div class="coverage-work-actions" style="margin-top:auto; padding-top:0.35rem; border-top:1px solid var(--border)">' +
-                '<button type="button" class="btn" id="coverage-capture-bundle" data-coverage-capture-bundle="1"' + (coverageState.bundleBusy ? " disabled" : "") + ">" +
-                  (coverageState.bundleBusy ? "Capturing bundle…" : "Capture coverage bundle") +
-                "</button>" +
-              "</div>" +
-              renderCoverageBundleBox() +
-            "</div>" +
-          "</div>" +
-        "</div>";
-    }
-
-    // Detected gaps list with "I want this" / "Not relevant to me" toggles.
-    const activeGaps = gaps.filter((g) => g.status !== "dismissed" && g.status !== "resolved");
-    const dismissedGaps = gaps.filter((g) => g.status === "dismissed");
-    let displayedActive = activeGaps;
-    let focusFilterToggleHtml = "";
-    if ((coverageState.focusKind || coverageState.focusService) && !coverageState.showAllGaps) {
-      const matching = activeGaps.filter((g) =>
-        (coverageState.focusKind && g.kind === coverageState.focusKind) ||
-        (coverageState.focusService && g.service === coverageState.focusService)
-      );
-      displayedActive = matching;
-      focusFilterToggleHtml =
-        '<button type="button" class="link-btn" data-coverage-toggle-all-gaps="1">' +
-          (matching.length
-            ? "Showing " + matching.length + " of " + activeGaps.length + " detected gap" + (activeGaps.length === 1 ? "" : "s") + " — show all"
-            : "No gaps directly on " + escapeHTML(focusLabel) + " — show all " + activeGaps.length + " detected gap" + (activeGaps.length === 1 ? "" : "s")) +
-        "</button>";
-    }
-
-    const detectedRowsHtml = displayedActive.length
-      ? displayedActive.map((g) => {
-          const selVal = effectiveGapSelection(g);
-          const wantOn = selVal === "want";
-          const dismissOn = selVal === "dismiss";
-          const actBtn = g.action ? renderCoverageActionControl(g.action, g, { primary: false }) : "";
-          const isCode = coverageIsCodeWorkGap(g) && g.work_item;
-          return (
-            '<div class="coverage-gap-row" data-coverage-gap-row="' + escapeHTML(g.id) + '">' +
-              '<div class="coverage-gap-head">' +
-                '<span class="coverage-work-title">' + escapeHTML(g.title) + "</span>" +
-                '<div class="coverage-work-badges">' +
-                  (g.priority ? '<span class="badge badge-gray">' + escapeHTML(g.priority) + "</span>" : "") +
-                  '<span class="badge ' + (coverageIsOperatorGap(g) ? "badge-orange" : "badge-blue") + '">' + escapeHTML(coverageCategoryLabel(g.category)) + "</span>" +
-                  (g.status && g.status !== "open" ? coverageStatusBadge(g.status, g.ticket_number, g.ticket_url) : "") +
-                "</div>" +
-              "</div>" +
-              (g.summary ? '<div class="meta">' + escapeHTML(g.summary) + "</div>" : "") +
-              '<div class="coverage-work-actions">' +
-                '<button type="button" class="coverage-toggle-btn" data-coverage-gap-want="' + escapeHTML(g.id) + '" aria-pressed="' + (wantOn ? "true" : "false") + '">I want this</button>' +
-                '<button type="button" class="coverage-toggle-btn dismiss-toggle" data-coverage-gap-dismiss="' + escapeHTML(g.id) + '" aria-pressed="' + (dismissOn ? "true" : "false") + '">Not relevant to me</button>' +
-                actBtn +
-                (isCode && g.status !== "queued" && g.status !== "ticketed"
-                  ? '<button type="button" class="btn" data-coverage-queue="' + escapeHTML(g.id) + '">Approve &amp; queue work</button>'
-                  : "") +
-              "</div>" +
-            "</div>"
-          );
-        }).join("")
-      : '<div class="meta">No active coverage gaps detected right now.</div>';
-
-    const pendingBarHtml = sel.total > 0
-      ? '<div class="coverage-feedback" id="coverage-pending-bar">' +
-          "<span>" + escapeHTML(String(sel.total)) + " gap " + (sel.total === 1 ? "choice" : "choices") + " selected.</span>" +
-          '<button type="button" class="btn btn-primary" data-coverage-save-choices="1"' + (coverageState.submitting ? " disabled" : "") + ">Save gap choices</button>" +
-        "</div>"
-      : "";
-
-    const dismissedHtml = dismissedGaps.length
-      ? '<details id="coverage-dismissed-section" style="margin-top:0.5rem">' +
-          '<summary class="meta" style="cursor:pointer">Dismissed gaps (' + dismissedGaps.length + ")</summary>" +
-          '<div class="coverage-gap-list" style="margin-top:0.45rem">' +
-            dismissedGaps.map((g) =>
-              '<div class="coverage-gap-row is-dismissed">' +
-                '<div class="coverage-gap-head">' +
-                  '<span class="coverage-work-title">' + escapeHTML(g.title) + "</span>" +
-                  '<div class="coverage-work-badges"><span class="badge badge-gray">dismissed</span></div>' +
-                "</div>" +
-                (g.summary ? '<div class="meta">' + escapeHTML(g.summary) + "</div>" : "") +
-                '<div class="coverage-work-actions">' +
-                  '<button type="button" class="btn" data-coverage-reopen="' + escapeHTML(g.id) + '">Reopen</button>' +
-                "</div>" +
-              "</div>"
-            ).join("") +
+            }).join("") +
           "</div>" +
         "</details>"
       : "";
 
-    drawer.innerHTML =
-      '<div class="coverage-drawer-header">' +
-        '<h3>Coverage check-in</h3>' +
-        '<span class="meta">' + escapeHTML((sum.kinds_capturing || 0) + "/" + (sum.kinds_total || 0) + " capturing · " + (sum.kinds_confirmed || 0) + "/" + (sum.kinds_total || 0) + " confirmed") + "</span>" +
-        '<div class="grow"></div>' +
-        '<button type="button" class="btn" data-coverage-close="1">Close</button>' +
-      "</div>" +
-      feedbackHtml +
-      focusBannerHtml +
-      promptHtml +
-      resultsHtml +
-      '<div id="coverage-detected-gaps">' +
-        '<div class="coverage-section-title">' +
-          "<span>Detected gaps</span>" +
-          (focusFilterToggleHtml ? '<span class="meta" style="font-weight:400">' + focusFilterToggleHtml + "</span>" : "") +
-        "</div>" +
-        pendingBarHtml +
-        '<div class="coverage-gap-list">' + detectedRowsHtml + "</div>" +
-        dismissedHtml +
-      "</div>" +
-      '<details id="coverage-kinds-details"' + (focusKindObj ? " open" : "") + ">" +
-        '<summary class="meta" style="cursor:pointer">Library kind completeness (' + (sum.kinds_confirmed || 0) + "/" + (sum.kinds_total || 0) + " confirmed)</summary>" +
-        '<div class="coverage-kind-list" id="coverage-kinds-list" style="margin-top:0.5rem">' + kindRowsHtml + "</div>" +
-      "</details>";
-
-    bindCoverageDrawerEvents(drawer);
+    return (
+      '<p class="coverage-intro">Tell us what this summary missed or what other data Aegis isn\'t capturing yet. Add each source or piece of data you want included.</p>' +
+      errorHtml +
+      '<div class="coverage-missing-cards" id="coverage-missing-items">' + itemsHtml + "</div>" +
+      '<div><button type="button" class="btn" id="coverage-add-missing-item">+ Add another missing item</button></div>' +
+      extraGapsHtml
+    );
   }
 
-  function bindCoverageDrawerEvents(drawer) {
-    const missingInput = $("coverage-missing-input");
-    if (missingInput) {
-      missingInput.addEventListener("input", () => {
-        coverageState.draftResponse = missingInput.value;
-      });
+  function renderWizardStep3(ass) {
+    const res = coverageState.checkInResult;
+    const feedbackHtml = coverageState.actionFeedback
+      ? '<div class="coverage-feedback ok" role="status">' + escapeHTML(coverageState.actionFeedback) + "</div>"
+      : "";
+    const errorHtml = coverageState.wizardError
+      ? '<div class="coverage-feedback err" role="alert">' + escapeHTML(coverageState.wizardError) + "</div>"
+      : "";
+
+    if (!res) {
+      return (
+        feedbackHtml +
+        '<div class="coverage-card ok">' +
+          "<strong>Everything looks up to date.</strong>" +
+          '<span class="coverage-row-sub">All library kinds have been reviewed. You can close this window or go back to add missing data.</span>' +
+        "</div>"
+      );
     }
-    drawer.querySelectorAll("[data-coverage-close]").forEach((btn) => {
-      btn.addEventListener("click", () => toggleHomeCoverageCheckIn());
+
+    const isComplete = !!(res.checkin && res.checkin.complete);
+    const isSummaryAccurateOnly = !!(res.checkin && res.checkin.summary_accurate && !isComplete);
+    if (isSummaryAccurateOnly) {
+      const when = coverageFormatDate(res.checkin.at);
+      return (
+        feedbackHtml +
+        '<div class="coverage-card ok" id="coverage-step3-summary-accurate">' +
+          "<strong>Daily summary confirmed accurate.</strong>" +
+          '<span class="coverage-row-sub">' +
+            escapeHTML("Noted that nothing was missed in your recent activity summary" + (when ? " on " + when : "") + ". Your library completeness settings were left unchanged.") +
+          "</span>" +
+        "</div>" +
+        '<p class="coverage-intro">You can close this window, or tell us if any older library data is missing.</p>'
+      );
+    }
+    if (isComplete) {
+      const confCount = (res.checkin.confirmed_kinds || []).length;
+      const when = coverageFormatDate(res.checkin.at);
+      const disCount = (res.dismissed || []).length;
+      return (
+        feedbackHtml +
+        '<div class="coverage-card ok" id="coverage-step3-confirmed">' +
+          "<strong>All your data is confirmed captured.</strong>" +
+          '<span class="coverage-row-sub">' +
+            escapeHTML((confCount ? confCount + " library kind" + (confCount === 1 ? "" : "s") + " marked complete" : "Coverage check-in saved") +
+              (when ? " on " + when : "") +
+              (disCount ? " · " + disCount + " item" + (disCount === 1 ? "" : "s") + " marked not relevant" : "")) +
+          ".</span>" +
+        "</div>" +
+        '<p class="coverage-intro">Your library switches and Overview Map now reflect this confirmation. If new data appears later, you can report it anytime from the Library tab or Home.</p>'
+      );
+    }
+
+    // 1. Ready to capture now
+    const captureNow = [];
+    const seenCap = {};
+    (res.capture_now || []).forEach((g) => {
+      if (g && g.id && !seenCap[g.id]) { seenCap[g.id] = true; captureNow.push(g); }
     });
-    drawer.querySelectorAll("[data-coverage-clear-focus]").forEach((btn) => {
+    (ass.gaps || []).forEach((g) => {
+      if (g && coverageIsOperatorGap(g) && g.status === "wanted" && !seenCap[g.id]) {
+        seenCap[g.id] = true;
+        captureNow.push(g);
+      }
+    });
+
+    // 2. Noted for future Aegis support (plain English, no project-admin jargon!)
+    const codeOpps = [];
+    const seenCode = {};
+    (res.code_opportunities || []).forEach((g) => {
+      if (g && g.id && !seenCode[g.id]) { seenCode[g.id] = true; codeOpps.push(g); }
+    });
+    (ass.gaps || []).forEach((g) => {
+      if (g && g.category === "support_gap" && g.status !== "dismissed" && g.status !== "resolved" && !seenCode[g.id]) {
+        seenCode[g.id] = true;
+        codeOpps.push(g);
+      }
+    });
+
+    let captureHtml = "";
+    if (captureNow.length) {
+      captureHtml =
+        "<section>" +
+          '<div class="coverage-section-title"><span>Ready to capture now (' + captureNow.length + ")</span></div>" +
+          '<p class="coverage-intro" style="margin-bottom:0.45rem">Aegis already supports these — you can start capturing them right away:</p>' +
+          '<div class="coverage-outcome-list" id="coverage-result-capture-now">' +
+            captureNow.map((g) => {
+              const actBtn = g.action ? renderCoverageActionControl(g.action, g, { primary: true }) : "";
+              return (
+                '<div class="coverage-outcome-row">' +
+                  '<div class="coverage-row-main">' +
+                    '<span class="coverage-row-title">' + escapeHTML(g.title) + "</span>" +
+                    (g.summary ? '<span class="coverage-row-sub">' + escapeHTML(g.summary) + "</span>" : "") +
+                  "</div>" +
+                  '<div class="coverage-row-actions">' +
+                    actBtn +
+                    '<button type="button" class="btn" data-coverage-dismiss="' + escapeHTML(g.id) + '">Not relevant</button>' +
+                  "</div>" +
+                "</div>"
+              );
+            }).join("") +
+          "</div>" +
+        "</section>";
+    }
+
+    let notedHtml = "";
+    if (codeOpps.length) {
+      notedHtml =
+        "<section>" +
+          '<div class="coverage-section-title"><span>Noted for future Aegis support (' + codeOpps.length + ")</span></div>" +
+          '<p class="coverage-intro" style="margin-bottom:0.45rem">Aegis does not capture these yet. Your details have been saved so this gap is tracked:</p>' +
+          '<div class="coverage-outcome-list" id="coverage-result-noted">' +
+            codeOpps.map((g) => {
+              const accessTxt = g.access_method ? coverageAccessLabel(g.access_method) : "";
+              const subBits = [g.summary || "", accessTxt && (!g.summary || g.summary.indexOf(accessTxt) === -1) ? accessTxt : ""].filter(Boolean);
+              return (
+                '<div class="coverage-outcome-row">' +
+                  '<div class="coverage-row-main">' +
+                    '<span class="coverage-row-title">' + escapeHTML(g.title) + "</span>" +
+                    (subBits.length ? '<span class="coverage-row-sub">' + escapeHTML(subBits.join(" · ")) + "</span>" : "") +
+                  "</div>" +
+                  '<div class="coverage-row-actions">' +
+                    '<span class="badge badge-blue">Noted</span>' +
+                    '<button type="button" class="btn" data-coverage-dismiss="' + escapeHTML(g.id) + '">Remove</button>' +
+                  "</div>" +
+                "</div>"
+              );
+            }).join("") +
+          "</div>" +
+        "</section>";
+    }
+
+    const emptyHtml = !captureNow.length && !codeOpps.length
+      ? '<div class="coverage-card info"><strong>Preferences saved.</strong><span class="coverage-row-sub">Your check-in selections and confirmations have been updated.</span></div>'
+      : "";
+
+    return feedbackHtml + errorHtml + captureHtml + notedHtml + emptyHtml;
+  }
+
+  function renderWizardFooter(ass) {
+    const busy = coverageState.submitting ? " disabled" : "";
+    if (coverageState.step === 1) {
+      const lastDate = coverageFormatDate(ass.last_checkin_at);
+      const note = lastDate ? "Last checked in " + lastDate : "Not checked in yet";
+      return (
+        '<span class="coverage-footer-note">' + escapeHTML(note) + "</span>" +
+        '<div class="grow"></div>' +
+        '<button type="button" class="btn" id="coverage-summary-accurate" data-coverage-summary-accurate="1"' + busy + ">" +
+          (coverageState.submitting ? "Saving…" : "No, nothing was missed") +
+        "</button>" +
+        '<button type="button" class="btn btn-primary" id="coverage-go-step2" data-coverage-go-step2="1"' + busy + '>Yes, something is missing →</button>'
+      );
+    }
+    if (coverageState.step === 2) {
+      return (
+        '<button type="button" class="btn" id="coverage-wiz-back" data-coverage-wiz-back="1">← Back</button>' +
+        '<div class="grow"></div>' +
+        '<button type="button" class="btn btn-primary" id="coverage-submit-wizard" data-coverage-submit-wizard="1"' + busy + ">" +
+          (coverageState.submitting ? "Saving…" : "Save check-in →") +
+        "</button>"
+      );
+    }
+    return (
+      '<button type="button" class="btn" id="coverage-wiz-back" data-coverage-wiz-back="1">← Back</button>' +
+      '<div class="grow"></div>' +
+      '<button type="button" class="btn btn-primary" id="coverage-wiz-done" data-coverage-wiz-done="1">Done</button>'
+    );
+  }
+
+  function bindCoverageWizardEvents() {
+    const modal = $("coverage-wizard");
+    if (!modal) return;
+
+    const closeBtn = $("coverage-wizard-close");
+    if (closeBtn) closeBtn.onclick = () => closeCoverageWizard();
+
+    const backdropClick = (e) => {
+      if (e.target === modal) closeCoverageWizard();
+    };
+    modal.onclick = backdropClick;
+
+    modal.querySelectorAll("[data-coverage-step]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        syncMissingDraftsFromDom();
+        setCoverageWizardStep(parseInt(btn.getAttribute("data-coverage-step"), 10));
+      });
+    });
+
+    modal.querySelectorAll("[data-coverage-wiz-back]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        syncMissingDraftsFromDom();
+        setCoverageWizardStep(coverageState.step - 1);
+      });
+    });
+
+    modal.querySelectorAll("[data-coverage-wiz-done]").forEach((btn) => {
+      btn.addEventListener("click", () => closeCoverageWizard());
+    });
+
+    modal.querySelectorAll("[data-coverage-clear-focus]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        syncMissingDraftsFromDom();
         coverageState.focusKind = "";
         coverageState.focusService = "";
-        coverageState.showAllGaps = false;
-        renderCoverageCheckIn();
+        coverageState.showAllGaps = true;
+        renderCoverageWizard();
       });
     });
-    drawer.querySelectorAll("[data-coverage-toggle-all-gaps]").forEach((btn) => {
+
+    modal.querySelectorAll("[data-coverage-go-step2]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        coverageState.showAllGaps = !coverageState.showAllGaps;
-        renderCoverageCheckIn();
+        syncMissingDraftsFromDom();
+        setCoverageWizardStep(2);
       });
     });
-    drawer.querySelectorAll("[data-coverage-confirm-all]").forEach((btn) => {
+
+    modal.querySelectorAll("[data-coverage-summary-accurate]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        syncMissingDraftsFromDom();
+        const choices = collectGapSelectionArrays();
+        submitCoverageCheckIn({
+          summary_accurate: true,
+          want_gap_ids: choices.want_gap_ids,
+          dismiss_gap_ids: choices.dismiss_gap_ids,
+        }, "Confirmed that this daily summary did not miss anything.", 3);
+      });
+    });
+
+    modal.querySelectorAll("[data-coverage-activity-window]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const nextWin = sel.value || "24h";
+        refreshCoverageActivity(nextWin, true);
+      });
+    });
+
+    modal.querySelectorAll("[data-coverage-activity-refresh]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        refreshCoverageActivity(coverageState.activityWindow || "24h", true);
+      });
+    });
+
+    const passiveDetails = $("coverage-activity-passive-details");
+    if (passiveDetails) {
+      passiveDetails.addEventListener("toggle", () => {
+        coverageState.passiveOpen = !!passiveDetails.open;
+      });
+    }
+    const libDetails = $("coverage-library-details");
+    if (libDetails) {
+      libDetails.addEventListener("toggle", () => {
+        coverageState.libraryDetailsOpen = !!libDetails.open;
+      });
+    }
+    const gapsMore = $("coverage-activity-gaps-more");
+    if (gapsMore) {
+      gapsMore.addEventListener("toggle", () => {
+        coverageState.gapsExpanded = !!gapsMore.open;
+      });
+    }
+    modal.querySelectorAll("[data-activity-expand-key]").forEach((det) => {
+      det.addEventListener("toggle", () => {
+        const key = det.getAttribute("data-activity-expand-key") || "";
+        if (!key) return;
+        if (!coverageState.expandedActivityKinds) coverageState.expandedActivityKinds = {};
+        coverageState.expandedActivityKinds[key] = !!det.open;
+      });
+    });
+
+    modal.querySelectorAll("[data-coverage-confirm-all]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        syncMissingDraftsFromDom();
         const choices = collectGapSelectionArrays();
         submitCoverageCheckIn({
           complete: true,
           want_gap_ids: choices.want_gap_ids,
           dismiss_gap_ids: choices.dismiss_gap_ids,
-        }, "Confirmed that Aegis captured all your data.");
+        }, "Confirmed that Aegis captured all your data.", 3);
       });
     });
-    drawer.querySelectorAll("[data-coverage-submit-missing]").forEach((btn) => {
+
+    modal.querySelectorAll("[data-coverage-kind-toggle]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const inp = $("coverage-missing-input");
-        const text = (inp ? inp.value : coverageState.draftResponse || "").trim();
-        coverageState.draftResponse = text;
-        const choices = collectGapSelectionArrays();
-        if (!text && choices.total === 0) {
-          setCoverageFeedback("Describe what data is missing, toggle a gap below, or click “Yes, Aegis captured all my data”.", "err");
-          renderCoverageCheckIn();
-          focusCoverageInput();
-          return;
-        }
-        const payload = {
-          complete: false,
-          want_gap_ids: choices.want_gap_ids,
-          dismiss_gap_ids: choices.dismiss_gap_ids,
-        };
-        if (text) payload.response = text;
-        submitCoverageCheckIn(payload);
+        syncMissingDraftsFromDom();
+        const kind = btn.getAttribute("data-coverage-kind-toggle") || "";
+        if (!kind) return;
+        const own = ownershipByKind[kind] || ((coverageState.assessment && coverageState.assessment.kinds || []).find((k) => k && k.kind === kind));
+        toggleKindOwnershipFromCoverage(kind, !!(own && own.confirmed));
       });
     });
-    drawer.querySelectorAll("[data-coverage-save-choices]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const inp = $("coverage-missing-input");
-        const text = (inp ? inp.value : coverageState.draftResponse || "").trim();
-        coverageState.draftResponse = text;
-        const choices = collectGapSelectionArrays();
-        const payload = {
-          complete: false,
-          want_gap_ids: choices.want_gap_ids,
-          dismiss_gap_ids: choices.dismiss_gap_ids,
-        };
-        if (text) payload.response = text;
-        submitCoverageCheckIn(payload, "Saved gap preferences.");
-      });
-    });
-    drawer.querySelectorAll("[data-coverage-gap-want]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const gid = btn.getAttribute("data-coverage-gap-want") || "";
-        if (!gid) return;
-        const gap = coverageGapById(gid);
-        coverageState.gapSelections[gid] = effectiveGapSelection(gap) === "want" ? "" : "want";
-        renderCoverageCheckIn();
-      });
-    });
-    drawer.querySelectorAll("[data-coverage-gap-dismiss]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const gid = btn.getAttribute("data-coverage-gap-dismiss") || "";
-        if (!gid) return;
-        const gap = coverageGapById(gid);
-        coverageState.gapSelections[gid] = effectiveGapSelection(gap) === "dismiss" ? "" : "dismiss";
-        renderCoverageCheckIn();
-      });
-    });
-    drawer.querySelectorAll("[data-coverage-action]").forEach((el) => {
+
+    modal.querySelectorAll("[data-coverage-action]").forEach((el) => {
       el.addEventListener("click", (e) => {
         const kind = el.getAttribute("data-coverage-action") || "";
-        if (kind === "connect") return;
+        if (kind === "connect") {
+          closeCoverageWizard();
+          return;
+        }
         e.preventDefault();
         const gap = {
           id: el.getAttribute("data-gap-id") || "",
@@ -10455,48 +10971,239 @@ function selectTab(name, opts) {
         }, gap);
       });
     });
-    drawer.querySelectorAll("[data-coverage-confirm-kind]").forEach((btn) => {
+
+    modal.querySelectorAll("[data-coverage-gap-dismiss]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const kind = btn.getAttribute("data-coverage-confirm-kind") || "";
-        if (kind) submitCoverageCheckIn({ complete: false, confirm_kinds: [kind] }, "Confirmed completeness for " + kind + ".");
+        syncMissingDraftsFromDom();
+        const gid = btn.getAttribute("data-coverage-gap-dismiss") || "";
+        if (!gid) return;
+        const gap = coverageGapById(gid);
+        const prev = effectiveGapSelection(gap);
+        coverageState.gapSelections[gid] = prev === "dismiss" ? "" : "dismiss";
+        renderCoverageWizard();
       });
     });
-    drawer.querySelectorAll("[data-coverage-kind-toggle]").forEach((btn) => {
+
+    modal.querySelectorAll("[data-coverage-gap-want]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const kind = btn.getAttribute("data-coverage-kind-toggle") || "";
-        if (!kind) return;
-        const own = ownershipByKind[kind] || ((coverageState.assessment && coverageState.assessment.kinds || []).find((k) => k && k.kind === kind));
-        toggleKindOwnershipFromCoverage(kind, !!(own && own.confirmed));
+        syncMissingDraftsFromDom();
+        const gid = btn.getAttribute("data-coverage-gap-want") || "";
+        if (!gid) return;
+        const gap = coverageGapById(gid);
+        const prev = effectiveGapSelection(gap);
+        coverageState.gapSelections[gid] = prev === "want" ? "" : "want";
+        renderCoverageWizard();
       });
     });
-    drawer.querySelectorAll("[data-coverage-queue]").forEach((btn) => {
+
+    // Structured missing-data form controls (Step 2)
+    modal.querySelectorAll("[data-mi-field]").forEach((el) => {
+      const field = el.getAttribute("data-mi-field");
+      const idx = parseInt(el.getAttribute("data-mi-idx"), 10);
+      const handler = () => {
+        syncMissingDraftsFromDom();
+        if (field === "data_kind") {
+          renderCoverageWizard();
+          const nextEl = $("cov-mi-source-" + idx);
+          if (nextEl && typeof nextEl.focus === "function") nextEl.focus();
+        } else if (field === "access_method") {
+          const helpEl = el.parentElement ? el.parentElement.querySelector(".coverage-field-help") : null;
+          const methods = (coverageState.assessment && coverageState.assessment.access_methods) || [];
+          const found = methods.find((m) => m && m.id === el.value);
+          if (helpEl) helpEl.textContent = (found && found.description) || "";
+        }
+      };
+      el.addEventListener(field === "data_kind" || field === "access_method" ? "change" : "input", handler);
+    });
+
+    const addItemBtn = $("coverage-add-missing-item");
+    if (addItemBtn) {
+      addItemBtn.addEventListener("click", () => {
+        syncMissingDraftsFromDom();
+        coverageState.missingDraftItems.push(coverageEmptyMissingItem(""));
+        renderCoverageWizard();
+        const inputs = modal.querySelectorAll('[data-mi-field="data_kind"]');
+        if (inputs.length) inputs[inputs.length - 1].focus();
+      });
+    }
+
+    modal.querySelectorAll("[data-coverage-remove-item]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const gid = btn.getAttribute("data-coverage-queue") || "";
-        if (gid) queueCoverageGap(gid);
+        syncMissingDraftsFromDom();
+        const idx = parseInt(btn.getAttribute("data-coverage-remove-item"), 10);
+        if (Number.isFinite(idx) && coverageState.missingDraftItems.length > 1) {
+          coverageState.missingDraftItems.splice(idx, 1);
+          renderCoverageWizard();
+        }
       });
     });
-    drawer.querySelectorAll("[data-coverage-copy-brief]").forEach((btn) => {
+
+    modal.querySelectorAll("[data-coverage-submit-wizard]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const gid = btn.getAttribute("data-coverage-copy-brief") || "";
-        if (gid) copyCoverageIssueBrief(gid);
+        syncMissingDraftsFromDom();
+        const cleaned = [];
+        for (let i = 0; i < coverageState.missingDraftItems.length; i++) {
+          const it = coverageState.missingDraftItems[i];
+          const kind = String(it.data_kind || "").trim();
+          const label = String(it.data_label || "").trim();
+          const src = String(it.source_name || "").trim();
+          const method = String(it.access_method || "other").trim();
+          const hint = String(it.location_hint || "").trim();
+          if (!kind && !label && !src && !hint) continue;
+          if (kind === "other" && !label && !src) {
+            coverageState.wizardError = "Item #" + (i + 1) + ": describe what kind of data is missing or where it is found.";
+            renderCoverageWizard();
+            return;
+          }
+          if (!kind && !src && !label) {
+            coverageState.wizardError = "Item #" + (i + 1) + ": choose a kind of data or enter where it is found.";
+            renderCoverageWizard();
+            return;
+          }
+          cleaned.push({
+            data_kind: kind || "other",
+            data_label: label,
+            source_name: src,
+            access_method: method,
+            location_hint: hint,
+          });
+        }
+        const choices = collectGapSelectionArrays();
+        if (!cleaned.length && choices.total === 0) {
+          coverageState.wizardError = "Add at least one missing data item, or go back and confirm nothing was missed.";
+          renderCoverageWizard();
+          return;
+        }
+        submitCoverageCheckIn({
+          complete: false,
+          missing_items: cleaned,
+          want_gap_ids: choices.want_gap_ids,
+          dismiss_gap_ids: choices.dismiss_gap_ids,
+        }, "Coverage check-in saved.", 3);
       });
     });
-    drawer.querySelectorAll("[data-coverage-dismiss]").forEach((btn) => {
+
+    modal.querySelectorAll("[data-coverage-dismiss]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const gid = btn.getAttribute("data-coverage-dismiss") || "";
         if (gid) dismissCoverageGap(gid);
       });
     });
-    drawer.querySelectorAll("[data-coverage-reopen]").forEach((btn) => {
+    modal.querySelectorAll("[data-coverage-reopen-gap]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const gid = btn.getAttribute("data-coverage-reopen") || "";
+        const gid = btn.getAttribute("data-coverage-reopen-gap") || "";
         if (gid) reopenCoverageGap(gid);
       });
     });
-    drawer.querySelectorAll("[data-coverage-capture-bundle]").forEach((btn) => {
-      btn.addEventListener("click", () => captureCoverageBundle());
+  }
+
+  // --- Advanced tab: Data coverage maintenance & bundle capture ---
+  function renderCoverageMaintenance() {
+    const host = $("coverage-maint-body");
+    if (!host) return;
+    const bundleBtn = $("coverage-capture-bundle");
+    if (bundleBtn) {
+      bundleBtn.disabled = coverageState.bundleBusy;
+      bundleBtn.textContent = coverageState.bundleBusy ? "Capturing bundle…" : "Capture coverage bundle";
+    }
+    const bundleBox = $("coverage-bundle-result");
+    if (bundleBox) {
+      if (coverageState.bundleResult && coverageState.bundleResult.bundle) {
+        const b = coverageState.bundleResult.bundle;
+        const qCount = (b.queued_work_items || []).length;
+        const cCount = (b.candidate_gaps || []).length;
+        const dCount = (b.dismissed_signatures || []).length;
+        bundleBox.hidden = false;
+        bundleBox.innerHTML =
+          "<strong>Redacted coverage bundle saved:</strong> <code>" + escapeHTML(coverageState.bundleResult.path || "") + "</code>" +
+          '<div class="meta" style="margin-top:0.25rem">' +
+            escapeHTML(qCount + " queued work " + (qCount === 1 ? "item" : "items") +
+              " · " + cCount + " candidate " + (cCount === 1 ? "gap" : "gaps") +
+              " · " + dCount + " dismissed") +
+          "</div>";
+      } else {
+        bundleBox.hidden = true;
+        bundleBox.innerHTML = "";
+      }
+    }
+
+    const ass = coverageState.assessment;
+    if (!ass) {
+      host.innerHTML = '<div class="empty">' + escapeHTML(coverageState.error || "Loading data coverage details…") + "</div>";
+      return;
+    }
+    const sum = ass.summary || {};
+    const codeGaps = (ass.gaps || []).filter((g) => coverageIsCodeWorkGap(g) && g.status !== "dismissed" && g.status !== "resolved");
+    const summaryLine =
+      '<div class="coverage-summary-chips" style="margin-bottom:0.75rem">' +
+        '<span class="coverage-chip">' + escapeHTML((sum.kinds_capturing || 0) + "/" + (sum.kinds_total || 0) + " capturing") + "</span>" +
+        '<span class="coverage-chip ok">' + escapeHTML((sum.kinds_confirmed || 0) + "/" + (sum.kinds_total || 0) + " confirmed") + "</span>" +
+        '<span class="coverage-chip">' + escapeHTML((sum.support_gaps || 0) + " user-noted") + "</span>" +
+        '<span class="coverage-chip">' + escapeHTML((sum.queued_work_items || 0) + " queued") + "</span>" +
+      "</div>";
+
+    if (!codeGaps.length) {
+      host.innerHTML = summaryLine + '<div class="meta">No open code or capability gaps recorded.</div>';
+      return;
+    }
+
+    const rowsHtml = codeGaps.map((g) => {
+      const wi = g.work_item || {};
+      const status = g.status || (wi.status === "queued" ? "queued" : "proposed");
+      const isQueued = status === "queued" || status === "ticketed";
+      const wkLabel = coverageWorkKindLabel(wi.work_kind);
+      const copied = coverageState.copiedBriefId === g.id;
+      return (
+        '<div class="coverage-outcome-row" style="flex-direction:column; align-items:stretch; gap:0.35rem" data-coverage-work-card="' + escapeHTML(g.id) + '">' +
+          '<div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.4rem">' +
+            '<span class="coverage-row-title">' + escapeHTML(wi.title || g.title) + "</span>" +
+            '<span class="badge badge-blue">' + escapeHTML(coverageCategoryLabel(g.category)) + "</span>" +
+            (wkLabel ? '<span class="badge badge-gray">' + escapeHTML(wkLabel) + "</span>" : "") +
+            '<span class="badge ' + (isQueued ? "badge-green" : "badge-gray") + '" style="margin-left:auto">' + escapeHTML(status) + "</span>" +
+          "</div>" +
+          (wi.proposed_scope || g.summary ? '<div class="coverage-row-sub">' + escapeHTML(wi.proposed_scope || g.summary) + "</div>" : "") +
+          (wi.signature ? '<div class="meta">Signature: <code>' + escapeHTML(wi.signature) + "</code></div>" : "") +
+          '<div class="coverage-row-actions">' +
+            '<button type="button" class="btn' + (isQueued ? "" : " btn-primary") + '" data-coverage-queue="' + escapeHTML(g.id) + '"' + (isQueued ? " disabled" : "") + ">" +
+              (status === "ticketed" ? "Ticketed" : status === "queued" ? "Queued" : "Approve &amp; queue work") +
+            "</button>" +
+            '<button type="button" class="btn" data-coverage-copy-brief="' + escapeHTML(g.id) + '">' +
+              (copied ? "Copied" : "Copy issue brief") +
+            "</button>" +
+            '<button type="button" class="btn" data-coverage-dismiss-maint="' + escapeHTML(g.id) + '">Dismiss</button>' +
+          "</div>" +
+        "</div>"
+      );
+    }).join("");
+
+    host.innerHTML = summaryLine + '<div class="coverage-outcome-list">' + rowsHtml + "</div>";
+
+    host.querySelectorAll("[data-coverage-queue]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const gid = btn.getAttribute("data-coverage-queue") || "";
+        if (gid) queueCoverageGap(gid);
+      });
+    });
+    host.querySelectorAll("[data-coverage-copy-brief]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const gid = btn.getAttribute("data-coverage-copy-brief") || "";
+        if (gid) copyCoverageIssueBrief(gid);
+      });
+    });
+    host.querySelectorAll("[data-coverage-dismiss-maint]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const gid = btn.getAttribute("data-coverage-dismiss-maint") || "";
+        if (gid) dismissCoverageGap(gid);
+      });
     });
   }
+
+  const coverageEscHandler = (e) => {
+    if (e && e.key === "Escape" && coverageState.wizardOpen) {
+      closeCoverageWizard();
+    }
+  };
+  document.addEventListener("keydown", coverageEscHandler);
   // --- End Data coverage admin UI ---
 
   const hygieneOppsRefreshBtn = $("hygiene-opportunities-refresh");

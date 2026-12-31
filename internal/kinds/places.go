@@ -2,7 +2,12 @@ package kinds
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strings"
+	"time"
+
+	"github.com/fudomunro/aegis/internal/shared"
 )
 
 // placesKind owns the visits/trips aggregate (issue #142): city/read/
@@ -184,4 +189,89 @@ func forEachPlaceVisitSource(item *PlaceVisit, f func(SourceMut)) {
 			SetCopy:       func(info *CopyInfo) { src.Copy = info },
 		})
 	}
+}
+
+// RecentActivity inspects place visits and trips recorded inside [since, until].
+func (k *placesKind) RecentActivity(ctx context.Context, since, until time.Time, opts ActivityFetchOptions) ActivityFetchResult {
+	res := ActivityFetchResult{Group: activityBaseGroup(k.def)}
+	batches, okCount, failed := collectOwnerProviders[PlaceVisit, PlaceVisitProvider](
+		ctx, k.h, k.provides,
+		func(p PlaceVisitProvider) func(context.Context) ([]PlaceVisit, bool, error) {
+			return p.ListUserPlaceVisits
+		}, opts,
+	)
+	res.SourcesOK = okCount
+	res.SourcesFailed = failed
+	maxSamples := opts.MaxSamples
+	var tripCount int
+	for _, b := range batches {
+		for _, v := range b.items {
+			_, rawTS, ok := inActivityWindowAny(placeActivityTimes(v), since, until)
+			if !ok {
+				continue
+			}
+			res.Group.ReceivedCount++
+			res.Group.TotalCount++
+			if v.Kind == PlaceKindTrip {
+				tripCount++
+			}
+			res.Group.Sources = appendActivitySource(res.Group.Sources, b.serviceName)
+			label := placeActivityLabel(v)
+			res.Group.Items = appendActivitySample(res.Group.Items, shared.DailyActivityItem{
+				Label:  cleanActivityLabel(label, "Location visit"),
+				Source: b.serviceName,
+				At:     rawTS,
+				Action: shared.ActivityActionVisited,
+			}, maxSamples)
+		}
+	}
+	if res.Group.TotalCount > 0 {
+		if tripCount == res.Group.TotalCount && tripCount > 0 {
+			res.Group.Summary = fmt.Sprintf("%d trip%s recorded", tripCount, pluralS(tripCount))
+		} else {
+			res.Group.Summary = fmt.Sprintf("%d location%s visited", res.Group.TotalCount, pluralS(res.Group.TotalCount))
+		}
+	}
+	return res
+}
+
+func placeActivityTimes(v PlaceVisit) []string {
+	var out []string
+	if strings.TrimSpace(v.StartAt) != "" {
+		out = append(out, v.StartAt)
+	}
+	if strings.TrimSpace(v.EndAt) != "" {
+		out = append(out, v.EndAt)
+	}
+	for _, s := range v.Sources {
+		if s.Copy != nil {
+			if s.Copy.AsOf != "" {
+				out = append(out, s.Copy.AsOf)
+			}
+			if s.Copy.CheckedAt != "" {
+				out = append(out, s.Copy.CheckedAt)
+			}
+		}
+	}
+	return out
+}
+
+func placeActivityLabel(v PlaceVisit) string {
+	if name := strings.TrimSpace(v.Place.Name); name != "" {
+		return name
+	}
+	parts := make([]string, 0, 2)
+	if loc := strings.TrimSpace(v.Place.Locality); loc != "" {
+		parts = append(parts, loc)
+	}
+	if c := strings.TrimSpace(v.Place.Country); c != "" && (len(parts) == 0 || !strings.EqualFold(parts[0], c)) {
+		parts = append(parts, c)
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, ", ")
+	}
+	if v.Kind == PlaceKindTrip {
+		return "Trip"
+	}
+	return "Location visit"
 }

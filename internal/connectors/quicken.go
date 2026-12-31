@@ -337,6 +337,83 @@ LIMIT ?`, limit*4) // over-fetch then filter
 	return out, rows.Err()
 }
 
+// RecentActivity returns stored transactions posted or authorized inside [since, until].
+func (s *QuickenStore) RecentActivity(since, until time.Time) []RecentActivityResult {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	lo := since.UTC().Format("2006-01-02")
+	rows, err := s.db.Query(`
+SELECT raw_json FROM quicken_transactions
+WHERE posted_at >= ? OR authorized_at >= ?
+ORDER BY posted_at DESC, source_id ASC
+LIMIT 200`, lo, lo)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	res := RecentActivityResult{
+		Kind:          "transactions",
+		KindLabel:     "transactions",
+		ActivityClass: shared.ActivityClassPassive,
+		Source:        "Quicken",
+	}
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			continue
+		}
+		var tx kinds.Transaction
+		if err := json.Unmarshal([]byte(raw), &tx); err != nil {
+			continue
+		}
+		rawTS := strings.TrimSpace(tx.PostedAt)
+		if rawTS == "" {
+			rawTS = strings.TrimSpace(tx.AuthorizedAt)
+		}
+		if rawTS == "" {
+			continue
+		}
+		var ts time.Time
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02"} {
+			if parsed, perr := time.Parse(layout, rawTS); perr == nil {
+				ts = parsed.UTC()
+				break
+			}
+		}
+		if ts.IsZero() || ts.Before(since) || ts.After(until) {
+			continue
+		}
+		res.ReceivedCount++
+		res.TotalCount++
+		if len(res.Items) < shared.MaxDailyActivityItemsPerGroup {
+			lbl := strings.TrimSpace(tx.Merchant)
+			if lbl == "" {
+				lbl = strings.TrimSpace(tx.Description)
+			}
+			if lbl == "" && len(tx.Category) > 0 {
+				lbl = strings.TrimSpace(tx.Category[0])
+			}
+			if lbl == "" {
+				lbl = "Transaction"
+			}
+			res.Items = append(res.Items, shared.DailyActivityItem{
+				Label:  shared.ScrubCoverageText(lbl),
+				Source: "Quicken",
+				At:     rawTS,
+				Action: shared.ActivityActionUpdated,
+			})
+		}
+	}
+	if res.TotalCount == 0 {
+		return nil
+	}
+	res.Summary = fmt.Sprintf("%d transaction%s recorded", res.TotalCount, pluralSuffix(res.TotalCount))
+	return []RecentActivityResult{res}
+}
+
 // Count returns stored row count.
 func (s *QuickenStore) Count() (int, error) {
 	if s == nil || s.db == nil {
