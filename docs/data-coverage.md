@@ -90,10 +90,14 @@ capture all your data today?"* (`POST /v1/admin/coverage/checkin`):
   affirmative response such as *"Yes, Aegis captured all my data"*) confirms
   the library kinds directly in `ownership.json` while preserving existing user
   notes; passing `confirm_kinds` confirms specific kinds in `ownership.json`.
-- **Deterministic local parser (default).** Runs entirely in-process over the
-  declared kind aliases, connector catalog, service title aliases, local
-  import store specs, mail sources, and provider-neutral domain hints. Requires
-  no external LLM calls and sends no user text off the instance.
+- **Structured missing-data entries & deterministic local parser (default).**
+  The admin check-in wizard submits structured `missing_items` (data kind,
+  source name, access method, and optional details) which resolve directly
+  against declared library kinds, connector catalog rows, local import store
+  specs, mail sources, and neutral personal-data domains — requiring no external
+  LLM calls and sending no user text off the instance. Free-text `response`
+  input remains supported and runs through the same deterministic local parser
+  (with the optional `CoverageParser` seam for custom deployments).
 - **Pluggable `CoverageParser` seam.** Callers or future opt-in deployments
   may inject a custom parser (for example an operator-enabled local/tailnet
   model); parser failures fail open to the deterministic local parser.
@@ -125,43 +129,63 @@ privacy:
 
 ---
 
-## Admin UI (Overview Map and Library tab)
+## Admin UI (Overview Map, Check-in Wizard, and Library tab)
 
 The admin UI renders data coverage generically from `/v1/admin/coverage` and
 `/v1/admin/ownership` declarations — never from hardcoded provider names or
 built-in kind branches:
 
 - **Home (`/`) posture strip & call to action.** Alongside the sync summary
-  strip on Home, the **Data coverage** strip summarizes capturing, empty, and
-  confirmed library kinds, open setup actions, code work gaps, and the last
-  **coverage check-in** date. The **"Did Aegis capture all your data today?"**
-  button displays a subtle reminder badge whenever unconfirmed kinds,
-  unaddressed coverage gaps, or overdue check-ins exist.
-- **Interactive coverage check-in drawer on Home.** Opens inline on Home (and
-  can be pre-focused on a specific library kind or service). Displays detected
-  **coverage gaps** with *"I want this"* and *"Not relevant to me"* toggles,
-  a one-click **"Yes, Aegis captured all my data"** affirmation (confirming
-  library kinds directly in `ownership.json`), and a free-text **"No, some data
-  is missing"** input submitting to `POST /v1/admin/coverage/checkin`. Parsed
-  results render immediately in two groups:
-  - **Ready to capture now** — direct action controls wired generically from
-    declared `OwnershipAction` values (`connect`, `setup`, `import`, `sync`,
-    `grants`, `confirm`, and `review`).
-  - **Needs Aegis support (code work)** — scrubbed, generalized **coverage work
-    items** with **Approve & queue work**, **Copy issue brief**, and **Dismiss**
-    controls, plus a **"Capture coverage bundle"** action calling
-    `POST /v1/admin/maintenance/coverage`.
+  strip on Home, the **Data coverage** strip summarizes capturing and confirmed
+  library kinds, items ready to connect or import, noted missing items, and the
+  last **coverage check-in** date. The **"Did Aegis capture all your data
+  today?"** button displays a subtle reminder badge whenever unconfirmed kinds,
+  actionable setup items, or overdue check-ins exist.
+- **Coverage check-in modal wizard.** Activating **"Did Aegis capture all your
+  data today?"** (or clicking **"Report missing data"** on the Library tab or
+  a kind/service node on the Overview Map) opens a focused modal wizard
+  (`#coverage-wizard`) with a fixed header, fixed step rail, scrollable body,
+  and fixed action footer:
+  1. **Your data** — plain-language summary of capturing and confirmed library
+     kinds, per-kind *"I have all my …"* switches backed directly by
+     `ownership.json`, and setup/import/agent-access items ready to act on now
+     (each with its declared `OwnershipAction` control and a *"Not relevant"*
+     toggle). The footer offers one-click **"Yes, Aegis captured all my data"**
+     or **"No, some data is missing →"**.
+  2. **What is missing** — structured requirements gathering that works
+     deterministically without requiring an LLM to parse free-form text. Each
+     missing data entry asks for: **what kind of data is missing** (selected
+     from declared library kinds and neutral domains, or *"Something else…"*),
+     **where this data is found** (app, service, website, device, or folder),
+     **how this data can be accessed or exported** (selected from declared
+     `access_methods`: online API/login, export file or backup download, local
+     files or folder, standard protocol, manual app export, or other), and
+     optional helpful details. Multiple items can be added in one check-in.
+  3. **Summary** — plain-English outcomes rendered immediately in two groups:
+     - **Ready to capture now** — direct action controls wired generically from
+       declared `OwnershipAction` values (`connect`, `setup`, `import`, `sync`,
+       `grants`, `confirm`, and `review`) for services or library kinds Aegis
+       already supports.
+     - **Noted for future Aegis support** — clean, plain-English confirmation of
+       missing data recorded for future support (with remove/dismiss control).
 - **Overview Map SVG cues.** Library kind rows on the Home flow map reflect
   capturing, empty, grant-off, and confirmed states, and service nodes display
   compact gap badges (auth, missing scopes, empty capture, and unsupported
-  counts) derived purely from `/v1/admin/coverage`.
+  counts) derived purely from `/v1/admin/coverage`. Clicking a kind row or
+  service node opens the check-in wizard focused on that item.
 - **Library tab cues & live confirmation sync.** The Library tab's sources box
   displays kind-level capture, setup, grant, and field gaps alongside a
-  **"Report missing data"** shortcut that opens the Home check-in drawer
-  pre-focused on that kind. Per-kind *"I have all my …"* switches on the
-  Library tab and kind confirmations inside the Home **coverage check-in** are
-  backed by the exact same `ownership.json` state, so toggling either
-  immediately updates the other.
+  **"Report missing data"** shortcut opening the check-in wizard directly on
+  Step 2 pre-selected with that kind. Per-kind *"I have all my …"* switches on
+  the Library tab and kind confirmations inside the coverage check-in wizard
+  share the exact same `ownership.json` state, so toggling either immediately
+  updates the other.
+- **Advanced → Data coverage maintenance.** Maintainer tools — reviewing
+  queued/noted coverage gaps (**Approve & queue work**, **Copy issue brief**,
+  **Dismiss**) and capturing a redacted bundle via
+  `POST /v1/admin/maintenance/coverage` — live in a dedicated **Data coverage**
+  section under Advanced (`#section-coverage`) so the user check-in wizard
+  stays focused on gathering requirements rather than project administration.
 
 ---
 

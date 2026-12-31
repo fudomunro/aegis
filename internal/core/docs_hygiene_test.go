@@ -920,23 +920,31 @@ func TestAdminHTML_RestatesNoCoverageCopy(t *testing.T) {
 		}
 	}
 
-	// 5. Required Phase 2 coverage UI controls and admin-only API routes exist.
+	// 5. Required modal wizard, structured missing-data inputs, Advanced maintenance
+	// section, and admin-only API routes exist.
 	for _, want := range []string{
 		`id="home-coverage-strip"`,
-		`id="home-coverage-checkin"`,
 		`id="home-coverage-cta"`,
+		`id="coverage-wizard"`,
+		`id="coverage-step-rail"`,
+		`id="coverage-wizard-body"`,
+		`id="coverage-wizard-footer"`,
+		`id="section-coverage"`,
 		"Did Aegis capture all your data today?",
 		"Yes, Aegis captured all my data",
 		"No, some data is missing",
+		"What kind of data is missing?",
+		"Where is this data found?",
+		"How can this data be accessed or exported?",
 		"Ready to capture now",
-		"Needs Aegis support (code work)",
-		"Approve &amp; queue work",
-		"Copy issue brief",
+		"Noted for future Aegis support",
 		"Capture coverage bundle",
 		"Report missing data",
 		`data-report-missing-kind=`,
-		`data-coverage-gap-want=`,
 		`data-coverage-gap-dismiss=`,
+		`data-mi-field="data_kind"`,
+		`data-mi-field="source_name"`,
+		`data-mi-field="access_method"`,
 		`data-flow-coverage-kind=`,
 		`data-flow-coverage-service=`,
 		"/v1/admin/coverage",

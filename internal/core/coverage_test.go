@@ -319,12 +319,18 @@ func TestCoverageUI_EndToEndFlowAndOwnershipSync(t *testing.T) {
 		body := w.Body.String()
 		for _, want := range []string{
 			`id="home-coverage-strip"`,
-			`id="home-coverage-checkin"`,
+			`id="coverage-wizard"`,
+			`id="coverage-wizard-body"`,
+			`id="coverage-wizard-footer"`,
+			`id="section-coverage"`,
 			"Did Aegis capture all your data today?",
 			"Yes, Aegis captured all my data",
 			"No, some data is missing",
+			"What kind of data is missing?",
+			"Where is this data found?",
+			"How can this data be accessed or exported?",
 			"Ready to capture now",
-			"Needs Aegis support (code work)",
+			"Noted for future Aegis support",
 			"Capture coverage bundle",
 			"Report missing data",
 			`const LIBRARY_DATA_TYPES = ["playlists", "tracks", "albums", "artists", "contacts", "photos", "events", "messages", "transactions", "documents", "places"]`,
@@ -385,8 +391,9 @@ func TestCoverageUI_EndToEndFlowAndOwnershipSync(t *testing.T) {
 	}
 
 	// 4. Interactive check-in: toggle a detected gap ("Not relevant to me"),
-	// toggle another ("I want this"), and submit free-text missing data with a
-	// private email that must be scrubbed out of work items.
+	// toggle another ("I want this"), and submit structured missing-data items
+	// (without relying on free-form LLM parsing) including private paths that
+	// must be scrubbed out of work items.
 	var dismissGapID, wantGapID, queueGapID string
 	for _, g := range ass.Gaps {
 		if g.Category == shared.CoverageGapCapture && dismissGapID == "" {
@@ -400,8 +407,12 @@ func TestCoverageUI_EndToEndFlowAndOwnershipSync(t *testing.T) {
 		}
 	}
 	checkinPayload, _ := json.Marshal(shared.CoverageCheckInRequest{
-		Complete:      false,
-		Response:      "Missing my Apple Notes, Spotify podcasts, and Google Drive. Reach me at owner@your-tailnet.ts.net",
+		Complete: false,
+		MissingItems: []shared.CoverageMissingItem{
+			{DataKind: "documents", SourceName: "Google Drive", AccessMethod: shared.CoverageAccessOAuthAPI},
+			{DataKind: "notes", SourceName: "Apple Notes", AccessMethod: shared.CoverageAccessLocalFiles, LocationHint: "Stored at /Users/owner/Notes and owner@your-tailnet.ts.net"},
+			{DataKind: "podcasts", SourceName: "Spotify", AccessMethod: shared.CoverageAccessOAuthAPI},
+		},
 		WantGapIDs:    []string{wantGapID},
 		DismissGapIDs: []string{dismissGapID},
 		ConfirmKinds:  []string{"playlists"},
@@ -415,15 +426,15 @@ func TestCoverageUI_EndToEndFlowAndOwnershipSync(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &checkRes); err != nil {
 		t.Fatal(err)
 	}
-	if len(checkRes.CaptureNow) == 0 || len(checkRes.CodeOpportunities) == 0 {
-		t.Fatalf("expected both CaptureNow and CodeOpportunities: %+v", checkRes)
+	if len(checkRes.CaptureNow) == 0 || len(checkRes.CodeOpportunities) == 0 || len(checkRes.MatchedItems) != 3 {
+		t.Fatalf("expected CaptureNow, CodeOpportunities, and 3 MatchedItems: %+v", checkRes)
 	}
 	if len(checkRes.Dismissed) != 1 || checkRes.Dismissed[0].ID != dismissGapID {
 		t.Fatalf("expected dismissed gap %s, got %+v", dismissGapID, checkRes.Dismissed)
 	}
 	for _, g := range checkRes.CodeOpportunities {
-		if g.WorkItem != nil && (strings.Contains(g.WorkItem.Title, "your-tailnet") || strings.Contains(g.WorkItem.ProposedScope, "your-tailnet")) {
-			t.Fatalf("work item leaked private email: %+v", g.WorkItem)
+		if g.WorkItem != nil && (strings.Contains(g.WorkItem.Title, "your-tailnet") || strings.Contains(g.WorkItem.ProposedScope, "your-tailnet") || strings.Contains(g.Summary, "/Users/owner")) {
+			t.Fatalf("work item leaked private info: gap=%+v wi=%+v", g, g.WorkItem)
 		}
 	}
 

@@ -179,23 +179,58 @@ func (h *Handlers) handleCoverageCheckIn(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	// Parse free-text response (unless already affirmed complete).
+	// Resolve structured missing-data requirements (no LLM required) and/or
+	// parse optional free-text response (unless already affirmed complete).
 	parser := h.coverageParser()
 	parserName := parser.Name()
 	var parseOut CoverageParseOutput
-	if !req.Complete && req.Response != "" {
+	var matchedItems []shared.CoverageMatchedItem
+	if !req.Complete && (req.Response != "" || len(req.MissingItems) > 0) {
 		parseCtx := h.buildCoverageParseContext(assessment)
-		out, parseErr := parser.Parse(r.Context(), req.Response, parseCtx)
-		if parseErr != nil {
-			// Fail-open to deterministic parser if a custom parser errors.
-			if h.Host != nil {
-				h.Host.Logger(r, "coverage_checkin").Warn("custom coverage parser failed; falling back to declared-registry parser", "error", parseErr)
+		if len(req.MissingItems) > 0 {
+			seenCapture := map[string]bool{}
+			seenCode := map[string]bool{}
+			addCap := func(g shared.CoverageGap) {
+				if g.ID == "" || seenCapture[g.ID] {
+					return
+				}
+				seenCapture[g.ID] = true
+				parseOut.CaptureNow = append(parseOut.CaptureNow, g)
 			}
-			fallback := declaredRegistryParser{}
-			parserName = fallback.Name()
-			out, _ = fallback.Parse(r.Context(), req.Response, parseCtx)
+			addCode := func(g shared.CoverageGap) {
+				if g.ID == "" || seenCode[g.ID] {
+					return
+				}
+				seenCode[g.ID] = true
+				parseOut.CodeOpportunities = append(parseOut.CodeOpportunities, g)
+			}
+			for _, item := range req.MissingItems {
+				res := resolveStructuredMissingItem(item, parseCtx)
+				matchedItems = append(matchedItems, res.Matched)
+				for _, g := range res.CaptureNow {
+					addCap(g)
+				}
+				for _, g := range res.CodeOpps {
+					addCode(g)
+				}
+			}
 		}
-		parseOut = out
+		if req.Response != "" {
+			out, parseErr := parser.Parse(r.Context(), req.Response, parseCtx)
+			if parseErr != nil {
+				// Fail-open to deterministic parser if a custom parser errors.
+				if h.Host != nil {
+					h.Host.Logger(r, "coverage_checkin").Warn("custom coverage parser failed; falling back to declared-registry parser", "error", parseErr)
+				}
+				fallback := declaredRegistryParser{}
+				parserName = fallback.Name()
+				out, _ = fallback.Parse(r.Context(), req.Response, parseCtx)
+			}
+			parseOut.AffirmativeComplete = parseOut.AffirmativeComplete || out.AffirmativeComplete
+			parseOut.CaptureNow = append(parseOut.CaptureNow, out.CaptureNow...)
+			parseOut.CodeOpportunities = append(parseOut.CodeOpportunities, out.CodeOpportunities...)
+			parseOut.UnmatchedMentions = append(parseOut.UnmatchedMentions, out.UnmatchedMentions...)
+		}
 	}
 
 	// Confirm kinds directly in Data Ownership (ownership.json) so "I have all
@@ -244,11 +279,13 @@ func (h *Handlers) handleCoverageCheckIn(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	// Record check-in locally (raw response stays in 0600 coverage.json only).
+	// Record check-in locally (raw response and structured items stay in 0600
+	// coverage.json only and never enter exported maintenance bundles).
 	rec, err := h.Coverage.AppendCheckIn(shared.CoverageCheckInRecord{
 		At:             time.Now().UTC(),
 		Complete:       req.Complete || parseOut.AffirmativeComplete,
 		Response:       req.Response,
+		MissingItems:   req.MissingItems,
 		ParsedGapIDs:   parsedGapIDs,
 		Parser:         parserName,
 		ConfirmedKinds: confirmedKinds,
@@ -274,6 +311,7 @@ func (h *Handlers) handleCoverageCheckIn(w http.ResponseWriter, r *http.Request)
 	if req.Complete || parseOut.AffirmativeComplete {
 		captureNow = []shared.CoverageGap{}
 		codeOpps = []shared.CoverageGap{}
+		matchedItems = nil
 	}
 	refreshed := h.CoverageAssessment()
 	shared.WriteJSON(w, shared.CoverageCheckInResult{
@@ -281,6 +319,7 @@ func (h *Handlers) handleCoverageCheckIn(w http.ResponseWriter, r *http.Request)
 		Parser:            parserName,
 		CaptureNow:        captureNow,
 		CodeOpportunities: codeOpps,
+		MatchedItems:      matchedItems,
 		Dismissed:         dismissed,
 		UnmatchedMentions: parseOut.UnmatchedMentions,
 		Assessment:        refreshed,
@@ -439,6 +478,8 @@ func gapStateFromGap(g shared.CoverageGap) shared.CoverageGapState {
 		Kind:         g.Kind,
 		KindLabel:    g.KindLabel,
 		Field:        g.Field,
+		AccessMethod: g.AccessMethod,
+		LocationHint: g.LocationHint,
 		TicketNumber: g.TicketNumber,
 		TicketURL:    g.TicketURL,
 	}

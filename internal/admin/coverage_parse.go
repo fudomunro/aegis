@@ -950,3 +950,470 @@ func firstNonEmpty(a, b string) string {
 	}
 	return strings.TrimSpace(b)
 }
+
+func defaultCoverageDomainOptions() []shared.CoverageOption {
+	domains := defaultCoverageDomains()
+	out := make([]shared.CoverageOption, 0, len(domains))
+	for _, d := range domains {
+		out = append(out, shared.CoverageOption{
+			ID:          d.ID,
+			Label:       d.Label,
+			Description: d.Scope,
+		})
+	}
+	return out
+}
+
+type structuredMissingResolution struct {
+	Matched    shared.CoverageMatchedItem
+	CaptureNow []shared.CoverageGap
+	CodeOpps   []shared.CoverageGap
+}
+
+// resolveStructuredMissingItem deterministically matches one structured user
+// missing-data entry against declared library kinds, connectors, and domains.
+// No external LLM is required.
+func resolveStructuredMissingItem(item shared.CoverageMissingItem, data CoverageParseContext) structuredMissingResolution {
+	item.DataKind = strings.TrimSpace(item.DataKind)
+	item.DataLabel = strings.TrimSpace(item.DataLabel)
+	item.SourceName = strings.TrimSpace(item.SourceName)
+	item.AccessMethod = shared.NormalizeCoverageAccessMethod(item.AccessMethod)
+	item.LocationHint = strings.TrimSpace(item.LocationHint)
+
+	// Resolve declared kind or domain label from registries.
+	var matchedKind *CoverageKindDecl
+	var matchedDomain *CoverageDomainDecl
+	var kindLabel string
+	for i := range data.Kinds {
+		if data.Kinds[i].ID != "" && strings.EqualFold(data.Kinds[i].ID, item.DataKind) {
+			matchedKind = &data.Kinds[i]
+			kindLabel = matchedKind.Label
+			break
+		}
+	}
+	if matchedKind == nil && item.DataKind != "" && !strings.EqualFold(item.DataKind, "other") {
+		for i := range data.Domains {
+			if strings.EqualFold(data.Domains[i].ID, item.DataKind) {
+				matchedDomain = &data.Domains[i]
+				kindLabel = matchedDomain.Label
+				break
+			}
+		}
+	}
+	if kindLabel == "" {
+		if item.DataLabel != "" {
+			kindLabel = item.DataLabel
+		} else if item.SourceName == "" {
+			kindLabel = "personal data"
+		}
+	}
+
+	// Match source name against known Aegis connectors/local import stores/mail sources.
+	matchedSvc := findExactOrMentionedService(item.SourceName, data.Services)
+	accessLabel := shared.CoverageAccessMethodLabel(item.AccessMethod)
+	scrubbedSource := shared.ScrubCoverageText(item.SourceName)
+	scrubbedKindLabel := shared.ScrubCoverageText(kindLabel)
+	scrubbedHint := shared.ScrubCoverageText(item.LocationHint)
+
+	if matchedSvc != nil {
+		// Check whether the connected service declares the requested kind unsupported.
+		if gap := matchExplicitKindOnService(item.DataKind, item.DataLabel, matchedKind, *matchedSvc, data.Kinds); gap != nil {
+			gap.AccessMethod = item.AccessMethod
+			gap.LocationHint = scrubbedHint
+			if scrubbedHint != "" && gap.WorkItem != nil {
+				gap.Summary = shared.ScrubCoverageText(gap.Summary + " (" + scrubbedHint + ")")
+				gap.WorkItem.ProposedScope = shared.ScrubCoverageText(gap.WorkItem.ProposedScope + " Access details: " + scrubbedHint)
+			}
+			return structuredMissingResolution{
+				Matched: shared.CoverageMatchedItem{
+					Item:        item,
+					Disposition: shared.CoverageDispositionNeedsSupport,
+					Summary:     gap.Summary,
+					GapIDs:      []string{gap.ID},
+					ServiceID:   matchedSvc.ID,
+					ServiceName: matchedSvc.Name,
+				},
+				CodeOpps: []shared.CoverageGap{*gap},
+			}
+		}
+
+		// If the user asked for a specific data kind on a known service that does
+		// not declare support for that kind (e.g. podcasts on a music service),
+		// record it as a structured support gap rather than claiming it is captured.
+		if kindLabel != "" && len(matchedSvc.SupportedKinds) > 0 && !serviceSupportsRequestedKind(*matchedSvc, item.DataKind, kindLabel) {
+			workKind := workKindForMissingItem(item.AccessMethod, matchedDomain, matchedKind)
+			transport := transportForAccessMethod(item.AccessMethod)
+			title := shared.ScrubCoverageText(fmt.Sprintf("Add %s support for %s", matchedSvc.Name, kindLabel))
+			summary := shared.ScrubCoverageText(fmt.Sprintf("%s does not yet capture %s — %s", matchedSvc.Name, kindLabel, accessLabel))
+			scopeText := shared.ScrubCoverageText(fmt.Sprintf("Capture %s from %s (%s).", kindLabel, matchedSvc.Name, strings.ToLower(accessLabel)))
+			if scrubbedHint != "" {
+				summary = shared.ScrubCoverageText(summary + " (" + scrubbedHint + ")")
+				scopeText = shared.ScrubCoverageText(scopeText + " Details: " + scrubbedHint)
+			}
+			wi := shared.CoverageWorkItem{
+				Signature:     shared.CoverageSignature(workKind, matchedSvc.ID, firstNonEmpty(item.DataKind, kindLabel)),
+				Title:         title,
+				WorkKind:      workKind,
+				Service:       matchedSvc.ID,
+				ServiceName:   matchedSvc.Name,
+				Kind:          firstNonEmpty(item.DataKind, ""),
+				KindLabel:     kindLabel,
+				Transport:     transport,
+				ProposedScope: scopeText,
+				Acceptance:    coverageAcceptanceCriteria(workKind, matchedSvc.Name, kindLabel, ""),
+				Status:        shared.CoverageWorkStatusProposed,
+			}
+			gapID := shared.CoverageGapID(shared.CoverageGapSupport, matchedSvc.ID, firstNonEmpty(item.DataKind, kindLabel), "", "")
+			codeGap := shared.CoverageGap{
+				ID:           gapID,
+				Signature:    wi.Signature,
+				Category:     shared.CoverageGapSupport,
+				Priority:     shared.CoveragePriorityP1,
+				Source:       shared.CoverageSourceUserCheckIn,
+				Title:        title,
+				Summary:      summary,
+				Service:      matchedSvc.ID,
+				ServiceName:  matchedSvc.Name,
+				Kind:         wi.Kind,
+				KindLabel:    kindLabel,
+				Status:       shared.CoverageStatusOpen,
+				AccessMethod: item.AccessMethod,
+				LocationHint: scrubbedHint,
+				WorkItem:     &wi,
+			}
+			return structuredMissingResolution{
+				Matched: shared.CoverageMatchedItem{
+					Item:        item,
+					Disposition: shared.CoverageDispositionNeedsSupport,
+					Summary:     summary,
+					GapIDs:      []string{codeGap.ID},
+					ServiceID:   matchedSvc.ID,
+					ServiceName: matchedSvc.Name,
+				},
+				CodeOpps: []shared.CoverageGap{codeGap},
+			}
+		}
+
+		act := matchedSvc.Action
+		if act.Kind == "" {
+			act = shared.OwnershipAction{
+				Kind:   shared.OwnershipActionConnect,
+				Target: matchedSvc.ID,
+				Label:  "Connect " + matchedSvc.Name,
+			}
+		}
+		var capGap shared.CoverageGap
+		var summary string
+		if matchedSvc.Active || matchedSvc.Connected {
+			summary = fmt.Sprintf("Aegis already connects to or imports %s — check its sync or import status", matchedSvc.Name)
+			capGap = shared.CoverageGap{
+				ID:          shared.CoverageGapID(shared.CoverageGapCapture, matchedSvc.ID, "", "", "mentioned"),
+				Signature:   "capture|" + shared.NormalizeCoverageToken(matchedSvc.ID) + "|mentioned",
+				Category:    shared.CoverageGapCapture,
+				Priority:    shared.CoveragePriorityP1,
+				Source:      shared.CoverageSourceUserCheckIn,
+				Title:       matchedSvc.Name + " is already in Aegis",
+				Summary:     summary,
+				Service:     matchedSvc.ID,
+				ServiceName: matchedSvc.Name,
+				Kind:        firstNonEmpty(item.DataKind, ""),
+				KindLabel:   scrubbedKindLabel,
+				Status:      shared.CoverageStatusOpen,
+				Action:      &act,
+			}
+		} else {
+			summary = fmt.Sprintf("Aegis already supports %s — you can set it up right now", matchedSvc.Name)
+			capGap = shared.CoverageGap{
+				ID:          shared.CoverageGapID(shared.CoverageGapSetup, matchedSvc.ID, "", "", "checkin"),
+				Signature:   "setup|" + shared.NormalizeCoverageToken(matchedSvc.ID) + "|checkin",
+				Category:    shared.CoverageGapSetup,
+				Priority:    shared.CoveragePriorityP1,
+				Source:      shared.CoverageSourceUserCheckIn,
+				Title:       matchedSvc.Name + " can be connected now",
+				Summary:     summary,
+				Service:     matchedSvc.ID,
+				ServiceName: matchedSvc.Name,
+				Kind:        firstNonEmpty(item.DataKind, ""),
+				KindLabel:   scrubbedKindLabel,
+				Status:      shared.CoverageStatusOpen,
+				Action:      &act,
+			}
+		}
+		return structuredMissingResolution{
+			Matched: shared.CoverageMatchedItem{
+				Item:        item,
+				Disposition: shared.CoverageDispositionCaptureNow,
+				Summary:     summary,
+				GapIDs:      []string{capGap.ID},
+				ServiceID:   matchedSvc.ID,
+				ServiceName: matchedSvc.Name,
+				Action:      &act,
+			},
+			CaptureNow: []shared.CoverageGap{capGap},
+		}
+	}
+
+	// No known Aegis service matched SourceName. Check if an existing library kind
+	// or connected service already covers part of this request.
+	var res structuredMissingResolution
+	if matchedDomain != nil {
+		if gap := matchDomainOnConnectedService(strings.ToLower(item.SourceName+" "+matchedDomain.Label), *matchedDomain, data.Services); gap != nil {
+			gap.AccessMethod = item.AccessMethod
+			gap.LocationHint = scrubbedHint
+			res.CodeOpps = append(res.CodeOpps, *gap)
+			res.Matched = shared.CoverageMatchedItem{
+				Item:        item,
+				Disposition: shared.CoverageDispositionNeedsSupport,
+				Summary:     gap.Summary,
+				GapIDs:      []string{gap.ID},
+				ServiceID:   gap.Service,
+				ServiceName: gap.ServiceName,
+			}
+			return res
+		}
+	}
+
+	// Existing library kind with no specific new source -> Aegis already supports this kind!
+	if matchedKind != nil && item.SourceName == "" {
+		act := defaultKindCaptureActionForDecl(*matchedKind)
+		capGap := shared.CoverageGap{
+			ID:         shared.CoverageGapID(shared.CoverageGapCapture, "", matchedKind.ID, "", "checkin"),
+			Signature:  "capture|" + shared.NormalizeCoverageToken(matchedKind.ID) + "|checkin",
+			Category:   shared.CoverageGapCapture,
+			Priority:   shared.CoveragePriorityP1,
+			Source:     shared.CoverageSourceUserCheckIn,
+			Title:      fmt.Sprintf("Capture %s in Aegis", matchedKind.Label),
+			Summary:    "Aegis already supports " + matchedKind.Label + " — connect or import a source now",
+			Kind:       matchedKind.ID,
+			KindLabel:  matchedKind.Label,
+			Status:     shared.CoverageStatusOpen,
+			Action:     act,
+		}
+		return structuredMissingResolution{
+			Matched: shared.CoverageMatchedItem{
+				Item:        item,
+				Disposition: shared.CoverageDispositionCaptureNow,
+				Summary:     capGap.Summary,
+				GapIDs:      []string{capGap.ID},
+				Action:      act,
+			},
+			CaptureNow: []shared.CoverageGap{capGap},
+		}
+	}
+
+	// Otherwise, record a structured support-gap proposal capturing where the data
+	// lives and how it can be accessed or exported.
+	svcID := shared.NormalizeCoverageToken(scrubbedSource)
+	if svcID == "" && matchedDomain != nil {
+		svcID = matchedDomain.ID
+	}
+	targetToken := item.DataKind
+	if targetToken == "" || strings.EqualFold(targetToken, "other") {
+		targetToken = firstNonEmpty(scrubbedKindLabel, "support")
+	}
+	targetToken = shared.NormalizeCoverageToken(targetToken)
+	if targetToken == "" {
+		targetToken = "support"
+	}
+
+	workKind := workKindForMissingItem(item.AccessMethod, matchedDomain, matchedKind)
+	transport := transportForAccessMethod(item.AccessMethod)
+
+	var title, summary, scopeText string
+	switch {
+	case scrubbedSource != "" && scrubbedKindLabel != "":
+		if workKind == shared.CoverageWorkLocalImport {
+			title = fmt.Sprintf("Add %s import support for %s", scrubbedSource, scrubbedKindLabel)
+		} else {
+			title = fmt.Sprintf("Add %s support for %s", scrubbedSource, scrubbedKindLabel)
+		}
+		summary = fmt.Sprintf("%s (%s) — %s", scrubbedSource, scrubbedKindLabel, accessLabel)
+		scopeText = fmt.Sprintf("Capture %s from %s (%s).", scrubbedKindLabel, scrubbedSource, strings.ToLower(accessLabel))
+	case scrubbedSource != "":
+		title = fmt.Sprintf("Add capture support for %s", scrubbedSource)
+		summary = fmt.Sprintf("%s — %s", scrubbedSource, accessLabel)
+		scopeText = fmt.Sprintf("Capture personal data from %s (%s).", scrubbedSource, strings.ToLower(accessLabel))
+	default:
+		label := firstNonEmpty(scrubbedKindLabel, "missing data")
+		title = fmt.Sprintf("Add %s capture support", label)
+		summary = fmt.Sprintf("%s — %s", label, accessLabel)
+		scopeText = fmt.Sprintf("Add %s capture support (%s).", label, strings.ToLower(accessLabel))
+	}
+	if scrubbedHint != "" {
+		summary = summary + " (" + scrubbedHint + ")"
+		scopeText = scopeText + " Details: " + scrubbedHint
+	}
+
+	targetKindID := ""
+	targetKindLabel := scrubbedKindLabel
+	if matchedKind != nil {
+		targetKindID = matchedKind.ID
+		if targetKindLabel == "" {
+			targetKindLabel = matchedKind.Label
+		}
+	} else if matchedDomain != nil {
+		targetKindID = matchedDomain.ID
+		if targetKindLabel == "" {
+			targetKindLabel = matchedDomain.Label
+		}
+	} else if !strings.EqualFold(item.DataKind, "other") {
+		targetKindID = item.DataKind
+	}
+
+	wi := shared.CoverageWorkItem{
+		Signature:     shared.CoverageSignature(workKind, firstNonEmpty(svcID, "general"), targetToken),
+		Title:         shared.ScrubCoverageText(title),
+		WorkKind:      workKind,
+		Service:       svcID,
+		ServiceName:   scrubbedSource,
+		Kind:          targetKindID,
+		KindLabel:     targetKindLabel,
+		Transport:     transport,
+		ProposedScope: shared.ScrubCoverageText(scopeText),
+		Acceptance:    coverageAcceptanceCriteria(workKind, scrubbedSource, firstNonEmpty(targetKindLabel, scrubbedSource), ""),
+		Status:        shared.CoverageWorkStatusProposed,
+	}
+
+	gapID := shared.CoverageGapID(shared.CoverageGapSupport, svcID, targetKindID, "", "")
+	if gapID == "" || gapID == "support-gap" {
+		gapID = shared.CoverageGapID(shared.CoverageGapSupport, svcID, targetToken, "", "")
+	}
+
+	codeGap := shared.CoverageGap{
+		ID:           gapID,
+		Signature:    wi.Signature,
+		Category:     shared.CoverageGapSupport,
+		Priority:     shared.CoveragePriorityP1,
+		Source:       shared.CoverageSourceUserCheckIn,
+		Title:        wi.Title,
+		Summary:      shared.ScrubCoverageText(summary),
+		Service:      svcID,
+		ServiceName:  scrubbedSource,
+		Kind:         targetKindID,
+		KindLabel:    targetKindLabel,
+		Status:       shared.CoverageStatusOpen,
+		AccessMethod: item.AccessMethod,
+		LocationHint: scrubbedHint,
+		WorkItem:     &wi,
+	}
+
+	res.CodeOpps = append(res.CodeOpps, codeGap)
+	res.Matched = shared.CoverageMatchedItem{
+		Item:        item,
+		Disposition: shared.CoverageDispositionNeedsSupport,
+		Summary:     codeGap.Summary,
+		GapIDs:      []string{codeGap.ID},
+		ServiceID:   svcID,
+		ServiceName: scrubbedSource,
+	}
+
+	// If the user named a source for an existing Aegis library kind, also surface
+	// a ready-to-use capture route for that kind so they can see immediate options.
+	if matchedKind != nil && len(matchedKind.UnusedRoutes) > 0 {
+		act := defaultKindCaptureActionForDecl(*matchedKind)
+		res.Matched.Action = act
+	}
+	return res
+}
+
+func findExactOrMentionedService(sourceName string, services []CoverageServiceDecl) *CoverageServiceDecl {
+	low := strings.ToLower(strings.TrimSpace(sourceName))
+	if low == "" {
+		return nil
+	}
+	for i := range services {
+		s := &services[i]
+		if strings.EqualFold(s.ID, sourceName) || strings.EqualFold(s.Name, sourceName) {
+			return s
+		}
+		for _, alias := range s.Aliases {
+			if strings.EqualFold(alias, sourceName) {
+				return s
+			}
+		}
+	}
+	return findServiceMention(low, services)
+}
+
+func matchExplicitKindOnService(dataKind, dataLabel string, matchedKind *CoverageKindDecl, svc CoverageServiceDecl, allKinds []CoverageKindDecl) *shared.CoverageGap {
+	if dataKind == "" || strings.EqualFold(dataKind, "other") && strings.TrimSpace(dataLabel) == "" {
+		return nil
+	}
+	targetID := strings.ToLower(strings.TrimSpace(dataKind))
+	targetLabel := strings.ToLower(strings.TrimSpace(dataLabel))
+	if matchedKind != nil {
+		targetLabel = strings.ToLower(matchedKind.Label)
+	}
+	for _, dt := range svc.UnsupportedKinds {
+		dtName := strings.ToLower(strings.TrimSpace(dt.Name))
+		dtLib := strings.ToLower(strings.TrimSpace(dt.LibraryKind))
+		if (dtLib != "" && (dtLib == targetID || dtLib == targetLabel)) ||
+			(dtName != "" && (dtName == targetID || dtName == targetLabel)) ||
+			(targetLabel != "" && containsWordPhrase(dtName, targetLabel)) ||
+			(targetID != "" && containsWordPhrase(dtName, targetID)) {
+			workItem := connectorKindWorkItem(svc.ID, svc.Name, "", dt, shared.CoverageWorkStatusProposed)
+			gap := shared.CoverageGap{
+				ID:          shared.CoverageGapID(shared.CoverageGapConnector, svc.ID, dt.Name, "", ""),
+				Signature:   workItem.Signature,
+				Category:    shared.CoverageGapConnector,
+				Priority:    shared.CoveragePriorityP2,
+				Source:      shared.CoverageSourceUserCheckIn,
+				Title:       workItem.Title,
+				Summary:     connectorGapSummary(svc.Name, dt),
+				Service:     svc.ID,
+				ServiceName: svc.Name,
+				Kind:        firstNonEmpty(dt.LibraryKind, dt.Name),
+				KindLabel:   dt.Name,
+				Status:      shared.CoverageStatusOpen,
+				WorkItem:    &workItem,
+			}
+			return &gap
+		}
+	}
+	_ = allKinds
+	return nil
+}
+
+func workKindForMissingItem(accessMethod string, domain *CoverageDomainDecl, kind *CoverageKindDecl) string {
+	switch accessMethod {
+	case shared.CoverageAccessOAuthAPI, shared.CoverageAccessProtocol:
+		return shared.CoverageWorkNewConnector
+	case shared.CoverageAccessExportFile, shared.CoverageAccessLocalFiles, shared.CoverageAccessManual:
+		return shared.CoverageWorkLocalImport
+	}
+	if domain != nil && domain.WorkKind != "" {
+		return domain.WorkKind
+	}
+	if kind != nil {
+		return shared.CoverageWorkLocalImport
+	}
+	return shared.CoverageWorkNewConnector
+}
+
+func transportForAccessMethod(accessMethod string) string {
+	switch accessMethod {
+	case shared.CoverageAccessOAuthAPI:
+		return "api"
+	case shared.CoverageAccessProtocol:
+		return "protocol"
+	case shared.CoverageAccessExportFile, shared.CoverageAccessLocalFiles, shared.CoverageAccessManual:
+		return "export/archive"
+	default:
+		return ""
+	}
+}
+
+func serviceSupportsRequestedKind(svc CoverageServiceDecl, dataKind, kindLabel string) bool {
+	kLow := strings.ToLower(strings.TrimSpace(dataKind))
+	lLow := strings.ToLower(strings.TrimSpace(kindLabel))
+	for _, sk := range svc.SupportedKinds {
+		sLow := strings.ToLower(strings.TrimSpace(sk))
+		if sLow == "" {
+			continue
+		}
+		if sLow == kLow || sLow == lLow || containsWordPhrase(sLow, lLow) || containsWordPhrase(sLow, kLow) {
+			return true
+		}
+	}
+	return false
+}

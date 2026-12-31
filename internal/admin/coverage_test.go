@@ -775,3 +775,105 @@ func TestCoverageAssessment_FreshnessAndNeedsAuthAndGrantOff(t *testing.T) {
 		t.Fatalf("expected disabled grant gap for captured contacts; got %v", gapIDs(ass.Gaps))
 	}
 }
+
+func TestCoverageCheckIn_StructuredMissingItems(t *testing.T) {
+	h, _ := newCoverageHandlers(t)
+	dataDir := t.TempDir()
+	h.DataDir = dataDir
+
+	// Assessment exposes declared domain and access-method options for the wizard UI.
+	ass := h.CoverageAssessment()
+	if len(ass.Domains) == 0 || len(ass.AccessMethods) != 6 {
+		t.Fatalf("expected declared domains and access methods on assessment: domains=%d access=%d", len(ass.Domains), len(ass.AccessMethods))
+	}
+
+	// Submit structured missing items:
+	// 1. Known Aegis service not yet configured (Google Drive) -> CaptureNow
+	// 2. New source + domain + access method + private path (Apple Notes) -> CodeOpportunity (support_gap, scrubbed)
+	// 3. Connected service with unsupported kind (Spotify podcasts) -> CodeOpportunity (connector_gap)
+	// 4. Existing library kind without source (contacts) -> CaptureNow
+	payload := `{
+		"complete": false,
+		"missing_items": [
+			{"data_kind": "documents", "source_name": "Google Drive", "access_method": "oauth_api"},
+			{"data_kind": "notes", "source_name": "Apple Notes", "access_method": "local_files", "location_hint": "Stored in /Users/alice/Notes as Markdown"},
+			{"data_kind": "podcasts", "source_name": "Spotify", "access_method": "oauth_api"},
+			{"data_kind": "contacts", "source_name": "", "access_method": "export_file"}
+		]
+	}`
+	w := httptest.NewRecorder()
+	h.HandleAdminCoverage(w, httptest.NewRequest(http.MethodPost, "/v1/admin/coverage/checkin", strings.NewReader(payload)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("structured checkin status=%d body=%s", w.Code, w.Body.String())
+	}
+	var res shared.CoverageCheckInResult
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if len(res.MatchedItems) != 4 {
+		t.Fatalf("expected 4 matched items, got %+v", res.MatchedItems)
+	}
+	if res.MatchedItems[0].Disposition != shared.CoverageDispositionCaptureNow {
+		t.Fatalf("expected Google Drive to resolve capture_now, got %+v", res.MatchedItems[0])
+	}
+	if res.MatchedItems[1].Disposition != shared.CoverageDispositionNeedsSupport {
+		t.Fatalf("expected Apple Notes to resolve needs_support, got %+v", res.MatchedItems[1])
+	}
+	if res.MatchedItems[2].Disposition != shared.CoverageDispositionNeedsSupport {
+		t.Fatalf("expected Spotify podcasts to resolve needs_support, got %+v", res.MatchedItems[2])
+	}
+	if res.MatchedItems[3].Disposition != shared.CoverageDispositionCaptureNow {
+		t.Fatalf("expected bare contacts kind to resolve capture_now, got %+v", res.MatchedItems[3])
+	}
+
+	// Verify Apple Notes work item is scrubbed (no /Users/alice leak) and retains structured access method.
+	foundAppleNotes := false
+	for _, g := range res.CodeOpportunities {
+		if strings.Contains(g.Title, "Apple Notes") {
+			foundAppleNotes = true
+			if g.AccessMethod != shared.CoverageAccessLocalFiles {
+				t.Fatalf("expected AccessMethod=local_files, got %+v", g)
+			}
+			if g.WorkItem == nil || g.WorkItem.WorkKind != shared.CoverageWorkLocalImport {
+				t.Fatalf("expected local-import work item, got %+v", g.WorkItem)
+			}
+			if strings.Contains(g.Summary, "/Users/alice") || (g.WorkItem != nil && strings.Contains(g.WorkItem.ProposedScope, "/Users/alice")) {
+				t.Fatalf("structured missing item leaked local path: gap=%+v wi=%+v", g, g.WorkItem)
+			}
+		}
+	}
+	if !foundAppleNotes {
+		t.Fatalf("expected Apple Notes code opportunity, got %+v", res.CodeOpportunities)
+	}
+
+	// Verify persisted assessment still carries AccessMethod and clean summary after reload.
+	after := h.CoverageAssessment()
+	foundPersisted := false
+	for _, g := range after.Gaps {
+		if strings.Contains(g.Title, "Apple Notes") {
+			foundPersisted = true
+			if g.AccessMethod != shared.CoverageAccessLocalFiles {
+				t.Fatalf("expected persisted AccessMethod=local_files, got %+v", g)
+			}
+		}
+	}
+	if !foundPersisted {
+		t.Fatalf("expected Apple Notes gap persisted in assessment, got %+v", after.Gaps)
+	}
+
+	// Verify captured maintenance bundle never leaks private location hint.
+	w = httptest.NewRecorder()
+	h.HandleAdminMaintenanceCoverage(w, httptest.NewRequest(http.MethodPost, "/v1/admin/maintenance/coverage", strings.NewReader("{}")))
+	if w.Code != http.StatusOK {
+		t.Fatalf("bundle status=%d body=%s", w.Code, w.Body.String())
+	}
+	var capRes coverage.CoverageCaptureResult
+	_ = json.Unmarshal(w.Body.Bytes(), &capRes)
+	raw, err := os.ReadFile(capRes.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("/Users/alice")) {
+		t.Fatalf("coverage bundle leaked private path: %s", string(raw))
+	}
+}

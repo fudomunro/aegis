@@ -93,9 +93,27 @@ const (
 	CoverageParserCustom           = "custom"
 )
 
+// Coverage access-method tokens describe how missing data can be found or
+// exported without relying on free-form LLM parsing.
+const (
+	CoverageAccessOAuthAPI   = "oauth_api"
+	CoverageAccessExportFile = "export_file"
+	CoverageAccessLocalFiles = "local_files"
+	CoverageAccessProtocol   = "protocol_feed"
+	CoverageAccessManual     = "manual_export"
+	CoverageAccessOther      = "other"
+)
+
+// Structured missing-item dispositions returned by check-in resolution.
+const (
+	CoverageDispositionCaptureNow   = "capture_now"
+	CoverageDispositionNeedsSupport = "needs_support"
+)
+
 // Coverage check-in bounds keep stored history and request bodies bounded.
 const (
 	MaxCoverageCheckInResponseLen = 4000
+	MaxCoverageMissingItems       = 25
 	MaxCoverageGapIDs             = 100
 	MaxCoverageTicketUpdates      = 200
 )
@@ -138,6 +156,8 @@ type CoverageGap struct {
 	KindLabel    string            `json:"kind_label,omitempty"`
 	Field        string            `json:"field,omitempty"`
 	Status       string            `json:"status"`
+	AccessMethod string            `json:"access_method,omitempty"`
+	LocationHint string            `json:"location_hint,omitempty"`
 	Action       *OwnershipAction  `json:"action,omitempty"`
 	WorkItem     *CoverageWorkItem `json:"work_item,omitempty"`
 	DetectedAt   time.Time         `json:"detected_at,omitempty"`
@@ -181,6 +201,39 @@ type CoverageSummary struct {
 	TicketedWorkItems      int `json:"ticketed_work_items"`
 }
 
+// CoverageOption is one declared choice exposed to the admin UI (data
+// domains and access-method descriptions) so the UI renders generically
+// without hardcoding kind or provider vocabulary.
+type CoverageOption struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// CoverageMissingItem is one structured user requirement describing a piece of
+// missing data and where it can be found, captured by the coverage check-in
+// wizard without requiring an LLM to parse free-form prose.
+type CoverageMissingItem struct {
+	DataKind     string `json:"data_kind"`
+	DataLabel    string `json:"data_label,omitempty"`
+	SourceName   string `json:"source_name"`
+	AccessMethod string `json:"access_method,omitempty"`
+	LocationHint string `json:"location_hint,omitempty"`
+}
+
+// CoverageMatchedItem explains in plain English how one structured missing-data
+// entry was resolved during a coverage check-in: immediately actionable in
+// Aegis vs noted for future support.
+type CoverageMatchedItem struct {
+	Item        CoverageMissingItem `json:"item"`
+	Disposition string              `json:"disposition"`
+	Summary     string              `json:"summary"`
+	GapIDs      []string            `json:"gap_ids,omitempty"`
+	ServiceID   string              `json:"service_id,omitempty"`
+	ServiceName string              `json:"service_name,omitempty"`
+	Action      *OwnershipAction    `json:"action,omitempty"`
+}
+
 // CoverageAssessment is the full live data-coverage view returned by
 // GET /v1/admin/coverage. Kinds embeds OwnershipStatus directly so data
 // ownership and data coverage share one per-kind completeness model.
@@ -192,30 +245,34 @@ type CoverageAssessment struct {
 	Kinds         []OwnershipStatus        `json:"kinds"`
 	Services      []ServiceCoverageSummary `json:"services"`
 	Gaps          []CoverageGap            `json:"gaps"`
+	Domains       []CoverageOption         `json:"domains,omitempty"`
+	AccessMethods []CoverageOption         `json:"access_methods,omitempty"`
 }
 
 // CoverageCheckInRequest is the body for POST /v1/admin/coverage/checkin.
 type CoverageCheckInRequest struct {
-	Complete      bool     `json:"complete,omitempty"`
-	Response      string   `json:"response,omitempty"`
-	WantGapIDs    []string `json:"want_gap_ids,omitempty"`
-	DismissGapIDs []string `json:"dismiss_gap_ids,omitempty"`
-	ConfirmKinds  []string `json:"confirm_kinds,omitempty"`
+	Complete      bool                  `json:"complete,omitempty"`
+	Response      string                `json:"response,omitempty"`
+	MissingItems  []CoverageMissingItem `json:"missing_items,omitempty"`
+	WantGapIDs    []string              `json:"want_gap_ids,omitempty"`
+	DismissGapIDs []string              `json:"dismiss_gap_ids,omitempty"`
+	ConfirmKinds  []string              `json:"confirm_kinds,omitempty"`
 }
 
-// CoverageCheckInRecord is one stored operator coverage check-in. Response is
-// persisted only locally in coverage.json (0600) and never copied into a
-// maintenance CoverageBundle or GitHub issue. Confirmations are written
-// directly into ownership.json so data ownership stays the single source of
-// truth for "I have all my …".
+// CoverageCheckInRecord is one stored operator coverage check-in. Response and
+// MissingItems are persisted only locally in coverage.json (0600) and never
+// copied into a maintenance CoverageBundle or GitHub issue. Confirmations are
+// written directly into ownership.json so data ownership stays the single
+// source of truth for "I have all my …".
 type CoverageCheckInRecord struct {
-	ID             string    `json:"id"`
-	At             time.Time `json:"at"`
-	Complete       bool      `json:"complete"`
-	Response       string    `json:"response,omitempty"`
-	ParsedGapIDs   []string  `json:"parsed_gap_ids,omitempty"`
-	Parser         string    `json:"parser,omitempty"`
-	ConfirmedKinds []string  `json:"confirmed_kinds,omitempty"`
+	ID             string                `json:"id"`
+	At             time.Time             `json:"at"`
+	Complete       bool                  `json:"complete"`
+	Response       string                `json:"response,omitempty"`
+	MissingItems   []CoverageMissingItem `json:"missing_items,omitempty"`
+	ParsedGapIDs   []string              `json:"parsed_gap_ids,omitempty"`
+	Parser         string                `json:"parser,omitempty"`
+	ConfirmedKinds []string              `json:"confirmed_kinds,omitempty"`
 }
 
 // CoverageCheckInResult is the response to POST /v1/admin/coverage/checkin.
@@ -224,6 +281,7 @@ type CoverageCheckInResult struct {
 	Parser            string                `json:"parser"`
 	CaptureNow        []CoverageGap         `json:"capture_now"`
 	CodeOpportunities []CoverageGap         `json:"code_opportunities"`
+	MatchedItems      []CoverageMatchedItem `json:"matched_items,omitempty"`
 	Dismissed         []CoverageGap         `json:"dismissed,omitempty"`
 	UnmatchedMentions []string              `json:"unmatched_mentions,omitempty"`
 	Assessment        CoverageAssessment    `json:"assessment"`
@@ -241,6 +299,8 @@ type CoverageGapState struct {
 	KindLabel     string    `json:"kind_label,omitempty"`
 	Field         string    `json:"field,omitempty"`
 	WorkKind      string    `json:"work_kind,omitempty"`
+	AccessMethod  string    `json:"access_method,omitempty"`
+	LocationHint  string    `json:"location_hint,omitempty"`
 	Title         string    `json:"title,omitempty"`
 	Summary       string    `json:"summary,omitempty"`
 	ProposedScope string    `json:"proposed_scope,omitempty"`
@@ -423,6 +483,58 @@ func ScrubCoverageText(raw string) string {
 	return s
 }
 
+// IsValidCoverageAccessMethod reports whether m is a recognized access-method token.
+func IsValidCoverageAccessMethod(m string) bool {
+	switch strings.TrimSpace(strings.ToLower(m)) {
+	case CoverageAccessOAuthAPI, CoverageAccessExportFile, CoverageAccessLocalFiles,
+		CoverageAccessProtocol, CoverageAccessManual, CoverageAccessOther:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeCoverageAccessMethod maps an incoming access method to a known
+// token, defaulting to CoverageAccessOther when empty or unrecognized.
+func NormalizeCoverageAccessMethod(m string) string {
+	v := strings.TrimSpace(strings.ToLower(m))
+	if IsValidCoverageAccessMethod(v) {
+		return v
+	}
+	return CoverageAccessOther
+}
+
+// CoverageAccessMethodLabel returns the plain-English label for an access method.
+func CoverageAccessMethodLabel(m string) string {
+	switch NormalizeCoverageAccessMethod(m) {
+	case CoverageAccessOAuthAPI:
+		return "Online service (API / login)"
+	case CoverageAccessExportFile:
+		return "Export file or backup download"
+	case CoverageAccessLocalFiles:
+		return "Local files or folder"
+	case CoverageAccessProtocol:
+		return "Standard protocol (IMAP, CalDAV, feed)"
+	case CoverageAccessManual:
+		return "App with manual export"
+	default:
+		return "Other / not sure"
+	}
+}
+
+// CoverageAccessMethodOptions returns the declared access-method choices
+// rendered by the coverage check-in wizard without hardcoding copy in admin.html.
+func CoverageAccessMethodOptions() []CoverageOption {
+	return []CoverageOption{
+		{ID: CoverageAccessOAuthAPI, Label: "Online service (API / login)", Description: "Cloud account Aegis could connect to directly"},
+		{ID: CoverageAccessExportFile, Label: "Export file or backup download", Description: "Can download a ZIP, CSV, JSON, GPX, mbox, or similar export"},
+		{ID: CoverageAccessLocalFiles, Label: "Local files or folder", Description: "Files stored on this computer or a local drive"},
+		{ID: CoverageAccessProtocol, Label: "Standard protocol (IMAP, CalDAV, feed)", Description: "Accessible through an open mail, calendar, contact, or feed protocol"},
+		{ID: CoverageAccessManual, Label: "App with manual export", Description: "Desktop or mobile app where you periodically export your data"},
+		{ID: CoverageAccessOther, Label: "Other / not sure", Description: "Another way to access or store this data"},
+	}
+}
+
 // ValidateCoverageCheckInRequest validates and trims an incoming check-in
 // payload at the admin HTTP boundary.
 func ValidateCoverageCheckInRequest(req CoverageCheckInRequest) (CoverageCheckInRequest, error) {
@@ -433,10 +545,55 @@ func ValidateCoverageCheckInRequest(req CoverageCheckInRequest) (CoverageCheckIn
 	if len(req.WantGapIDs) > MaxCoverageGapIDs || len(req.DismissGapIDs) > MaxCoverageGapIDs || len(req.ConfirmKinds) > MaxCoverageGapIDs {
 		return CoverageCheckInRequest{}, fmt.Errorf("too many gap or kind IDs (max %d)", MaxCoverageGapIDs)
 	}
+	items, err := NormalizeCoverageMissingItems(req.MissingItems)
+	if err != nil {
+		return CoverageCheckInRequest{}, err
+	}
+	req.MissingItems = items
 	req.WantGapIDs = trimNonEmpty(req.WantGapIDs)
 	req.DismissGapIDs = trimNonEmpty(req.DismissGapIDs)
 	req.ConfirmKinds = trimNonEmpty(req.ConfirmKinds)
 	return req, nil
+}
+
+// NormalizeCoverageMissingItems trims, validates, and bounds structured
+// missing-data entries submitted during a coverage check-in.
+func NormalizeCoverageMissingItems(items []CoverageMissingItem) ([]CoverageMissingItem, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if len(items) > MaxCoverageMissingItems {
+		return nil, fmt.Errorf("too many missing data items (max %d)", MaxCoverageMissingItems)
+	}
+	out := make([]CoverageMissingItem, 0, len(items))
+	for _, raw := range items {
+		item := CoverageMissingItem{
+			DataKind:     strings.TrimSpace(raw.DataKind),
+			DataLabel:    strings.TrimSpace(raw.DataLabel),
+			SourceName:   strings.TrimSpace(raw.SourceName),
+			AccessMethod: strings.TrimSpace(raw.AccessMethod),
+			LocationHint: strings.TrimSpace(raw.LocationHint),
+		}
+		// Skip completely blank rows so an untouched optional form row does not error.
+		if item.DataKind == "" && item.DataLabel == "" && item.SourceName == "" && item.LocationHint == "" {
+			continue
+		}
+		if item.SourceName == "" && item.DataLabel == "" && (item.DataKind == "" || strings.EqualFold(item.DataKind, "other")) {
+			return nil, fmt.Errorf("each missing data item needs a data kind, source name, or data label")
+		}
+		if len([]rune(item.SourceName)) > 160 || len([]rune(item.DataLabel)) > 120 || len([]rune(item.LocationHint)) > 500 || len([]rune(item.DataKind)) > 100 {
+			return nil, fmt.Errorf("missing data item field exceeds maximum length")
+		}
+		if item.DataKind == "" {
+			item.DataKind = "other"
+		}
+		item.AccessMethod = NormalizeCoverageAccessMethod(item.AccessMethod)
+		out = append(out, item)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }
 
 func trimNonEmpty(in []string) []string {

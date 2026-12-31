@@ -236,13 +236,19 @@ func (s *Store) AddSupportGap(id string, state shared.CoverageGapState) (shared.
 		if cur.WorkKind == "" {
 			cur.WorkKind = state.WorkKind
 		}
+		if state.AccessMethod != "" {
+			cur.AccessMethod = state.AccessMethod
+		}
+		if state.LocationHint != "" {
+			cur.LocationHint = state.LocationHint
+		}
 		if cur.Title == "" {
 			cur.Title = state.Title
 		}
-		if cur.Summary == "" {
+		if state.Summary != "" {
 			cur.Summary = state.Summary
 		}
-		if cur.ProposedScope == "" {
+		if state.ProposedScope != "" {
 			cur.ProposedScope = state.ProposedScope
 		}
 		if cur.Status == "" || cur.Status == shared.CoverageStatusDismissed {
