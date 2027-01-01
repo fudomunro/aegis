@@ -901,7 +901,8 @@ and survive a refresh. Legacy `/home` and `/v1/admin` still serve the same
 shell.
 
 Primary navigation has four daily-use sections plus a quiet **Advanced**
-utility link: **Overview** (`/`), **Library** (`/library`, with **Browse data**
+utility link: clicking the **Aegis** logo/name in the header returns to
+**Overview** (`/`), alongside **Library** (`/library`, with **Browse data**
 and **Sources & imports** at `/sources`), **Connections** (`/connections`, with
 **Connected services** and **Data grants**, and `/services` as an alias), and
 **Maintenance** (`/maintenance`, with **Data hygiene** at `/hygiene` and

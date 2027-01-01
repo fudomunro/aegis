@@ -25,7 +25,9 @@ func TestAdminHTML_UICleanup(t *testing.T) {
 	body := w.Body.String()
 
 	for _, want := range []string{
-		`id="tab-home"`,
+		`class="brand-home"`,
+		`id="tab-home" href="/"`,
+		`aria-current="page"`,
 		`id="panel-home"`,
 		`id="tab-library"`,
 		`id="panel-library"`,
@@ -192,6 +194,8 @@ func TestAdminHTML_UICleanup(t *testing.T) {
 	for _, gone := range []string{
 		`id="status-strip"`,
 		"renderStatusStrip",
+		`>Overview</button>`,
+		`class="brand-group"`,
 		`id="tab-cache"`,
 		`id="tab-runtime"`,
 		`id="panel-cache"`,

@@ -117,8 +117,8 @@ func TestHandleAdmin_FriendlyShellPaths(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("GET %s status = %d, want 200", path, w.Code)
 		}
-		if !strings.Contains(w.Body.String(), `id="tab-home"`) {
-			t.Fatalf("GET %s missing Overview tab shell", path)
+		if !strings.Contains(w.Body.String(), `id="tab-home" href="/"`) {
+			t.Fatalf("GET %s missing Aegis home link shell", path)
 		}
 	}
 
