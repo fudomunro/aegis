@@ -301,17 +301,21 @@ listener (see [`api.md`](api.md)):
 
 ## Admin UI
 
-Data hygiene lives on the admin management surface at the durable SPA route
-`/hygiene` (served by `internal/admin/web/admin.html` behind `AdminMiddleware`
-and excluded from the published API listener allowlist):
+Data hygiene lives inside the **Maintenance** section of the admin UI at the
+durable SPA route `/hygiene` (served by `internal/admin/web/admin.html` behind
+`AdminMiddleware` and excluded from the published API listener allowlist):
 
-- **Navigation and visibility.** Reachable from the top **Data hygiene** tab
-  (`/hygiene`), the **Advanced** table of contents, and a subtle pending-count
-  badge and review hint on the **Library** tab (plus per-library-kind count chips
-  on the Library switcher) shown only when pending cleanup opportunities exist.
-  When everything is clean or hygiene storage is disabled, the Library tab shows
+- **Navigation and visibility.** Reachable from **Maintenance → Data hygiene**
+  (`/hygiene` or `/maintenance?view=hygiene`), a direct action in the **Needs
+  your attention** list on **Overview**, and a subtle pending-count badge on the
+  single **Maintenance** tab (plus inline count on the Data hygiene sub-tab and
+  per-library-kind chips on Library) shown only when pending cleanup opportunities
+  exist. When everything is clean or hygiene storage is disabled, Library shows
   no hygiene badge or clutter.
-- **Declaration-driven hygiene checks.** The checks panel loads
+- **Cleanup opportunities first, checks second.** Cleanup opportunities appear
+  at the top of `/hygiene`, while hygiene checks render below in a compact,
+  collapsible section where rule and schedule controls stay folded under
+  **Configure rules & schedule** until opened. The checks panel loads
   `GET /v1/admin/hygiene/checks`, groups checks by service, and renders each
   check's rule inputs generically from its declared `rules` (`bool`, `int`,
   `string`, and `string[]` with declared labels, descriptions, placeholders, and

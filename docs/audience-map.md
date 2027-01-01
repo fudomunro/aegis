@@ -30,7 +30,7 @@ the shared word “agent”.
 
 | Surface | Path | Audiences | Notes |
 |---------|------|-----------|-------|
-| Admin SPA | `internal/admin/web/admin.html` (served `/`, `/library`, `/services`, `/hygiene`, `/sync`, `/advanced`) | End user (admin), Human ops | Checklist-driven; Home includes sync and **data coverage** posture strips, inline **coverage check-in** drawer (*"Did Aegis capture all your data today?"*), and Overview Map SVG missing-data cues; Library includes kind completeness toggles, coverage gap cues, and **"Report missing data"** shortcut. Never shows OAuth secrets or agent-facing hygiene controls. No issue numbers in visible copy. |
+| Admin SPA | `internal/admin/web/admin.html` (served `/`, `/library`, `/sources`, `/connections`, `/services`, `/maintenance`, `/hygiene`, `/sync`, `/advanced`) + `admin_login.html` | End user (admin), Human ops | Four daily-use sections plus quiet Advanced utility: clicking the **Aegis** logo/name in the header returns to **Overview** (`/`, summary cards, unified attention list, data coverage check-in prompt & modal wizard, recent agent access, sync digest, collapsible Data flow map), alongside **Library** (`/library` Browse data + `/sources` Sources & imports, with per-kind completeness and gap cues), **Connections** (`/connections` Connected services with inline onboarding drawers + Data grants), **Maintenance** (`/hygiene` Data hygiene with cleanup opportunities first + `/sync` Sync & changes unified with conflicts and tombstones), and narrow **Advanced** (Aperture & hook health, runtime & cache, coverage maintenance, copy ledger). Unauthenticated HTML browser requests on admin SPA routes receive a minimal 401 sign-in screen without advertising admin API routes. Never shows OAuth secrets or agent-facing hygiene controls. No issue numbers in visible copy. |
 | App consent | `internal/core/web/app_authorize.html` (`/v1/apps/authorize`) | End user (admin), Third-party app user | Cautious consent; scoped app credential ≠ provider OAuth token. |
 | Connect demo | `internal/core/web/third_party_demo.html` (`/demo/third-party`) | End user, Developer integrator | Free/busy story; “minimal consent”. |
 | Marketing site | `site/index.html` (+ `style.css`, `site.js`) | Prospective adopter | Metaphor-heavy (jellyfish). Not served by the binary; claims must match README/SECURITY. |
@@ -110,7 +110,7 @@ Built in `HandlePreRequest` and delivered as system/developer instructions.
 **Gaps:** no single in-runtime agent API doc (OpenAPI is step-4 follow-up).
 
 ### B. End user (tailnet admin)
-**Surfaces:** admin.html (Home/Services/Library/Data hygiene/Sync/Advanced, data coverage strip & check-in drawer, Overview Map missing-data cues, Library completeness & gap cues, + connector-declared setup flows), app authorize, OAuth login pages, README Quick Start + Connecting Services, `aegis.example.json`, marketing `site/`.
+**Surfaces:** admin.html (Overview / Library & Sources / Connections & Data grants / Maintenance [Data hygiene & Sync & changes] / Advanced, data coverage check-in wizard, collapsible Data flow map with missing-data cues, Library completeness & gap cues, + inline connector-declared setup flows), app authorize, OAuth login pages, README Quick Start + Connecting Services, `aegis.example.json`, marketing `site/`.
 
 **Strengths:** setup path is real; secrets never displayed.
 

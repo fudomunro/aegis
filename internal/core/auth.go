@@ -379,14 +379,14 @@ func (s *Server) AdminMiddleware(next http.HandlerFunc) http.HandlerFunc {
 			if idErr != nil {
 				slog.Warn("identity resolve failed", "error", idErr, "remote", r.RemoteAddr)
 			}
-			s.denyStatus(w, r, nil, http.StatusUnauthorized, "missing or invalid admin API key")
+			s.denyAdminUnauth(w, r, nil, "missing or invalid admin API key")
 			return
 		case AuthModeTailnet:
 			if id == nil {
 				if idErr != nil {
 					slog.Warn("tailnet identity resolve failed", "error", idErr, "remote", r.RemoteAddr)
 				}
-				s.denyStatus(w, r, nil, http.StatusUnauthorized, "tailnet identity required — connect through Tailscale Serve or run on a tailscaled host")
+				s.denyAdminUnauth(w, r, nil, "tailnet identity required — connect through Tailscale Serve or run on a tailscaled host")
 				return
 			}
 			if !s.isAdminIdentity(id) {
@@ -408,7 +408,7 @@ func (s *Server) AdminMiddleware(next http.HandlerFunc) http.HandlerFunc {
 				s.denyStatus(w, r, id, http.StatusForbidden, "admin privilege required")
 				return
 			}
-			s.denyStatus(w, r, nil, http.StatusUnauthorized, "unauthorized: provide a valid admin API key or connect from the tailnet as an admin")
+			s.denyAdminUnauth(w, r, nil, "unauthorized: provide a valid admin API key or connect from the tailnet as an admin")
 			return
 		}
 	}
@@ -584,6 +584,56 @@ func (s *Server) denyStatus(w http.ResponseWriter, r *http.Request, id *PeerIden
 		return
 	}
 	shared.WriteJSONError(w, status, "unauthorized")
+}
+
+// denyAdminUnauth records an unauthenticated admin denial and, for browser
+// document navigations to admin SPA shell paths, serves a minimal sign-in HTML
+// screen (still 401, no admin API paths or config exposed) instead of raw JSON.
+func (s *Server) denyAdminUnauth(w http.ResponseWriter, r *http.Request, id *PeerIdentity, reason string) {
+	if wantsAdminLoginHTML(r) {
+		slog.Warn("unauthorized request",
+			"remote", s.clientIPFor(r),
+			"peer", r.RemoteAddr,
+			"path", r.URL.Path,
+			"reason", reason,
+			"status", http.StatusUnauthorized,
+		)
+		if id == nil {
+			s.recordAuthFailure(r)
+		}
+		s.recordAccess(metrics.AccessEvent{
+			Agent:    "api-key",
+			Surface:  metrics.MetricSurfaceAuth,
+			Target:   auditRouteFamily(r),
+			Decision: audit.DecisionDeny,
+			Reason:   "auth",
+			Method:   requestMethod(r),
+			Status:   http.StatusUnauthorized,
+			ClientIP: s.clientIPFor(r),
+		})
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.WriteHeader(http.StatusUnauthorized)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write([]byte(admin.AdminLoginHTML()))
+		}
+		return
+	}
+	s.denyStatus(w, r, id, http.StatusUnauthorized, reason)
+}
+
+func wantsAdminLoginHTML(r *http.Request) bool {
+	if r == nil || r.URL == nil || externalAPIFrom(r) {
+		return false
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	if !admin.IsAdminShellPath(r.URL.Path) {
+		return false
+	}
+	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html")
 }
 
 func requestMethod(r *http.Request) string {

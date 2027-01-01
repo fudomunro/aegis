@@ -108,13 +108,12 @@ user's confirmation marks a kind complete.
 Confirm/reopen answer with the refreshed single-kind status so the UI does
 not need a second fetch (the onboarding-runner pattern). Coverage check-ins
 (`POST /v1/admin/coverage/checkin`) confirm kinds directly in this store, and
-the admin UI keeps the Library tab's *"I have all my …"* switches and the Home
-Overview Map's **Data coverage** strip and **coverage check-in** drawer
-synchronized over the same `ownership.json` state so toggling either
-immediately updates the other. On the Library tab, the sources box also displays
-kind-level coverage gaps (capture, setup, data grant, and field gaps) and a
-**"Report missing data"** shortcut opening the Home check-in flow pre-focused
-on that kind.
+the admin UI keeps the Library tab's *"I have all my …"* switches and Overview's
+**Data coverage** check-in prompt synchronized over the same `ownership.json`
+state so toggling either immediately updates the other. On the Library tab
+(**Sources & completeness**), the sources box also displays kind-level coverage
+gaps (capture, setup, data grant, and field gaps) and a **"Report missing
+data"** shortcut opening the check-in wizard pre-focused on that kind.
 
 ## 5. Phases
 

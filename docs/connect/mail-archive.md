@@ -82,7 +82,7 @@ POST /v1/admin/mail/import
 - Repeat with `max_messages > 0` until `"done": true` (already-present IDs from **this** source count as `skipped`)
 - A durable byte cursor resumes mid-export so each batch continues instead of
  re-reading the whole mbox. `"reset_cursor": true` restarts.
-- Admin **Advanced → Google Takeout** exposes the same controls
+- Admin **Library → Sources & imports** (`/sources`) exposes the same controls
 - Messages are stored as service `google-takeout` with `TAKEOUT` + mbox labels
 
 ```bash

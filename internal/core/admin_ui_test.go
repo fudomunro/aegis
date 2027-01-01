@@ -1,14 +1,19 @@
 package core
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/fudomunro/aegis/internal/admin"
+	"github.com/fudomunro/aegis/internal/connectors"
 )
 
-// Issue #69 UI cleanup markers: no top-bar stats, Advanced tab consolidates
-// cache/runtime/map details, setup wizard removed, Services help when empty.
+// TestAdminHTML_UICleanup pins the restructured 4-area daily-use admin UI:
+// Overview (/), Library (/library, /sources), Connections (/connections, /services),
+// Maintenance (/maintenance, /hygiene, /sync), and narrow Advanced (/advanced).
 func TestAdminHTML_UICleanup(t *testing.T) {
 	srv := testServerWithBase(&Config{}, "https://aegis.example.com")
 	req := httptest.NewRequest("GET", "/v1/admin", nil)
@@ -20,23 +25,41 @@ func TestAdminHTML_UICleanup(t *testing.T) {
 	body := w.Body.String()
 
 	for _, want := range []string{
-		`id="tab-home"`,
+		`class="brand-home"`,
+		`id="tab-home" href="/"`,
+		`aria-current="page"`,
 		`id="panel-home"`,
-		`id="tab-services"`,
 		`id="tab-library"`,
-		`id="tab-hygiene"`,
-		`id="panel-hygiene"`,
+		`id="panel-library"`,
+		`id="tab-connections"`,
+		`id="panel-connections"`,
+		`id="tab-maintenance"`,
+		`id="panel-maintenance"`,
 		`id="tab-advanced"`,
 		`id="panel-advanced"`,
-		// Aperture setup lives under Advanced (issue #150), not a top-level tab
-		`id="section-aperture"`,
-		`id="panel-aperture"`,
-		// TOC jumps across Advanced's mixed sections
+		// Sub-navigation inside Library, Connections, Maintenance
+		`data-library-view="browse"`,
+		`data-library-view="sources"`,
+		`data-conn-view="services"`,
+		`data-conn-view="grants"`,
+		`data-maint-view="hygiene"`,
+		`data-maint-view="sync"`,
+		// Overview summary cards, unified attention list, collapsible flow map
+		`id="overview-metrics"`,
+		`id="home-attention"`,
+		`id="flow-map-details"`,
+		`id="home-coverage-strip"`,
+		`id="home-sync-strip"`,
+		// Advanced table of contents stays narrow (ops & diagnostics only)
 		`class="toc"`,
 		"On this page",
-		`href="#section-library-datasets"`,
-		`href="#section-mail-archive"`,
+		`href="#section-aperture"`,
+		`href="#section-runtime"`,
+		`href="#section-cache"`,
+		`href="#section-coverage"`,
 		`href="#section-copies"`,
+		`id="section-aperture"`,
+		`id="panel-aperture"`,
 		`id="section-cache"`,
 		`id="section-runtime"`,
 		`id="aperture-open"`,
@@ -46,7 +69,7 @@ func TestAdminHTML_UICleanup(t *testing.T) {
 		"loadApertureSetup",
 		"expectedApertureConfig",
 		"/v1/admin/hook-health",
-		// Friendly durable URLs (issue #150)
+		// Friendly durable URLs including new routes + backward-compatible aliases
 		"TAB_ROUTES",
 		"tabFromPath",
 		"pathForTab",
@@ -54,38 +77,39 @@ func TestAdminHTML_UICleanup(t *testing.T) {
 		"history.replaceState",
 		`"home"`,
 		`"library"`,
+		`"sources"`,
+		`"connections"`,
 		`"services"`,
+		`"maintenance"`,
 		`"hygiene"`,
+		`"sync"`,
 		`"advanced"`,
 		`id="services-help"`,
-		`id="map-libraries"`,
 		`id="map-recent"`,
 		`id="cache-body"`,
 		`id="runtime-body"`,
-		"Connect your services",
 		"renderServicesHelp",
 		"FLOW_TABS",
 		"map-svg-wrap",
-		// Map icons cover every library kind including newer ones (issue #150 follow-up)
-		`transactions: "M4 2h8v12l-2-1.2L8 14l-2-1.2L4 14V2Zm2 3.5h4M6 8h4M6 10.5h2.5"`,
-		`places: "M8 13.8c2.9-3.4 4.3-5.5 4.3-7.3a4.3 4.3 0 1 0-8.6 0c0 1.8 1.4 3.9 4.3 7.3ZM8 7.8a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2Z"`,
-		// Services card hierarchy (polish): name + data flow + connection first
+		// Dedicated Library renderers for transactions, documents, places, and custom kinds
+		"renderTransactionCards",
+		"renderDocumentCards",
+		"renderPlaceCards",
+		"renderGenericKindCards",
+		// Service card hierarchy
 		"svc-card",
 		"svc-title-row",
 		"svc-name",
+		"svc-body",
 		"svc-flow",
 		"svc-connection",
 		"svc-details",
-		"svc-body",
 		"serviceConnectionInline",
-		// Photo picker shares the title-line connection cluster
 		"supports_photo_picker",
 		"Pick photos",
-		// Advanced toggle under the permissions form (flow + details)
 		"svc-advanced",
 		"data-service-advanced",
 		"openAdvanced",
-		"<summary>Advanced</summary>",
 		"serviceFlowRows",
 		"serviceConnectionStatus",
 		"serviceLibraryKinds",
@@ -94,20 +118,19 @@ func TestAdminHTML_UICleanup(t *testing.T) {
 		"Agents → Aegis → service",
 		"has_event_provider",
 		"has_message_provider",
-		// Connect/Reconnect only when not connected (issue #69 polish)
-		"!status.connected",
-		`"Reconnect"`,
-		// Shared instructions above filter; form stays on each card
+		"svc-setup-drawer",
+		// Data grants live in Connections -> Data grants
 		`id="agent-data-access-help"`,
 		`id="data-grant-panel"`,
 		"typeOtherAccessorsHTML",
 		"type-access-row",
 		"Saves to",
-		// Kind icons on permission form labels
+		"NARROWED_LEVEL_LABELS",
 		"dataTypeIconHTML",
 		"perm-type-icon",
 		"data-type-icon",
-		// Mail archive sync controls on Advanced (local compressed mailbox)
+		// Mail archive & Takeout moved into Library -> Sources & imports
+		`id="section-mail-archive"`,
 		`id="mail-archive-summary"`,
 		`id="mail-archive-body"`,
 		`id="sync-mail-archive"`,
@@ -123,38 +146,35 @@ func TestAdminHTML_UICleanup(t *testing.T) {
 		"runTakeoutSync",
 		"Google Takeout",
 		"read-only sync",
-		// Local import store panels (issue #393) render from the
-		// connectors registry — declared copy, no per-store markup.
 		`id="import-store-panels"`,
-		`id="toc-import-stores"`,
 		"/v1/admin/import-stores",
 		"loadImportStores",
 		"renderImportStorePanels",
 		"wireImportStorePanel",
 		"importSummaryLine",
-		// Data directory surface (issue #74)
+		// User-defined kinds live in Library -> Sources & imports
+		`id="section-user-kinds"`,
+		// Data directory surface
 		"data_dir",
 		"Data dir:",
-		// Search index surface (issue #178): status endpoint + q= chips
+		// Search index surface
 		"/v1/admin/search/status",
 		"loadSearchStatus",
 		"searchBadgeFor",
 		"q-chip",
-		"Search index",
-		// Branding (issue #87): favicon + logo
+		// Branding
 		`rel="icon"`,
 		"/favicon.ico",
 		"/favicon.svg",
 		"/logo.svg",
 		"brand-mark",
 		"brand-name",
-		// Copy ledger visualization (issue #90)
+		// Copy ledger in Advanced (collapsed details)
 		`id="copy-status-filter"`,
 		`data-copy-filter`,
 		"copySummaryBadge",
 		"copyStatusChip",
 		"sourceCopyDetailLines",
-		"sourceSection",
 		`id="copies-summary"`,
 		`id="copies-body"`,
 		`id="reload-copies"`,
@@ -163,6 +183,8 @@ func TestAdminHTML_UICleanup(t *testing.T) {
 		"Copy ledger",
 		"matchesCopyFilter",
 		"copyStatusOfSources",
+		// Single unified maintenance badge (no duplicate badges across two tabs)
+		`id="maintenance-badge"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("admin HTML missing UI cleanup marker %q", want)
@@ -172,26 +194,28 @@ func TestAdminHTML_UICleanup(t *testing.T) {
 	for _, gone := range []string{
 		`id="status-strip"`,
 		"renderStatusStrip",
+		`>Overview</button>`,
+		`class="brand-group"`,
 		`id="tab-cache"`,
 		`id="tab-runtime"`,
 		`id="panel-cache"`,
 		`id="panel-runtime"`,
 		`id="tab-map"`,
 		`id="panel-map"`,
-		// Dead boot-time listeners on elements the onboarding seam removed:
-		// a null addEventListener aborts the whole init sequence.
-		"copyFromEl",
-		"copy-immich-install",
-		"copy-immich-env",
-		"copy-immich-go-install",
-		// Aperture is under Advanced, not a top-level tab (issue #150)
 		`id="tab-aperture"`,
 		"Setup wizard",
 		"/v1/setup",
 		"Aegis Admin",
-		// Instructions are not repeated on every card form
-		"<h4>Agent data access</h4>",
-		"Choose what agents can use on this service",
+		// Removed duplicated / confusing surfaces
+		`id="setup-immich"`,
+		`id="setup-ynab"`,
+		`id="library-hygiene-badge"`,
+		`id="hygiene-tab-badge"`,
+		`id="library-hygiene-hint"`,
+		`id="map-libraries"`,
+		`id="advanced-open-sync"`,
+		`id="toc-import-stores"`,
+		`agents call " + endpoint`,
 	} {
 		if strings.Contains(body, gone) {
 			t.Fatalf("admin HTML still contains removed piece %q", gone)
@@ -314,9 +338,10 @@ func TestAdminHTML_ConflictsPanel(t *testing.T) {
 	}
 }
 
-// TestAdminHTML_HygienePanel pins the Data hygiene admin surface: dedicated SPA
-// route, declaration-driven check & rule-fields rendering, cleanup opportunity
-// queue controls, Library pending count badge, and admin-only API paths.
+// TestAdminHTML_HygienePanel pins the Data hygiene admin surface inside
+// Maintenance: durable /hygiene SPA route, declaration-driven check &
+// rule-fields rendering, cleanup opportunity queue first, single Maintenance
+// badge, and admin-only API paths.
 func TestAdminHTML_HygienePanel(t *testing.T) {
 	srv := testServerWithBase(&Config{}, "https://aegis.example.com")
 	req := httptest.NewRequest("GET", "/v1/admin", nil)
@@ -328,11 +353,10 @@ func TestAdminHTML_HygienePanel(t *testing.T) {
 	body := w.Body.String()
 
 	for _, want := range []string{
-		`id="tab-hygiene"`,
+		`data-maint-view="hygiene"`,
 		`id="panel-hygiene"`,
-		`id="library-hygiene-badge"`,
-		`id="hygiene-tab-badge"`,
-		`id="library-hygiene-hint"`,
+		`id="maintenance-badge"`,
+		`id="maint-hygiene-count"`,
 		`id="hygiene-checks"`,
 		`id="hygiene-opportunities"`,
 		`id="hygiene-filter-service"`,
@@ -344,7 +368,7 @@ func TestAdminHTML_HygienePanel(t *testing.T) {
 		`id="hygiene-select-all"`,
 		`id="hygiene-store-notice"`,
 		`id="hygiene-queue-notice"`,
-		`id="toc-hygiene"`,
+		`id="hygiene-checks-section"`,
 		`hygiene: "/hygiene"`,
 		`"/hygiene"`,
 		"/v1/admin/hygiene/checks",
@@ -398,9 +422,9 @@ func TestAdminHTML_HygienePanel(t *testing.T) {
 	}
 }
 
-// TestAdminHTML_SyncActivityPanel pins the Sync activity admin surface: durable
-// /sync SPA route, summary strip & breakdowns, multi-axis filters, Home strip,
-// Hygiene cross-link, and admin-only API paths.
+// TestAdminHTML_SyncActivityPanel pins the unified Sync & changes surface inside
+// Maintenance: durable /sync SPA route, summary strip & breakdowns, multi-axis
+// filters, Home strip, Hygiene cross-link, and admin-only API paths.
 func TestAdminHTML_SyncActivityPanel(t *testing.T) {
 	srv := testServerWithBase(&Config{}, "https://aegis.example.com")
 	req := httptest.NewRequest("GET", "/v1/admin", nil)
@@ -412,9 +436,9 @@ func TestAdminHTML_SyncActivityPanel(t *testing.T) {
 	body := w.Body.String()
 
 	for _, want := range []string{
-		`id="tab-sync"`,
-		`id="sync-tab-badge"`,
-		`id="panel-sync"`,
+		`data-maint-view="sync"`,
+		`id="maint-sync-count"`,
+		`id="maintenance-view-sync"`,
 		`sync: "/sync"`,
 		`id="home-sync-strip"`,
 		`id="home-sync-mutating-link"`,
@@ -442,7 +466,6 @@ func TestAdminHTML_SyncActivityPanel(t *testing.T) {
 		`id="hygiene-recent-ops"`,
 		`id="hygiene-view-sync-ops"`,
 		`/sync?job_type=hygiene_check,hygiene_apply`,
-		`id="advanced-open-sync"`,
 		`loadSyncPage`,
 		`isUnfiltered24h`,
 		`syncEffectBadgeHTML(op.effect, false)`,
@@ -463,7 +486,7 @@ func TestAdminHTML_SyncActivityPanel(t *testing.T) {
 }
 
 // TestAdminHTML_TombstonesPanel pins the sync tombstones, delete propagation,
-// recovery, and delete-conflict UI markers (issue #369).
+// recovery, and delete-conflict UI markers unified in Maintenance (issue #369).
 func TestAdminHTML_TombstonesPanel(t *testing.T) {
 	srv := testServerWithBase(&Config{}, "https://aegis.example.com")
 	req := httptest.NewRequest("GET", "/v1/admin", nil)
@@ -480,7 +503,6 @@ func TestAdminHTML_TombstonesPanel(t *testing.T) {
 		`id="sync-tombstones-body"`,
 		`data-copy-filter="deleted"`,
 		`deleted: "deleted on purpose"`,
-		`delete: "Deleted on canonical home"`,
 		"/v1/admin/sync/tombstones",
 		"loadSyncTombstones",
 		"loadSyncPageTombstones",
@@ -498,5 +520,100 @@ func TestAdminHTML_TombstonesPanel(t *testing.T) {
 	}
 	if strings.Contains(body, "/me/sync/tombstones") {
 		t.Fatal("admin HTML must not reference agent-facing /me/sync/tombstones")
+	}
+}
+
+// TestAdminLoginHTML_BrowserSignInGate verifies that unauthenticated browser
+// navigations (Accept: text/html) to admin SPA shell routes receive a clean
+// 401 HTML sign-in page with no admin API surface exposed, while non-HTML
+// requests still receive 401 JSON, agent keys receive 403, and the published
+// API listener still returns 404.
+func TestAdminLoginHTML_BrowserSignInGate(t *testing.T) {
+	srv := adminSplitServer(t)
+
+	// Browser navigation without credentials on admin listener -> 401 HTML sign-in.
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml")
+	w := httptest.NewRecorder()
+	dispatchAdmin(srv, w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("browser unauth GET / = %d, want 401", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("Content-Type = %q, want text/html", ct)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "Admin key required") || !strings.Contains(body, "aegis.admin.apiKey") {
+		t.Fatalf("expected sign-in HTML, got %q", body)
+	}
+	if strings.Contains(body, "/v1/admin/") {
+		t.Fatalf("sign-in HTML must not advertise admin API routes")
+	}
+
+	// Non-HTML unauthenticated request still gets 401 JSON.
+	reqJSON := httptest.NewRequest(http.MethodGet, "/", nil)
+	wJSON := httptest.NewRecorder()
+	dispatchAdmin(srv, wJSON, reqJSON)
+	if wJSON.Code != http.StatusUnauthorized || !strings.HasPrefix(wJSON.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("non-HTML unauth GET / = %d (%s), want 401 JSON", wJSON.Code, wJSON.Header().Get("Content-Type"))
+	}
+
+	// Agent key with Accept: text/html still gets 403 forbidden (never login page).
+	reqAgent := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqAgent.Header.Set("Accept", "text/html")
+	reqAgent.Header.Set("Authorization", "Bearer agent-key")
+	wAgent := httptest.NewRecorder()
+	dispatchAdmin(srv, wAgent, reqAgent)
+	if wAgent.Code != http.StatusForbidden {
+		t.Fatalf("agent key GET / = %d, want 403", wAgent.Code)
+	}
+
+	// Published API listener still returns 404 even with Accept: text/html.
+	reqPub := withExternalAPI(httptest.NewRequest(http.MethodGet, "/", nil))
+	reqPub.Header.Set("Accept", "text/html")
+	wPub := httptest.NewRecorder()
+	apiAllowlistGate(srv.AdminMiddleware(srv.admin().HandleAdmin)).ServeHTTP(wPub, reqPub)
+	if wPub.Code != http.StatusNotFound {
+		t.Fatalf("published API listener GET / = %d, want 404", wPub.Code)
+	}
+}
+
+// TestAdminSummary_HonestCredentialFlags verifies /v1/admin/summary exposes
+// presence-only static credential, onboarder, and sample fixture flags so the
+// Connections UI shows accurate status badges instead of "No OAuth".
+func TestAdminSummary_HonestCredentialFlags(t *testing.T) {
+	cfg := &Config{
+		Services: []Service{
+			{ID: "sample-shire", Name: "Sample Shire", Action: "inject", Endpoint: "sample://library", Dataset: "shire"},
+			{ID: "immich", Name: "Immich", Action: "inject", Endpoint: "http://127.0.0.1:2283/api", Headers: map[string]string{"X-API-Key": "secret-value"}},
+		},
+	}
+	srv := testServerWithBase(cfg, "https://aegis.example.com")
+	srv.connectors["immich"] = connectors.NewImmichConnector(srv)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/admin/summary", nil)
+	req.Header.Set("X-Api-Key", "test-key")
+	w := httptest.NewRecorder()
+	srv.AuthMiddleware(srv.admin().HandleAdminSummary)(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "secret-value") {
+		t.Fatal("summary leaked static API key value")
+	}
+	var payload admin.AdminSummary
+	if err := json.Unmarshal(w.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	byID := map[string]admin.AdminService{}
+	for _, s := range payload.Services {
+		byID[s.ID] = s
+	}
+	if !byID["sample-shire"].IsSample {
+		t.Fatalf("expected sample-shire IsSample=true, got %+v", byID["sample-shire"])
+	}
+	imm := byID["immich"]
+	if !imm.HasAPIKey || imm.StaticCredentialLabel == "" || !imm.HasOnboarder {
+		t.Fatalf("expected immich HasAPIKey=true, StaticCredentialLabel set, HasOnboarder=true, got %+v", imm)
 	}
 }

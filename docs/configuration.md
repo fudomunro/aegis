@@ -392,9 +392,10 @@ next start. Failures retry with backoff (provider quota windows back off
 longer); revoked credentials and other unfixable errors park the job as
 terminal instead of burning the attempt budget.
 
-**Admin UI** (Advanced → Data sync) shows queue state, per-job progress, and
-next run times, with a **Sync mail now** button that enqueues work instead of
-driving a client-side batch loop. The same surface is available as JSON:
+**Admin UI** (Maintenance → Sync & changes, `/sync`) shows queue state,
+per-job progress, and next run times, with a **Sync mail now** button that
+enqueues work instead of driving a client-side batch loop. The same surface is
+available as JSON:
 
 ```
 GET  /v1/admin/sync                            # queue rollup, recent jobs, copy freshness, schedules, paused scopes
@@ -416,10 +417,10 @@ POST /v1/admin/sync/tombstones/{id}/restore     # undo a tombstone within its re
 POST /v1/admin/sync/tombstones/{id}/dismiss     # dismiss a pending tombstone without deleting upstream
 ```
 
-Conflicts surface on the **Library** page: when a copy that is not the
-canonical home is renamed, gains items, is edited, vanishes, or diverges from
-an affirmative deletion on the canonical home, the change is listed there
-instead of being overwritten. **Accept** writes the edit to the canonical home
+Conflicts surface in **Maintenance → Sync & changes** (`/sync`): when a copy
+that is not the canonical home is renamed, gains items, is edited, vanishes, or
+diverges from an affirmative deletion on the canonical home, the change is listed
+there instead of being overwritten. **Accept** writes the edit to the canonical home
 (or confirms the deletion on a diverged copy, or adopts a vanished copy's
 deletion onto the canonical home via a sync tombstone); **reject** re-converges
 that copy from the canonical home (or keeps a diverged copy untouched on a
@@ -528,10 +529,11 @@ error is not evidence about the copy, so the row is skipped.
 `in_sync`, `stale`, `missing`, `unknown`, `unchecked`, `total`,
 `last_checked_at`. That is the data to show a user where their copies stand.
 
-The **Sync** admin tab (`/sync`) surfaces durable sync operation history
-(`GET /v1/admin/sync/operations`), time-windowed activity summaries separating
-read-only runs from external writes and deletes (`GET /v1/admin/sync/summary`),
-live queue jobs, recurring schedules, and copy freshness in one place.
+The **Sync & changes** view under Maintenance (`/sync`) surfaces durable sync
+operation history (`GET /v1/admin/sync/operations`), time-windowed activity
+summaries separating read-only runs from external writes and deletes
+(`GET /v1/admin/sync/summary`), live queue jobs, conflicts, tombstones,
+recurring schedules, and copy freshness in one place.
 
 ### Data ownership
 
@@ -550,9 +552,9 @@ DELETE /v1/admin/ownership/{kind}   # reopen (clear the confirmation)
 ```
 
 Unconfirmed ownership never blocks reads. The admin UI merges the controls
-into the Library tab's sources display: the box showing a kind's configured
-sources also carries the "I have all my …" toggle (tinting the box when
-on) and the declared call-to-action routes.
+into **Library → Browse data** (**Sources & completeness**): the box showing a
+kind's configured sources also carries the "I have all my …" toggle (tinting the
+box when on) and the declared call-to-action routes.
 
 ### Schedules
 

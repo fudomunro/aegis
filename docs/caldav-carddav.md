@@ -82,7 +82,7 @@ Writes use `If-Match` / etags so a newer remote edit is **never** overwritten
 — a member-side edit surfaces as a **conflict** to accept or reject instead
 of picking a winner. Per-item etag watermarks land in the copy ledger.
 For a one-off copy outside the group, enqueue a `mirror` job on the
-Advanced → Data sync panel.
+Maintenance → Sync & changes (`/sync`) panel.
 
 ## iCloud
 

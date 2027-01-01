@@ -199,7 +199,7 @@ on the multi-source rows, `by_service.sample-export` ok.
 
 ### Deliberately not in this draft
 
-- Admin UI to author schemas from scratch (file selection **is** in: Advanced → User-defined kinds)
+- Admin UI to author schemas from scratch (file selection **is** in: Library → Sources & imports)
 - Write / mirror / copy-ledger stamping for UDKs
 - SQL / spreadsheet / CalDAV sources
 - Field-level sensitive redaction enforcement
@@ -207,8 +207,8 @@ on the multi-source rows, `by_service.sample-export` ok.
 
 ### Admin local-file selection (this PR)
 
-Advanced → **User-defined kinds** lists loaded packs and their `file_json`
-sources. Operators can:
+Library → **Sources & imports** (`/sources`) → **User-defined kinds** lists
+loaded packs and their `file_json` sources. Operators can:
 
 1. **Browse** the local disk (folders + `.json`) and click a file to select it
 2. **Select** one or more files per schema source (replaces the pack’s relative path)

@@ -94,13 +94,20 @@ func TestHandleAdmin_FriendlyShellPaths(t *testing.T) {
 		"/",
 		"/home",
 		"/library",
+		"/sources",
+		"/imports",
+		"/connections",
 		"/services",
+		"/maintenance",
 		"/hygiene",
 		"/sync",
 		"/advanced",
 		"/hygiene/",
 		"/sync/",
 		"/library/",
+		"/connections/",
+		"/sources/",
+		"/maintenance/",
 		"/v1/admin",
 		"/v1/admin/",
 	} {
@@ -110,8 +117,8 @@ func TestHandleAdmin_FriendlyShellPaths(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("GET %s status = %d, want 200", path, w.Code)
 		}
-		if !strings.Contains(w.Body.String(), `id="tab-home"`) {
-			t.Fatalf("GET %s missing Home tab shell", path)
+		if !strings.Contains(w.Body.String(), `id="tab-home" href="/"`) {
+			t.Fatalf("GET %s missing Aegis home link shell", path)
 		}
 	}
 
@@ -245,8 +252,18 @@ func TestAdminRoutes_AuthRequired(t *testing.T) {
 	req.Header.Set("X-Api-Key", "test-key")
 	w = httptest.NewRecorder()
 	dispatchAdmin(srv, w, req)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `id="tab-hygiene"`) || !strings.Contains(w.Body.String(), `/v1/admin/hygiene/checks`) {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `id="panel-hygiene"`) || !strings.Contains(w.Body.String(), `/v1/admin/hygiene/checks`) {
 		t.Fatalf("/hygiene shell with auth = %d", w.Code)
+	}
+
+	// New restructured SPA paths require admin auth too.
+	for _, p := range []string{"/connections", "/sources", "/imports", "/maintenance"} {
+		reqUnauth := httptest.NewRequest("GET", p, nil)
+		wUnauth := httptest.NewRecorder()
+		dispatchAdmin(srv, wUnauth, reqUnauth)
+		if wUnauth.Code != http.StatusUnauthorized {
+			t.Fatalf("GET %s without auth = %d, want 401", p, wUnauth.Code)
+		}
 	}
 
 	// Unknown path with auth.
@@ -424,7 +441,7 @@ func TestHandleAdminHTML_ServiceCardHierarchy(t *testing.T) {
 		"svc-advanced",
 		"data-service-advanced",
 		"openAdvanced",
-		"<summary>Advanced</summary>",
+		"<summary>Details &amp; sync</summary>",
 		`id="agent-data-access-help"`,
 		"Data grants by kind",
 		`id="data-grant-panel"`,
@@ -441,8 +458,12 @@ func TestHandleAdminHTML_ServiceCardHierarchy(t *testing.T) {
 		"has_event_provider",
 		"has_message_provider",
 		"!status.connected",
-		// Connection cluster stays on one line on the title row
-		"flex-wrap: nowrap",
+		// Inline onboarding drawer inside service cards (no floating top boxes)
+		"svc-setup-drawer",
+		"has_onboarder",
+		"static_credential_label",
+		// Narrowed access levels get plain-English labels
+		"NARROWED_LEVEL_LABELS",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("admin HTML missing service card marker %q", want)
