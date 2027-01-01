@@ -829,15 +829,15 @@ POST /v1/admin/sync/tombstones — record a sync tombstone {"kind","source_servi
 POST /v1/admin/sync/tombstones/{id}/propagate — enqueue delete propagation {"dry_run":false,"force_service":""}
 POST /v1/admin/sync/tombstones/{id}/restore — undo a tombstone within its retention window {"from_service":""} (restores from saved snapshot or a surviving member, then enqueues convergence)
 POST /v1/admin/sync/tombstones/{id}/dismiss — dismiss a pending tombstone {"note":""} without deleting upstream
-GET /v1/admin/library/{kind} — admin Library tab preview (; not counted as agent Home access)
+GET /v1/admin/library/{kind} — admin Library preview (not counted as agent Overview access)
 GET /v1/admin/search/status — search index health: enabled, path, per-kind searchable flag + indexed doc counts
 GET /v1/admin/permissions — kind-centric data grants editor model: agent level + relevant apps/sync per kind
 GET /v1/admin/data-grants — agent data-grant map (primary,)
 PUT /v1/admin/data-grants — replace data grants {"data_grants":{"tracks":{"default":"read"}}}
 GET /v1/admin/ownership — per-kind data-ownership status (confirmed state, sources under management, unused routes, copy freshness, agent access level, and live source issues)
-POST /v1/admin/ownership/{kind} — confirm the kind is complete {"note":"…"}; answers with the refreshed status and immediately updates the Home coverage strip, check-in drawer, and Overview Map SVG
+POST /v1/admin/ownership/{kind} — confirm the kind is complete {"note":"…"}; answers with the refreshed status and immediately updates the Overview Data coverage prompt and Data flow map
 DELETE /v1/admin/ownership/{kind} — reopen the kind (clear the confirmation; the note is kept) and immediately reflects in data coverage views
-GET /v1/admin/coverage — live data-coverage assessment embedding OwnershipStatus for every kind, configured/connected services, classified gaps, declared domains, access-method options, and cached/local daily activity summary; backs the Home Data coverage strip, full-screen check-in modal wizard, Overview Map SVG cues, Library tab gap cues, and Advanced coverage maintenance (see docs/data-coverage.md)
+GET /v1/admin/coverage — live data-coverage assessment embedding OwnershipStatus for every kind, configured/connected services, classified gaps, declared domains, access-method options, and cached/local daily activity summary; backs the Overview Data coverage prompt, full-screen check-in modal wizard, Data flow map cues, Library Sources & completeness gap cues, and Advanced coverage maintenance (see docs/data-coverage.md)
 GET /v1/admin/coverage/activity — concise daily activity summary over `?window=12h|24h|48h|72h|7d` (optional `&refresh=1`, `&live=0`) prioritizing active creation ahead of passive streams and highlighting known gaps
 POST /v1/admin/coverage/checkin — submit a coverage check-in {"complete":bool,"summary_accurate":bool,"response":"…","missing_items":[{"data_kind":"…","data_label":"…","source_name":"…","access_method":"…","location_hint":"…"}],"want_gap_ids":[…],"dismiss_gap_ids":[…],"confirm_kinds":[…]}; records daily summary accuracy without altering ownership.json, confirms kinds in ownership.json (updating Library "I have all my …" switches immediately), resolves structured missing items and/or parses free text deterministically without requiring an LLM, and returns capture actions, matched item outcomes, and scrubbed code opportunities
 POST /v1/admin/coverage/gaps/{id}/dismiss — mark a coverage gap not relevant to this instance
@@ -891,67 +891,54 @@ GET /logo.svg
 ```
 
 `/` loads in the browser and fetches the JSON APIs. On a tailnet with
-Serve identity the page works with no extra setup. In API-key mode, enter the
-key when prompted (kept only in that tab’s `sessionStorage`). Friendly SPA
-paths are durable: `https://your-aegis/`, `/library`, `/services`, `/hygiene`, `/sync`,
-and `/advanced` each open that section and survive a refresh. Legacy
-`/v1/admin` still serves the same shell.
+Serve identity the page works with no extra setup. In API-key mode, an
+unauthenticated browser navigation receives a minimal sign-in screen (401,
+no admin API routes advertised) that verifies the admin key and keeps it in
+that tab's `sessionStorage`. Friendly SPA paths are durable:
+`https://your-aegis/`, `/library`, `/sources`, `/connections`, `/services`,
+`/maintenance`, `/hygiene`, `/sync`, and `/advanced` each open that section
+and survive a refresh. Legacy `/home` and `/v1/admin` still serve the same
+shell.
 
-Tabs: **Home** (default, `/`), **Services** (`/services`), **Library**
-(`/library`), **Data hygiene** (`/hygiene`), **Sync** (`/sync`), and
-**Advanced** (`/advanced`). Connection management lives on **Services** —
-Connect/Reconnect, permissions, and empty-state help when nothing is authorized
-yet. There is no separate setup wizard. Data hygiene check configuration and
-cleanup opportunity review live on **Data hygiene** (`/hygiene`), reachable from
-the top tab bar, a subtle pending-count badge and review hint on **Library**
-(shown only when pending cleanup opportunities exist), and the **Advanced**
-table of contents. Durable sync operation history, external writes and deletes,
-time-windowed summaries (`24h` / `7d` / `30d`), multi-axis filters, live queue
-jobs, recurring schedules, and copy freshness live on **Sync** (`/sync`),
-reachable from the top tab bar (with a failure badge when recent operations
-fail), a **Sync & external changes** strip on **Home**, a **Recent hygiene
-operations** feed on **Data hygiene**, and `/advanced#section-sync`. Aperture
-setup and hook health live under **Advanced**.
+Primary navigation has four daily-use sections plus a quiet **Advanced**
+utility link: **Overview** (`/`), **Library** (`/library`, with **Browse data**
+and **Sources & imports** at `/sources`), **Connections** (`/connections`, with
+**Connected services** and **Data grants**, and `/services` as an alias), and
+**Maintenance** (`/maintenance`, with **Data hygiene** at `/hygiene` and
+**Sync & changes** at `/sync`), plus **Advanced** (`/advanced`) for Aperture
+hook setup/health, runtime & cache, copy ledger, and maintainer coverage
+bundles. Connection management lives on **Connections** — Connect/Reconnect,
+inline connector onboarding drawers, photo picking, and Data grants (with
+optional disclosure of connected services, apps, and sync pipelines). There is
+no separate setup wizard. The **Maintenance** tab carries a single attention
+badge when pending cleanups, sync failures, or open conflicts exist.
 
 The **Library** tab loads datasets via `/v1/admin/library/{kind}` so browsing
-the admin UI does not inflate Home access counts. Agents still use
-`/me/{kind}`; those requests are the ones the Home map counts.
+the admin UI does not inflate agent access counts. Agents call `/me/{kind}`;
+those requests are the ones Overview's access stats count. **Sources &
+imports** (`/sources`) consolidates connected library sources, the local mail
+archive, Google Takeout import, declared local import stores, and user-defined
+kind file selection in one place.
 
-The **Home** tab (default) is a live SVG overview of how data moves. Aperture
-is drawn as a container around Aegis; Aegis nests the token vault and
-response cache and lists every kind available on this instance (unified
-library kinds plus proxy-only kinds). Agents connect via the hook and
-proxy/library APIs; edges show OAuth reads, library fan-in, and blocked
-services. Service nodes are colored by status (connected, needs OAuth, expired,
-blocked). Photo services note that bytes stay upstream. Above the map, a compact
-**Sync & external changes** strip summarizes the last 24 hours (reads, writes,
-deletes, and failures) with direct links to `/sync` and `/sync?effect=mutating`.
-Use it as a quick “what is this thing doing?” picture; the Services tab remains
-the place to edit permissions.
+The **Overview** tab (default) leads with three summary cards (connected
+services, library coverage, last 24h sync), a unified **Needs your attention**
+list (expired or unconnected services, setup/import gaps, sync failures,
+conflicts, pending cleanups, and Aperture hook issues), the data coverage
+check-in prompt, recent agent access (`5m` / `1h` / `24h`), a compact 24h
+sync & external-changes digest, and an expandable **Data flow map** showing
+how agents, Aegis, and your services connect.
 
-The **Advanced** tab consolidates operational detail: Aperture setup and
-hook health, unified library dataset cards, recent access
-samples, the response cache inventory (with clear), and runtime/auth endpoint
-info.
+The **Advanced** tab is narrow and operational: Aperture setup and hook
+health, runtime posture and API route reference, the response cache inventory
+(with clear), maintainer coverage work & bundle capture, and a collapsible
+copy ledger.
 
-On the **Services** tab, shared **Data grants by kind** instructions sit above
-the filter. The data-grant editor lists each kind with its **agent**
-level (editable) and any other accessors that apply to that kind (third-party
-apps, sync pipelines) as read-only chips — only when relevant to the type. Agent form controls (Available / Off always; **Editable** only
-when agents can truly
-change that data through Aegis — not mirror backups or picker sessions).
-Each service card keeps its own live permissions form under the title; every
-change saves immediately to `data_grants.json` (the admin overlay). Bootstrap
-defaults remain in `aegis.json`; the overlay wins for any service the admin
-UI has saved. Keys not shown in the form are preserved on save. Kind rows
-use the Home map icons.
-
-Each service card leads with **name** on the title line and **connection
-status** on the same line to the right — badge, time left,
-Connect/Reconnect, and **Pick photos…** (when supported) sit inline with no
-line breaks between them. **Connect** / **Reconnect** appear only when the
-service is not connected. Everything else (data flow rows, description, OAuth
-config, cache TTL, paths) is collapsed under an **Advanced** disclosure.
+On **Connections → Data grants** (`/connections?view=grants`), the
+data-grant editor lists each kind with plain-English access options (Available
+/ Editable / Off, plus human labels for narrowed disclosure routes) and hides
+read-only connected service, app, and sync pipeline chips behind a single
+**Show connected services, apps & pipelines** toggle. Every save writes to
+`data_grants.json` (the admin overlay) without rewriting `aegis.json`.
 
 Photo connectors that expose a picker session create operation (Google Photos)
 also show **Pick photos…** on the service card: it creates a session, opens

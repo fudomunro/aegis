@@ -181,8 +181,9 @@ and optional redacted `error` / `error_class`. Dry-run executions
 - **Redacted only:** raw upstream HTTP bodies, OAuth tokens, secrets, and full
   financial or contact payloads are never stored.
 - **Admin-only access:** exposed exclusively on the in-tailnet admin listener
-  (`GET /v1/admin/sync/operations` and `GET /v1/admin/sync/summary`, plus the
-  `/sync` admin UI) and excluded from the published API listener allowlist.
+  (`GET /v1/admin/sync/operations` and `GET /v1/admin/sync/summary`, plus
+  Maintenance → Sync & changes at `/sync`) and excluded from the published API
+  listener allowlist.
   Distinct from Prometheus `/metrics`, `audit_log.db`, and
   `/v1/admin/maintenance/signals`, which remain separate operational surfaces.
 

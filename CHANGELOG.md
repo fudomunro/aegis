@@ -5,7 +5,21 @@ issue numbers; this file is where that context lives.
 
 ## Unreleased
 
+### Changed
+
+- **Daily-use admin UI restructure (`internal/admin/web/admin.html`, `internal/admin/admin.go`, `internal/core/routes.go`, `internal/core/auth.go`).**
+  Replaced the six overlapping admin tabs with four daily-use sections plus a quiet **Advanced** utility link, eliminating duplicated views and surfacing actionable state first:
+  - **Overview (`/`, `/home`)** leads with three clickable summary cards (Connections, Library coverage, Last 24h sync), a single deduplicated **Needs your attention** list (expired/unconnected OAuth, onboarders needing setup, sync conflicts/failures/paused queue, pending cleanups, operator coverage gaps, and Aperture hook issues), the **Data coverage** check-in prompt, **Recent agent access** (`5m`/`1h`/`24h`), **Sync & external changes**, and a collapsible **Data flow map**.
+  - **Library (`/library`, `/sources`, `/imports`)** splits into **Browse data** (populated kinds first with item counts, dedicated cards for all built-in kinds including `transactions`, `documents`, `places`, and user-defined kinds, corrected `/me/{kind}` reference, contextual single alert bar with direct Connect/Reconnect/Set up action, and collapsible **Sources & completeness**) and **Sources & imports** (`/sources`, consolidating connected library sources, local mail archive, Google Takeout, declared local import stores, and user-defined kind file selection).
+  - **Connections (`/connections`, `/services`)** combines **Connected services** (honest status badges based on presence/onboarder/sample flags rather than `No OAuth`, sorted needs-attention first, with connector-declared onboarding rendered inline in per-service drawers) and **Data grants** (`/connections?view=grants`, plain-English narrowed-disclosure labels, and optional disclosure of read-only service/app/pipeline accessors hidden behind a single toggle).
+  - **Maintenance (`/maintenance`, `/hygiene`, `/sync`)** unifies **Data hygiene** (cleanup opportunities first; rule/schedule configuration folded below) and **Sync & changes** (single home for sync conflicts, active sync tombstones, sync activity, live queue, schedules, and copy freshness) under one attention badge.
+  - **Advanced (`/advanced`)** narrows to Aperture & hook health, Runtime & Cache, Data coverage maintenance, and collapsible Copy ledger, removing duplicate sync tables and buried import panels.
+  - Added durable admin-only SPA routes `/connections`, `/sources`, `/imports`, and `/maintenance` (alongside existing aliases, excluded from the published API listener allowlist) and a minimal unauthenticated browser sign-in screen (`internal/admin/web/admin_login.html`, served as 401 `text/html` only when `Accept` contains `text/html` on admin shell paths) so unauthenticated browser visits verify the admin key inline without advertising admin API routes.
+
 ### Fixed
+
+- **Connector onboarding rendering and library preview bugs in `admin.html`.**
+  Fixed `shared.OnboardingSpec` / `OnboardingStatus` / `ProbeResult` deserialization in `internal/admin/web/admin.html` to read PascalCase JSON fields (`Title`, `Description`, `Fields`, `Steps`, `Checks`, `State`, `Hints`, etc.) emitted by Go structs in `internal/shared/onboarding.go`, so inline Immich and YNAB setup drawers and the stepped walkthrough modal populate cleanly instead of rendering blank panels. Added honest presence fields (`static_credential_label`, `has_onboarder`, `is_sample`) on `AdminService` (`GET /v1/admin/summary`) so non-OAuth and sample services report accurate status badges. Fixed dedicated item renderers for `transactions`, `documents`, `places`, and user-defined kinds in Library previews, corrected the displayed agent path from `/v1/admin/library/{kind}` to `/me/{kind}`, and fixed `ok · undefined` source counts and hidden empty copy-status filters.
 
 - **Sync activity and data hygiene polish (issues #437, #443).** Recorded
   durable read-only `local_import` sync operations when operators run

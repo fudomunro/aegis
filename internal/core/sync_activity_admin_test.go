@@ -98,18 +98,20 @@ func TestAdminSyncActivity_AuthAndListenerIsolation(t *testing.T) {
 		t.Fatalf("unexpected summary response: %+v", sumResp)
 	}
 
-	// Verify /sync SPA route is served with admin key and blocked on published API listener.
-	w = httptest.NewRecorder()
-	mux.ServeHTTP(w, adminRequest(http.MethodGet, "/sync", "admin-key", ""))
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `id="tab-sync"`) {
-		t.Fatalf("GET /sync with admin key = %d", w.Code)
-	}
-	w = httptest.NewRecorder()
-	reqSyncExt := withExternalAPI(httptest.NewRequest(http.MethodGet, "/sync", nil))
-	reqSyncExt.Header.Set("Authorization", "Bearer admin-key")
-	published.ServeHTTP(w, reqSyncExt)
-	if w.Code != http.StatusNotFound {
-		t.Fatalf("published API GET /sync = %d, want 404", w.Code)
+	// Verify /sync and /maintenance SPA routes are served with admin key and blocked on published API listener.
+	for _, spaPath := range []string{"/sync", "/maintenance"} {
+		w = httptest.NewRecorder()
+		mux.ServeHTTP(w, adminRequest(http.MethodGet, spaPath, "admin-key", ""))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `data-maint-view="sync"`) {
+			t.Fatalf("GET %s with admin key = %d", spaPath, w.Code)
+		}
+		w = httptest.NewRecorder()
+		reqExt := withExternalAPI(httptest.NewRequest(http.MethodGet, spaPath, nil))
+		reqExt.Header.Set("Authorization", "Bearer admin-key")
+		published.ServeHTTP(w, reqExt)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("published API GET %s = %d, want 404", spaPath, w.Code)
+		}
 	}
 }
 

@@ -15,7 +15,7 @@ Signal has no public chat API. Contacts and messages arrive as a
 ./aegis -import-signal ~/Downloads/signal-export.jsonl
 ```
 
-Or use **Advanced → Signal import** (`/v1/admin/signal/import`).
+Or use **Library → Sources & imports** (`/sources`) or `POST /v1/admin/signal/import`.
 
 | Endpoint | Purpose |
 |----------|---------|

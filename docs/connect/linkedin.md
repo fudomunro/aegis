@@ -13,7 +13,7 @@ LinkedIn has no public connections API. Connections arrive as a
 ./aegis -import-linkedin ~/Downloads/linkedin-exports/
 ```
 
-Or use **Advanced → LinkedIn import** (`/v1/admin/linkedin/import`).
+Or use **Library → Sources & imports** (`/sources`) or `POST /v1/admin/linkedin/import`.
 
 | Endpoint | Purpose |
 |----------|---------|

@@ -20,6 +20,18 @@ import (
 //go:embed web/admin.html
 var adminHTML string
 
+// adminLoginHTML is the minimal sign-in screen served to unauthenticated
+// browser requests on admin SPA shell paths. It carries no admin routes,
+// service config, or secrets.
+//
+//go:embed web/admin_login.html
+var adminLoginHTML string
+
+// AdminLoginHTML returns the minimal HTML sign-in screen for browser clients.
+func AdminLoginHTML() string {
+	return adminLoginHTML
+}
+
 // AdminService is a redacted view of a configured service for the admin UI.
 // Secrets (client_secret, tokens) are never included.
 type AdminService struct {
@@ -31,8 +43,14 @@ type AdminService struct {
 	CacheTTL    string   `json:"cache_ttl"`
 	Description string   `json:"description,omitempty"`
 	HasOAuth    bool     `json:"has_oauth"`
-	// HasAPIKey is true when static API-key headers are present (presence only).
+	// HasAPIKey is true when static API-key headers or credentials are present (presence only).
 	HasAPIKey bool `json:"has_api_key,omitempty"`
+	// StaticCredentialLabel names the non-OAuth credential kind ("API key", "Username / password", …) when present.
+	StaticCredentialLabel string `json:"static_credential_label,omitempty"`
+	// HasOnboarder is true when the connector implements the generic admin onboarding flow.
+	HasOnboarder bool `json:"has_onboarder,omitempty"`
+	// IsSample is true when the service serves a synthetic sample:// fixture.
+	IsSample bool `json:"is_sample,omitempty"`
 	// ConnectionID is the shared provider connection this surface uses (issue #26).
 	ConnectionID   string              `json:"connection_id,omitempty"`
 	HasClientID    bool                `json:"has_client_id"`
@@ -115,25 +133,38 @@ func (h *Handlers) HandleAdminLibrary(w http.ResponseWriter, r *http.Request) {
 	handler(w, h.Host.WithSkipAccessMetrics(r))
 }
 
-// adminShellPaths are friendly SPA routes (issue #150) plus the legacy
-// /v1/admin alias. Trailing-slash variants are included so bookmarks and
-// hand-typed URLs keep working.
+// adminShellPaths are friendly SPA routes plus the legacy /v1/admin alias.
+// Trailing-slash variants are included so bookmarks and hand-typed URLs keep
+// working.
 var adminShellPaths = map[string]bool{
-	"/":          true,
-	"/home":      true,
-	"/home/":     true,
-	"/library":   true,
-	"/library/":  true,
-	"/services":  true,
-	"/services/": true,
-	"/hygiene":   true,
-	"/hygiene/":  true,
-	"/sync":      true,
-	"/sync/":     true,
-	"/advanced":  true,
-	"/advanced/": true,
-	"/v1/admin":  true,
-	"/v1/admin/": true,
+	"/":             true,
+	"/home":         true,
+	"/home/":        true,
+	"/library":      true,
+	"/library/":     true,
+	"/sources":      true,
+	"/sources/":     true,
+	"/imports":      true,
+	"/imports/":     true,
+	"/connections":  true,
+	"/connections/": true,
+	"/services":     true,
+	"/services/":    true,
+	"/maintenance":  true,
+	"/maintenance/": true,
+	"/hygiene":      true,
+	"/hygiene/":     true,
+	"/sync":         true,
+	"/sync/":        true,
+	"/advanced":     true,
+	"/advanced/":    true,
+	"/v1/admin":     true,
+	"/v1/admin/":    true,
+}
+
+// IsAdminShellPath reports whether path is one of the admin SPA shell routes.
+func IsAdminShellPath(path string) bool {
+	return adminShellPaths[path]
 }
 
 // HandleAdmin serves the HTML admin dashboard (shell only; data loads via API).
@@ -178,20 +209,22 @@ func (h *Handlers) HandleAdminSummary(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		item := AdminService{
-			ID:           svc.ID,
-			Name:         svc.Name,
-			Action:       svc.Action,
-			Endpoint:     svc.Endpoint,
-			Aliases:      svc.Aliases,
-			CacheTTL:     svc.CacheTTL,
-			Description:  svc.Description,
-			CanonicalFor: svc.CanonicalFor,
-			Sync:         svc.Sync,
-			HasOAuth:     svc.Connection != "",
-			HasAPIKey:    svc.HasStaticAPIKey,
-			ConnectionID: h.Host.ConnectionIDForService(svc.ID),
-			ProxyPath:    "/v1/services/" + svc.ID,
-			HasPlaylist:  false,
+			ID:                    svc.ID,
+			Name:                  svc.Name,
+			Action:                svc.Action,
+			Endpoint:              svc.Endpoint,
+			Aliases:               svc.Aliases,
+			CacheTTL:              svc.CacheTTL,
+			Description:           svc.Description,
+			CanonicalFor:          svc.CanonicalFor,
+			Sync:                  svc.Sync,
+			HasOAuth:              svc.Connection != "",
+			HasAPIKey:             svc.HasStaticAPIKey,
+			StaticCredentialLabel: svc.StaticCredentialLabel,
+			IsSample:              strings.HasPrefix(strings.ToLower(strings.TrimSpace(svc.Endpoint)), "sample://"),
+			ConnectionID:          h.Host.ConnectionIDForService(svc.ID),
+			ProxyPath:             "/v1/services/" + svc.ID,
+			HasPlaylist:           false,
 		}
 		if connectionID, hasClientID, hasSecret := h.Host.ConnectionSecretState(svc.ID); connectionID != "" {
 			item.ConnectionID = connectionID
@@ -202,6 +235,9 @@ func (h *Handlers) HandleAdminSummary(w http.ResponseWriter, r *http.Request) {
 			item.LoginPath = "/v1/auth/" + svc.ID + "/login"
 		}
 		if connector, ok := h.Connectors[svc.ID]; ok {
+			if _, isOnboarder := connector.(connectors.Onboarder); isOnboarder {
+				item.HasOnboarder = true
+			}
 			if _, isProvider := connector.(kinds.PlaylistProvider); isProvider {
 				item.HasPlaylist = true
 			}

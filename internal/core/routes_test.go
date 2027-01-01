@@ -111,7 +111,11 @@ func TestAPIAllowlist_MatchesRoutes(t *testing.T) {
 		{"GET", "/"},
 		{"GET", "/home"},
 		{"GET", "/library"},
+		{"GET", "/sources"},
+		{"GET", "/imports"},
+		{"GET", "/connections"},
 		{"GET", "/services"},
+		{"GET", "/maintenance"},
 		{"GET", "/hygiene"},
 		{"GET", "/sync"},
 		{"GET", "/advanced"},
@@ -218,6 +222,10 @@ func TestRegisterRoutes_FullMuxNoPanic(t *testing.T) {
 		"/v1/admin/sync/summary",
 		"/hygiene",
 		"/sync",
+		"/connections",
+		"/sources",
+		"/imports",
+		"/maintenance",
 	} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		if _, pattern := mux.Handler(req); pattern == "" {

@@ -158,23 +158,24 @@ privacy:
 
 ---
 
-## Admin UI (Overview Map, Check-in Wizard, and Library tab)
+## Admin UI (Overview, Check-in Wizard, and Library)
 
 The admin UI renders data coverage generically from `/v1/admin/coverage` and
 `/v1/admin/ownership` declarations — never from hardcoded provider names or
 built-in kind branches:
 
-- **Home (`/`) posture strip & call to action.** Alongside the sync summary
-  strip on Home, the **Data coverage** strip summarizes capturing and confirmed
-  library kinds, items ready to connect or import, noted missing items, and the
-  last **coverage check-in** date. The **"Did Aegis capture all your data
-  today?"** button displays a subtle reminder badge whenever unconfirmed kinds,
-  actionable setup items, or overdue check-ins exist.
+- **Overview (`/`) data coverage prompt.** Below the summary cards and unified
+  **Needs your attention** list on Overview, the **Data coverage** prompt
+  summarizes capturing and confirmed library kinds, items ready to connect or
+  import, noted missing items, and the last **coverage check-in** date. The
+  **"Did Aegis capture all your data today?"** button displays a subtle reminder
+  badge whenever unconfirmed kinds, actionable setup items, or overdue check-ins
+  exist.
 - **Coverage check-in modal wizard.** Activating **"Did Aegis capture all your
-  data today?"** (or clicking **"Report missing data"** on the Library tab or
-  a kind/service node on the Overview Map) opens a focused modal wizard
-  (`#coverage-wizard`) with a fixed header, fixed step rail, scrollable body,
-  and fixed action footer:
+  data today?"** (or clicking **"Report missing data"** in Library's Sources &
+  completeness section or clicking a kind/service node in Overview's Data flow
+  map) opens a focused modal wizard (`#coverage-wizard`) with a fixed header,
+  fixed step rail, scrollable body, and fixed action footer:
   1. **Today's summary** — displays the concise **daily activity summary**
      (prioritizing active creation ahead of passive streams, with expandable
      recent item details and a window selector for 24h / 48h / 7d) plus **known
@@ -202,18 +203,18 @@ built-in kind branches:
        already supports.
      - **Noted for future Aegis support** — clean, plain-English confirmation of
        missing data recorded for future support (with remove/dismiss control).
-- **Overview Map SVG cues.** Library kind rows on the Home flow map reflect
-  capturing, empty, grant-off, and confirmed states, and service nodes display
-  compact gap badges (auth, missing scopes, empty capture, and unsupported
-  counts) derived purely from `/v1/admin/coverage`. Clicking a kind row or
-  service node opens the check-in wizard focused on that item.
-- **Library tab cues & live confirmation sync.** The Library tab's sources box
-  displays kind-level capture, setup, grant, and field gaps alongside a
-  **"Report missing data"** shortcut opening the check-in wizard directly on
-  Step 2 pre-selected with that kind. Per-kind *"I have all my …"* switches on
-  the Library tab and kind confirmations inside the coverage check-in wizard
-  share the exact same `ownership.json` state, so toggling either immediately
-  updates the other.
+- **Data flow map SVG cues.** Library kind rows in Overview's collapsible **Data
+  flow map** reflect capturing, empty, grant-off, and confirmed states, and
+  service nodes display compact gap badges (auth, missing scopes, empty capture,
+  and unsupported counts) derived purely from `/v1/admin/coverage`. Clicking a
+  kind row or service node opens the check-in wizard focused on that item.
+- **Library cues & live confirmation sync.** Under **Library → Browse data**,
+  the collapsible **Sources & completeness** section displays kind-level
+  capture, setup, grant, and field gaps alongside a **"Report missing data"**
+  shortcut opening the check-in wizard directly on Step 2 pre-selected with
+  that kind. Per-kind *"I have all my …"* switches on Library and kind
+  confirmations inside the coverage check-in wizard share the exact same
+  `ownership.json` state, so toggling either immediately updates the other.
 - **Advanced → Data coverage maintenance.** Maintainer tools — reviewing
   queued/noted coverage gaps (**Approve & queue work**, **Copy issue brief**,
   **Dismiss**) and capturing a redacted bundle via
